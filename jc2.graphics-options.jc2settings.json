@@ -4,7 +4,7 @@
   "name": "Graphics Options",
   "asi": "JC2GraphicsOptions.asi",
   "section": "General",
-  "frameworkVersion": "0.9.8",
+  "frameworkVersion": "0.10.0",
   "settings": [
     {
       "key": "WindowMode",
@@ -40,65 +40,15 @@
     },
     {
       "key": "FrameLimit",
-      "label": "Frame Rate Limit",
+      "label": "Frame Rate Limit (FPS)",
       "default": "0",
       "group": "Display",
-      "apply": "restart",
-      "description": "Cap the frame rate to reduce heat, noise and frame time spikes.",
-      "choices": [
-        {
-          "value": "0",
-          "label": "Off",
-          "chip": "Vanilla",
-          "description": "No frame rate limit. V-Sync still applies."
-        },
-        {
-          "value": "30",
-          "label": "30 FPS",
-          "description": "Limit the game to 30 frames per second."
-        },
-        {
-          "value": "60",
-          "label": "60 FPS",
-          "chip": "Recommended",
-          "description": "Limit the game to 60 frames per second."
-        },
-        {
-          "value": "75",
-          "label": "75 FPS",
-          "description": "Limit the game to 75 frames per second."
-        },
-        {
-          "value": "90",
-          "label": "90 FPS",
-          "description": "Limit the game to 90 frames per second."
-        },
-        {
-          "value": "100",
-          "label": "100 FPS",
-          "description": "Limit the game to 100 frames per second."
-        },
-        {
-          "value": "120",
-          "label": "120 FPS",
-          "description": "Limit the game to 120 frames per second."
-        },
-        {
-          "value": "144",
-          "label": "144 FPS",
-          "description": "Limit the game to 144 frames per second."
-        },
-        {
-          "value": "165",
-          "label": "165 FPS",
-          "description": "Limit the game to 165 frames per second."
-        },
-        {
-          "value": "240",
-          "label": "240 FPS",
-          "description": "Limit the game to 240 frames per second."
-        }
-      ]
+      "description": "Cap the frame rate to reduce heat, noise and frame time spikes. 0 = Off.",
+      "control": "number",
+      "min": 0,
+      "max": 1000,
+      "step": 1,
+      "apply": "restart"
     },
     {
       "key": "VSync",
@@ -128,86 +78,27 @@
     },
     {
       "key": "RefreshRate",
-      "label": "Refresh Rate",
+      "label": "Refresh Rate (Hz)",
       "default": "0",
       "group": "Display",
-      "apply": "restart",
-      "description": "Fullscreen refresh rate. Windowed and borderless modes use the desktop rate.",
-      "choices": [
-        {
-          "value": "0",
-          "label": "Game Setting",
-          "chip": "Vanilla",
-          "description": "Use the refresh rate the game picks."
-        },
-        {
-          "value": "60",
-          "label": "60 Hz",
-          "description": "Request 60 Hz in exclusive fullscreen. The display must support it."
-        },
-        {
-          "value": "75",
-          "label": "75 Hz",
-          "description": "Request 75 Hz in exclusive fullscreen. The display must support it."
-        },
-        {
-          "value": "100",
-          "label": "100 Hz",
-          "description": "Request 100 Hz in exclusive fullscreen. The display must support it."
-        },
-        {
-          "value": "120",
-          "label": "120 Hz",
-          "description": "Request 120 Hz in exclusive fullscreen. The display must support it."
-        },
-        {
-          "value": "144",
-          "label": "144 Hz",
-          "description": "Request 144 Hz in exclusive fullscreen. The display must support it."
-        },
-        {
-          "value": "165",
-          "label": "165 Hz",
-          "description": "Request 165 Hz in exclusive fullscreen. The display must support it."
-        },
-        {
-          "value": "240",
-          "label": "240 Hz",
-          "description": "Request 240 Hz in exclusive fullscreen. The display must support it."
-        }
-      ]
+      "description": "Exclusive fullscreen refresh rate. The display must support it. Windowed and borderless modes use the desktop rate. 0 = Game Setting.",
+      "control": "number",
+      "min": 0,
+      "max": 500,
+      "step": 1,
+      "apply": "restart"
     },
     {
       "key": "FrameLatency",
       "label": "Max Frame Latency",
       "default": "0",
       "group": "Display",
-      "apply": "restart",
-      "description": "How many frames the CPU may queue ahead of the GPU. Fewer frames cut input lag; more can smooth frame pacing.",
-      "choices": [
-        {
-          "value": "0",
-          "label": "Driver Default",
-          "chip": "Vanilla",
-          "description": "Let the driver decide, usually 3 frames."
-        },
-        {
-          "value": "1",
-          "label": "1 Frame",
-          "chip": "Recommended",
-          "description": "Lowest input lag."
-        },
-        {
-          "value": "2",
-          "label": "2 Frames",
-          "description": "Balanced."
-        },
-        {
-          "value": "3",
-          "label": "3 Frames",
-          "description": "Most queued frames."
-        }
-      ]
+      "description": "How many frames the CPU may queue ahead of the GPU. Fewer frames cut input lag; more can smooth frame pacing. 0 = Driver Default.",
+      "control": "slider",
+      "min": 0,
+      "max": 3,
+      "step": 1,
+      "apply": "restart"
     },
     {
       "key": "Adapter",
@@ -242,44 +133,15 @@
     },
     {
       "key": "FieldOfView",
-      "label": "Field of View",
+      "label": "Field of View (%)",
       "default": "100",
       "group": "Camera",
-      "apply": "restart",
-      "description": "Scale the camera field of view. Higher values show more of the scene.",
-      "choices": [
-        {
-          "value": "100",
-          "label": "100%",
-          "chip": "Vanilla",
-          "description": "The original field of view."
-        },
-        {
-          "value": "110",
-          "label": "110%",
-          "description": "Widen every camera's field of view by 10%. The game caps it at 80 degrees vertical."
-        },
-        {
-          "value": "120",
-          "label": "120%",
-          "description": "Widen every camera's field of view by 20%. The game caps it at 80 degrees vertical."
-        },
-        {
-          "value": "130",
-          "label": "130%",
-          "description": "Widen every camera's field of view by 30%. The game caps it at 80 degrees vertical."
-        },
-        {
-          "value": "140",
-          "label": "140%",
-          "description": "Widen every camera's field of view by 40%. The game caps it at 80 degrees vertical."
-        },
-        {
-          "value": "150",
-          "label": "150%",
-          "description": "Widen every camera's field of view by 50%. The game caps it at 80 degrees vertical."
-        }
-      ]
+      "description": "Scale every camera's field of view. Higher values show more of the scene. The game caps it at 80 degrees vertical.",
+      "control": "slider",
+      "min": 50,
+      "max": 150,
+      "step": 5,
+      "apply": "restart"
     },
     {
       "key": "FilmGrain",
@@ -335,34 +197,15 @@
     },
     {
       "key": "ShadowDistance",
-      "label": "Shadow Distance",
+      "label": "Shadow Distance (%)",
       "default": "100",
       "group": "Effects",
-      "apply": "restart",
-      "description": "Scale how far from the camera shadows are drawn.",
-      "choices": [
-        {
-          "value": "100",
-          "label": "100%",
-          "chip": "Vanilla",
-          "description": "The original shadow distances."
-        },
-        {
-          "value": "150",
-          "label": "150%",
-          "description": "Draw shadows 1.5 times as far. Costs performance and spreads shadow resolution thinner."
-        },
-        {
-          "value": "200",
-          "label": "200%",
-          "description": "Draw shadows 2 times as far. Costs performance and spreads shadow resolution thinner."
-        },
-        {
-          "value": "300",
-          "label": "300%",
-          "description": "Draw shadows 3 times as far. Costs performance and spreads shadow resolution thinner."
-        }
-      ]
+      "description": "Scale how far from the camera shadows are drawn. Higher values cost performance and spread shadow resolution thinner.",
+      "control": "slider",
+      "min": 50,
+      "max": 400,
+      "step": 10,
+      "apply": "restart"
     },
     {
       "key": "HBAO",
