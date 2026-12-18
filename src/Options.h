@@ -1,0 +1,143 @@
+#pragma once
+
+#include <cctype>
+#include <cstdio>
+#include <string>
+#include <string_view>
+
+namespace graphics
+{
+/// <summary>Leaves a setting to the game's own saved value.</summary>
+constexpr int kGameSetting = -1;
+
+enum class WindowMode { Game, Fullscreen, Windowed, Borderless };
+
+/// <summary>Display choices from the Mods menu, as JC2 launch option values.</summary>
+/// <remarks>Percentages are 100 for the stock value. Zero frame limit, latency or refresh rate means unset.</remarks>
+struct Options
+{
+    WindowMode window{WindowMode::Game};
+    int frameLimit{};
+    int vsync{kGameSetting};
+    int refreshRate{};
+    int fieldOfView{100};
+    int frameLatency{};
+    int filmGrain{kGameSetting};
+    int edgeFade{kGameSetting};
+    int shadowDistance{100};
+    int hbao{kGameSetting};
+    int adapter{kGameSetting};
+};
+
+/// <summary>Clamps a setting to a range, returning the fallback outside it.</summary>
+constexpr int Within(int value, int low, int high, int fallback)
+{
+    return value >= low && value <= high ? value : fallback;
+}
+
+/// <summary>Returns the options with every value inside the range the game accepts.</summary>
+inline Options Sanitized(Options options)
+{
+    if (options.window < WindowMode::Game || options.window > WindowMode::Borderless)
+        options.window = WindowMode::Game;
+    options.frameLimit = Within(options.frameLimit, 0, 1000, 0);
+    options.vsync = Within(options.vsync, kGameSetting, 1, kGameSetting);
+    options.refreshRate = Within(options.refreshRate, 0, 500, 0);
+    options.fieldOfView = Within(options.fieldOfView, 50, 200, 100);
+    options.frameLatency = Within(options.frameLatency, 0, 3, 0);
+    options.filmGrain = Within(options.filmGrain, kGameSetting, 1, kGameSetting);
+    options.edgeFade = Within(options.edgeFade, kGameSetting, 1, kGameSetting);
+    options.shadowDistance = Within(options.shadowDistance, 50, 400, 100);
+    options.hbao = Within(options.hbao, kGameSetting, 1, kGameSetting);
+    options.adapter = Within(options.adapter, kGameSetting, 7, kGameSetting);
+    return options;
+}
+
+/// <summary>Returns true when a command line already passes the named JC2 option.</summary>
+/// <remarks>JC2 splits options on '/' and reads a value after '=' or ':'. Names compare case-insensitively.</remarks>
+inline bool HasOption(std::string_view commandLine, std::string_view name)
+{
+    for (size_t slash = commandLine.find('/'); slash != std::string_view::npos; slash = commandLine.find('/', slash + 1))
+    {
+        const auto token = commandLine.substr(slash + 1);
+        if (token.size() < name.size())
+            continue;
+        bool same = true;
+        for (size_t i = 0; i < name.size() && same; ++i)
+            same = std::tolower(static_cast<unsigned char>(token[i])) == std::tolower(static_cast<unsigned char>(name[i]));
+        const char next = token.size() > name.size() ? token[name.size()] : '\0';
+        if (same && (next == '\0' || next == '=' || next == ':' || next == ' ' || next == '/' || next == '\t'))
+            return true;
+    }
+    return false;
+}
+
+/// <summary>Builds the launch options to append, skipping any the command line already sets.</summary>
+/// <param name="desktopWidth">Primary display width in pixels, used for a borderless window.</param>
+/// <param name="skipped">Receives the names left to the existing command line, separated by spaces.</param>
+inline std::string LaunchOptions(const Options& options, std::string_view commandLine, int desktopWidth, int desktopHeight,
+                                 std::string* skipped = nullptr)
+{
+    std::string result;
+    const auto add = [&](const char* name, const std::string& value) {
+        if (HasOption(commandLine, name))
+        {
+            if (skipped)
+                *skipped += std::string(skipped->empty() ? "" : " ") + name;
+            return;
+        }
+        result += '/';
+        result += name;
+        if (!value.empty())
+            result += '=' + value;
+    };
+    const auto number = [](int value) { return std::to_string(value); };
+    const auto factor = [](int percent) {
+        char text[16];
+        std::snprintf(text, sizeof(text), "%.2f", percent / 100.0);
+        return std::string(text);
+    };
+
+    switch (options.window)
+    {
+    case WindowMode::Fullscreen:
+        add("fullscreen", {});
+        break;
+    case WindowMode::Windowed:
+        add("windowed", {});
+        break;
+    case WindowMode::Borderless:
+        add("windowed", {});
+        add("borderless", {});
+        if (desktopWidth > 0 && desktopHeight > 0)
+        {
+            add("widthW", number(desktopWidth));
+            add("heightW", number(desktopHeight));
+        }
+        break;
+    case WindowMode::Game:
+        break;
+    }
+    if (options.frameLimit > 0)
+        add("frameratecap", number(options.frameLimit));
+    if (options.vsync != kGameSetting)
+        add("vsync", number(options.vsync));
+    if (options.refreshRate > 0)
+        add("refreshrate", number(options.refreshRate));
+    if (options.fieldOfView != 100)
+        add("fovfactor", factor(options.fieldOfView));
+    if (options.frameLatency > 0)
+        add("dxframelatency", number(options.frameLatency));
+    if (options.filmGrain != kGameSetting)
+        add("filmgrain", number(options.filmGrain));
+    if (options.edgeFade != kGameSetting)
+        add("edgefade", number(options.edgeFade));
+    if (options.shadowDistance != 100)
+        add("shadowcull", factor(options.shadowDistance));
+    if (options.hbao != kGameSetting)
+        add("hbao", number(options.hbao));
+    if (options.adapter != kGameSetting)
+        add("dxadapter", number(options.adapter));
+    return result;
+}
+}
