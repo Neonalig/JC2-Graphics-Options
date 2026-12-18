@@ -31,11 +31,6 @@ bool Supported(const IMAGE_NT_HEADERS32& nt)
         nt.FileHeader.TimeDateStamp == 0x4C1B5791 && nt.OptionalHeader.SizeOfImage == 0x10D2000;
 }
 
-bool Enabled(const wchar_t* ini)
-{
-    return GetPrivateProfileIntW(L"General", L"Enabled", 1, ini) != 0;
-}
-
 int Setting(const wchar_t* ini, const wchar_t* key, int fallback)
 {
     wchar_t text[32]{};
@@ -134,16 +129,14 @@ extern "C" __declspec(dllexport) void __cdecl InitializeASI()
     const auto dos = reinterpret_cast<const IMAGE_DOS_HEADER*>(image);
     const bool supported = dos && dos->e_magic == IMAGE_DOS_SIGNATURE &&
         Supported(*reinterpret_cast<const IMAGE_NT_HEADERS32*>(image + dos->e_lfanew));
-    const bool enabled = Enabled(ini.c_str());
     if (jc2::logging::Enabled(ini.c_str(), L"General"))
     {
         const auto log = root / L"JC2GraphicsOptions.log";
         wcscpy_s(logPath, log.c_str());
         DeleteFileW(log.c_str());
-        Log(!supported ? "Graphics Options " MOD_VERSION " unsupported executable." :
-            enabled ? "Graphics Options " MOD_VERSION " enabled." : "Graphics Options " MOD_VERSION " disabled.");
+        Log(supported ? "Graphics Options " MOD_VERSION " loaded." : "Graphics Options " MOD_VERSION " unsupported executable.");
     }
-    if (!supported || !enabled)
+    if (!supported)
         return;
 
     const auto options = ReadOptions(ini.c_str());

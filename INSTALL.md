@@ -32,4 +32,3 @@ V-Sync, Film Grain, Screen Edge Fade and HBAO write the game's saved display set
 8. HBAO On. Check how it looks and report anything wrong.
 9. Max Frame Latency 1 Frame. Check mouse aiming feels at least as responsive.
 10. Add `/frameratecap=45` to Steam launch options with Frame Rate Limit 60. Check the log keeps the game's frameratecap and the game holds 45.
-11. Disable the mod, restart and check the log reports disabled and the game uses its own settings.

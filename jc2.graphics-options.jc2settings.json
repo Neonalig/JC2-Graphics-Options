@@ -7,37 +7,11 @@
   "frameworkVersion": "0.9.8",
   "settings": [
     {
-      "key": "Enabled",
-      "label": "Graphics Options",
-      "description": "Apply these display options at launch through the game's own launch options.",
-      "default": "1",
-      "group": "General",
-      "apply": "restart",
-      "choices": [
-        {
-          "value": "1",
-          "label": "Enabled",
-          "chip": "Recommended",
-          "description": "Apply the options below."
-        },
-        {
-          "value": "0",
-          "label": "Disabled",
-          "chip": "Vanilla",
-          "description": "Launch with the game's own settings only."
-        }
-      ]
-    },
-    {
       "key": "WindowMode",
       "label": "Window Mode",
       "default": "0",
       "group": "Display",
       "apply": "restart",
-      "visibleWhen": {
-        "key": "Enabled",
-        "value": "1"
-      },
       "description": "Choose fullscreen, a window or a borderless window covering the primary display.",
       "choices": [
         {
@@ -70,10 +44,6 @@
       "default": "0",
       "group": "Display",
       "apply": "restart",
-      "visibleWhen": {
-        "key": "Enabled",
-        "value": "1"
-      },
       "description": "Cap the frame rate to reduce heat, noise and frame time spikes.",
       "choices": [
         {
@@ -137,10 +107,6 @@
       "group": "Display",
       "apply": "restart",
       "description": "Synchronize frames with the display refresh to stop tearing.",
-      "visibleWhen": {
-        "key": "Enabled",
-        "value": "1"
-      },
       "choices": [
         {
           "value": "-1",
@@ -166,10 +132,6 @@
       "default": "0",
       "group": "Display",
       "apply": "restart",
-      "visibleWhen": {
-        "key": "Enabled",
-        "value": "1"
-      },
       "description": "Fullscreen refresh rate. Windowed and borderless modes use the desktop rate.",
       "choices": [
         {
@@ -221,10 +183,6 @@
       "default": "0",
       "group": "Display",
       "apply": "restart",
-      "visibleWhen": {
-        "key": "Enabled",
-        "value": "1"
-      },
       "description": "How many frames the CPU may queue ahead of the GPU. Fewer frames cut input lag; more can smooth frame pacing.",
       "choices": [
         {
@@ -257,10 +215,6 @@
       "default": "-1",
       "group": "Display",
       "apply": "restart",
-      "visibleWhen": {
-        "key": "Enabled",
-        "value": "1"
-      },
       "description": "Which GPU renders the game on systems with more than one.",
       "choices": [
         {
@@ -292,10 +246,6 @@
       "default": "100",
       "group": "Camera",
       "apply": "restart",
-      "visibleWhen": {
-        "key": "Enabled",
-        "value": "1"
-      },
       "description": "Scale the camera field of view. Higher values show more of the scene.",
       "choices": [
         {
@@ -338,10 +288,6 @@
       "group": "Effects",
       "apply": "restart",
       "description": "The grain filter over the image.",
-      "visibleWhen": {
-        "key": "Enabled",
-        "value": "1"
-      },
       "choices": [
         {
           "value": "-1",
@@ -368,10 +314,6 @@
       "group": "Effects",
       "apply": "restart",
       "description": "The darkened screen edges (vignette).",
-      "visibleWhen": {
-        "key": "Enabled",
-        "value": "1"
-      },
       "choices": [
         {
           "value": "-1",
@@ -397,10 +339,6 @@
       "default": "100",
       "group": "Effects",
       "apply": "restart",
-      "visibleWhen": {
-        "key": "Enabled",
-        "value": "1"
-      },
       "description": "Scale how far from the camera shadows are drawn.",
       "choices": [
         {
@@ -433,10 +371,6 @@
       "group": "Effects",
       "apply": "restart",
       "description": "Horizon-based ambient occlusion. The game has no menu option for it.",
-      "visibleWhen": {
-        "key": "Enabled",
-        "value": "1"
-      },
       "choices": [
         {
           "value": "-1",
