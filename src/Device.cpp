@@ -1,4 +1,5 @@
 #include "Device.h"
+#include "JC2Imports.h"
 #include <atomic>
 #include <cstdio>
 #include <cstring>
@@ -145,33 +146,6 @@ HRESULT WINAPI CreateDevice(IDXGIAdapter* adapter, D3D10_DRIVER_TYPE type, HMODU
     }
     return result;
 }
-
-/// Finds the delay-load IAT slot for d3dx10_42!D3DX10CreateDevice.
-void** CreateDeviceSlot(BYTE* image)
-{
-    const auto* dos = reinterpret_cast<const IMAGE_DOS_HEADER*>(image);
-    const auto* nt = reinterpret_cast<const IMAGE_NT_HEADERS32*>(image + dos->e_lfanew);
-    const auto& directory = nt->OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_DELAY_IMPORT];
-    if (!directory.VirtualAddress)
-        return nullptr;
-    for (auto* entry = reinterpret_cast<const IMAGE_DELAYLOAD_DESCRIPTOR*>(image + directory.VirtualAddress);
-         entry->DllNameRVA; ++entry)
-    {
-        if (!entry->Attributes.RvaBased || _stricmp(reinterpret_cast<const char*>(image + entry->DllNameRVA), "d3dx10_42.dll"))
-            continue;
-        auto* names = reinterpret_cast<const IMAGE_THUNK_DATA32*>(image + entry->ImportNameTableRVA);
-        auto* slots = reinterpret_cast<IMAGE_THUNK_DATA32*>(image + entry->ImportAddressTableRVA);
-        for (; names->u1.AddressOfData; ++names, ++slots)
-        {
-            if (IMAGE_SNAP_BY_ORDINAL32(names->u1.Ordinal))
-                continue;
-            const auto* name = reinterpret_cast<const IMAGE_IMPORT_BY_NAME*>(image + names->u1.AddressOfData);
-            if (!std::strcmp(reinterpret_cast<const char*>(name->Name), "D3DX10CreateDevice"))
-                return reinterpret_cast<void**>(&slots->u1.Function);
-        }
-    }
-    return nullptr;
-}
 }
 
 bool WatchDevice(BYTE* image, float bias, DeviceCreated onCreated, LogLine logLine)
@@ -186,21 +160,15 @@ bool WatchDevice(BYTE* image, float bias, DeviceCreated onCreated, LogLine logLi
         Write("Samplers created before the plugin loaded keep the stock bias.");
         return true;
     }
-    auto** slot = CreateDeviceSlot(image);
-    if (!slot || !*slot)
-    {
-        Write("Could not find the D3DX10CreateDevice delay-load slot.");
-        return false;
-    }
     // The slot holds the delay-load stub until the first call, or another plugin's hook. Either is safe to chain to.
-    createDevice = reinterpret_cast<CreateDeviceFn>(*slot);
-    if (!Patch(slot, reinterpret_cast<void*>(createDevice), reinterpret_cast<void*>(&CreateDevice)))
+    if (!jc2::HookImport(nullptr, "d3dx10_42.dll", "D3DX10CreateDevice", reinterpret_cast<void*>(&CreateDevice),
+            reinterpret_cast<void**>(&createDevice)))
     {
         Write("Could not hook D3DX10CreateDevice.");
         return false;
     }
     char line[128];
-    std::snprintf(line, sizeof(line), "Hooked D3DX10CreateDevice at 0x%p, previously 0x%p.", static_cast<void*>(slot),
+    std::snprintf(line, sizeof(line), "Hooked D3DX10CreateDevice, previously 0x%p.",
         reinterpret_cast<void*>(createDevice));
     Write(line);
     return true;

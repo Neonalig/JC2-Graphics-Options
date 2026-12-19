@@ -1,4 +1,5 @@
 #include <Windows.h>
+#include "JC2Imports.h"
 #include "JC2Logging.h"
 #include "JC2Settings.h"
 #include "Device.h"
@@ -12,7 +13,6 @@
 
 namespace
 {
-constexpr DWORD kGetCommandLineA = 0x9930AC; // JustCause2.exe import slot, read by WinMain's option parser.
 
 using CommandLineFn = LPSTR(WINAPI*)();
 CommandLineFn originalCommandLine;
@@ -97,26 +97,11 @@ LPSTR WINAPI CommandLine()
     return combined.data();
 }
 
-bool InstallHook(BYTE* image)
+bool InstallHook()
 {
-    auto* slot = reinterpret_cast<CommandLineFn*>(image + kGetCommandLineA);
-    const auto kernel = GetModuleHandleW(L"kernel32.dll");
-    const auto stock = kernel ? reinterpret_cast<CommandLineFn>(GetProcAddress(kernel, "GetCommandLineA")) : nullptr;
-    MEMORY_BASIC_INFORMATION region{};
-    if (!stock || !VirtualQuery(slot, &region, sizeof(region)) || region.State != MEM_COMMIT)
-        return false;
     // Another plugin may already wrap the import. Chain to whatever the slot holds.
-    originalCommandLine = *slot;
-    if (!originalCommandLine)
-        return false;
-    DWORD previous{};
-    if (!VirtualProtect(slot, sizeof(*slot), PAGE_READWRITE, &previous))
-        return false;
-    const auto before = InterlockedCompareExchangePointer(reinterpret_cast<void**>(slot),
-        reinterpret_cast<void*>(&CommandLine), reinterpret_cast<void*>(originalCommandLine));
-    DWORD ignored{};
-    VirtualProtect(slot, sizeof(*slot), previous, &ignored);
-    return before == reinterpret_cast<void*>(originalCommandLine);
+    return jc2::HookImport(nullptr, "kernel32.dll", "GetCommandLineA", reinterpret_cast<void*>(&CommandLine),
+        reinterpret_cast<void**>(&originalCommandLine));
 }
 
 void DesktopSize(int& width, int& height)
@@ -183,7 +168,7 @@ extern "C" __declspec(dllexport) void __cdecl InitializeASI()
     }
     if (suffix.empty())
         return;
-    if (!InstallHook(image))
+    if (!InstallHook())
     {
         suffix.clear();
         Log("Could not hook the command line. The game keeps its own settings.");
