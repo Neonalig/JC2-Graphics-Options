@@ -13,6 +13,7 @@ The mod passes the choices to JC2 as launch options at startup, the same way Ste
 | Max Frame Latency | `/dxframelatency` |
 | Graphics Card | `/dxadapter` |
 | Field of View | `/fovfactor` |
+| Input Smoothing | `/inputsmoothing` |
 | Film Grain | `/filmgrain` |
 | Screen Edge Fade | `/edgefade` |
 | Shadow Distance | `/shadowcull` |
@@ -46,3 +47,4 @@ V-Sync, Film Grain, Screen Edge Fade, Ambient Occlusion, HBAO, High-Res Shadows,
 14. Sharpening: Medium. Check the log has "Registered the sharpening pass", "Sharpening shaders ready", "Sharpening a WxH back buffer" and "Sharpened the first frame". Compare detail with Off and look for halos on edges and HUD text. Try with Anti-aliasing on in the game's menu, Windowed and Fullscreen, and change resolution in game. Report any "Sharpening is off" line.
 15. Buffering: Triple Buffering with V-Sync On. Check motion stays smooth and aiming feels more responsive than Game Setting.
 16. High-Res Shadows On, Point Light Specular On at night, and Post Effects Off. Check each looks as described and report anything broken.
+17. Input Smoothing: 0%. Check the log adds `/inputsmoothing=0.00` and aiming, the parachute camera and grapple reel-ins react without lag. Try 200% and check they feel smoother and slower.

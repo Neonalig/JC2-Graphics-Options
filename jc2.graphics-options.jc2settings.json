@@ -176,6 +176,18 @@
       "apply": "restart"
     },
     {
+      "key": "InputSmoothing",
+      "label": "Input Smoothing (%)",
+      "default": "100",
+      "group": "Camera",
+      "description": "Strength of the game's smoothing filters on aiming, camera and character input. Lower is more responsive, higher is smoother with more lag. 0 = No Smoothing.",
+      "control": "slider",
+      "min": 0,
+      "max": 300,
+      "step": 25,
+      "apply": "restart"
+    },
+    {
       "key": "FilmGrain",
       "label": "Film Grain",
       "default": "-1",

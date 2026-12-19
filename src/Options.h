@@ -17,6 +17,7 @@ enum class WindowMode { Game, Fullscreen, Windowed, Borderless };
 /// Percentages are 100 for the stock value. Zero frame limit, latency or refresh rate means unset.
 /// Anisotropy is the game's /aniso index: 0 to 6 for 2x, 4x, 6x, 8x, 10x, 12x and 16x.
 /// Swap chain buffers is the DXGI back buffer count, 1 to 3. Zero leaves the game's choice.
+/// Input smoothing is a percentage of the game's /inputsmoothing exponent, 100 for stock.
 /// Mip bias is in hundredths of a mip level and sharpening in hundredths of full strength. Neither is a launch option.
 /// </remarks>
 struct Options
@@ -26,6 +27,7 @@ struct Options
     int vsync{kGameSetting};
     int refreshRate{};
     int fieldOfView{100};
+    int inputSmoothing{100};
     int frameLatency{};
     int filmGrain{kGameSetting};
     int edgeFade{kGameSetting};
@@ -57,6 +59,7 @@ inline Options Sanitized(Options options)
     options.vsync = Within(options.vsync, kGameSetting, 1, kGameSetting);
     options.refreshRate = Within(options.refreshRate, 0, 500, 0);
     options.fieldOfView = Within(options.fieldOfView, 50, 200, 100);
+    options.inputSmoothing = Within(options.inputSmoothing, 0, 300, 100);
     options.frameLatency = Within(options.frameLatency, 0, 3, 0);
     options.filmGrain = Within(options.filmGrain, kGameSetting, 1, kGameSetting);
     options.edgeFade = Within(options.edgeFade, kGameSetting, 1, kGameSetting);
@@ -171,6 +174,8 @@ inline std::string LaunchOptions(const Options& options, std::string_view comman
         add("posteffects", number(options.postEffects));
     if (options.swapChainBuffers > 0)
         add("dxbuffers", number(options.swapChainBuffers));
+    if (options.inputSmoothing != 100)
+        add("inputsmoothing", factor(options.inputSmoothing));
     return result;
 }
 }

@@ -159,5 +159,19 @@ int main()
     wild.ambientOcclusion = 3;
     if (Sanitized(wild).swapChainBuffers || Sanitized(wild).sharpening || Sanitized(wild).ambientOcclusion != kGameSetting)
         return 17;
+
+    // The game raises each filter's blend factor to /inputsmoothing, so 0 turns smoothing off and 100% is stock.
+    options = {};
+    options.inputSmoothing = 0;
+    if (LaunchOptions(options, stock, 0, 0) != "/inputsmoothing=0.00")
+        return 18;
+    options.inputSmoothing = 150;
+    if (LaunchOptions(options, stock, 0, 0) != "/inputsmoothing=1.50" ||
+        !LaunchOptions(options, "JustCause2.exe /inputsmoothing=2", 0, 0).empty())
+        return 19;
+    wild = {};
+    wild.inputSmoothing = -25;
+    if (Sanitized(wild).inputSmoothing != 100)
+        return 25;
     return SharpenOnWarp();
 }

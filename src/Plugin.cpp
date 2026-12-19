@@ -58,6 +58,7 @@ graphics::Options ReadOptions(const wchar_t* ini)
     options.vsync = Setting(ini, L"VSync", options.vsync);
     options.refreshRate = Setting(ini, L"RefreshRate", options.refreshRate);
     options.fieldOfView = Setting(ini, L"FieldOfView", options.fieldOfView);
+    options.inputSmoothing = Setting(ini, L"InputSmoothing", options.inputSmoothing);
     options.frameLatency = Setting(ini, L"FrameLatency", options.frameLatency);
     options.filmGrain = Setting(ini, L"FilmGrain", options.filmGrain);
     options.edgeFade = Setting(ini, L"EdgeFade", options.edgeFade);
