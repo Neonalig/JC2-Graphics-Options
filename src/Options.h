@@ -21,6 +21,9 @@ enum class WindowMode { Game, Fullscreen, Windowed, Borderless };
 /// Mip bias is in hundredths of a mip level and sharpening in hundredths of full strength. Anti-aliasing is 0 for off,
 /// 1 for FXAA Low and 2 for FXAA High. Fog, sun shafts and clouds are 0 for off, then three strengths. None of these
 /// six is a launch option.
+/// Render scale is the 3D resolution in percent of the window, 50 to 200. Native HUD draws the HUD at the window
+/// resolution. HDR paper white and peak are in nits; zero peak uses the display's own. Asset Composition applies these
+/// five.
 /// </remarks>
 struct Options
 {
@@ -48,6 +51,11 @@ struct Options
     int fog{};
     int sunShafts{};
     int clouds{};
+    int renderScale{100};
+    bool nativeHud{true};
+    bool hdr{};
+    int hdrPaperWhite{200};
+    int hdrPeak{};
 };
 
 /// <summary>Clamps a setting to a range, returning the fallback outside it.</summary>
@@ -84,6 +92,9 @@ inline Options Sanitized(Options options)
     options.fog = Within(options.fog, 0, 3, 0);
     options.sunShafts = Within(options.sunShafts, 0, 3, 0);
     options.clouds = Within(options.clouds, 0, 3, 0);
+    options.renderScale = Within(options.renderScale, 50, 200, 100);
+    options.hdrPaperWhite = Within(options.hdrPaperWhite, 80, 500, 200);
+    options.hdrPeak = Within(options.hdrPeak, 0, 10000, 0);
     return options;
 }
 

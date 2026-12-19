@@ -1,4 +1,5 @@
 #include "Scene.h"
+#include "JC2Display.h"
 #include <d3dcompiler.h>
 #include <wrl/client.h>
 #include <algorithm>
@@ -16,11 +17,6 @@ namespace scene
 {
 using Microsoft::WRL::ComPtr;
 
-constexpr DWORD kGameSwapChain = 0xFD9C70;  // JustCause2.exe RVA of the global IDXGISwapChain pointer.
-constexpr DWORD kGameDevice = 0xFD9C74;     // JustCause2.exe RVA of the global ID3D10Device pointer.
-// CGuiPass vtable 0xF21EE4, slot 15 (Render). CRenderEngine::RenderFrame binds the back buffer, then runs the GUI
-// pass map, whose only pass is CGuiPass at priority -300.
-constexpr DWORD kGuiPassRender = 0xB21F20;
 // CRenderEngine vtable 0xF22B84, slot 11. The frame function calls it only when a 3D scene renders.
 constexpr DWORD kEngineScenePasses = 0xB22BB0;
 constexpr UINT kSkyWidth = 64, kSkyHeight = 32, kSkyLastMip = 6;
@@ -449,7 +445,6 @@ bool loggedDepth{};
 ULONGLONG nextSkyLog{};
 
 using RenderFn = void(__thiscall*)(void* self);
-RenderFn guiRender{};
 RenderFn scenePasses{};
 
 void Write(const char* message)
@@ -874,7 +869,7 @@ AtmosphereConstants MakeAtmosphere(const View& view, const SceneFilters& filters
     return constants;
 }
 
-bool scene::Draw(ID3D10Device* device, IDXGISwapChain* chain, const View* view)
+bool scene::Draw(ID3D10Device* device, ID3D10Texture2D* back, const View* view)
 {
     if (failed)
         return false;
@@ -892,16 +887,12 @@ bool scene::Draw(ID3D10Device* device, IDXGISwapChain* chain, const View* view)
     }
     auto& current = *resources;
 
-    // Keep every back buffer reference inside the frame so ResizeBuffers can replace the buffer.
-    ComPtr<ID3D10Texture2D> back;
     ComPtr<ID3D10RenderTargetView> target;
-    if (FAILED(chain->GetBuffer(0, __uuidof(ID3D10Texture2D), reinterpret_cast<void**>(back.GetAddressOf()))))
-        return Fail("Could not read the back buffer. Scene filters are off.");
     D3D10_TEXTURE2D_DESC backDesc{};
     back->GetDesc(&backDesc);
     if (!PrepareCopy(current, backDesc))
         return Fail("Could not copy the back buffer. Scene filters are off.");
-    if (FAILED(device->CreateRenderTargetView(back.Get(), nullptr, &target)) || FAILED(current.state->Capture()))
+    if (FAILED(device->CreateRenderTargetView(back, nullptr, &target)) || FAILED(current.state->Capture()))
         return Fail("Could not draw to the back buffer. Scene filters are off.");
 
     D3D10_VIEWPORT viewport{0, 0, backDesc.Width, backDesc.Height, 0.0f, 1.0f};
@@ -923,13 +914,13 @@ bool scene::Draw(ID3D10Device* device, IDXGISwapChain* chain, const View* view)
     device->PSSetSamplers(0, 1, &sampler);
     if (current.constants && view)
     {
-        CopyBack(current, back.Get(), backDesc);
-        DrawAtmosphere(current, *view, rtv, back.Get(), backDesc);
+        CopyBack(current, back, backDesc);
+        DrawAtmosphere(current, *view, rtv, back, backDesc);
     }
     if (current.fxaa)
-        Apply(current, current.fxaa.Get(), back.Get(), backDesc);
+        Apply(current, current.fxaa.Get(), back, backDesc);
     if (current.sharpen)
-        Apply(current, current.sharpen.Get(), back.Get(), backDesc);
+        Apply(current, current.sharpen.Get(), back, backDesc);
     const auto restored = current.state->Apply();
     current.state->ReleaseAllDeviceObjects();
     if (FAILED(restored))
@@ -948,18 +939,13 @@ void __fastcall ScenePasses(void* renderEngine, void*)
     sceneRendered.store(true, std::memory_order_relaxed);
 }
 
-void __fastcall GuiRender(void* pass, void*)
+void __cdecl BeforeHud(ID3D10Device* device, ID3D10Texture2D* sceneImage)
 {
-    if (sceneRendered.exchange(false, std::memory_order_relaxed))
-    {
-        auto* device = *reinterpret_cast<ID3D10Device**>(gameImage + kGameDevice);
-        auto* chain = *reinterpret_cast<IDXGISwapChain**>(gameImage + kGameSwapChain);
-        View view;
-        const bool hasView = filters.Atmosphere() && ReadView(gameImage, engine.load(std::memory_order_relaxed), view);
-        if (device && chain)
-            Draw(device, chain, hasView ? &view : nullptr);
-    }
-    guiRender(pass);
+    if (!sceneRendered.exchange(false, std::memory_order_relaxed))
+        return;
+    View view;
+    const bool hasView = filters.Atmosphere() && ReadView(gameImage, engine.load(std::memory_order_relaxed), view);
+    Draw(device, sceneImage, hasView ? &view : nullptr);
 }
 
 template<class Function>
@@ -986,9 +972,10 @@ bool InstallSceneFilters(BYTE* image, const SceneFilters& options, LogLine logLi
     scene::filters = options;
     scene::log = logLine;
     scene::gameImage = image;
+    if (!jc2::SubscribeBeforeHud("GraphicsOptions::SceneFilters", &scene::BeforeHud))
+        return false;
+    scene::Write("Subscribed to the HUD pass.");
     return scene::HookSlot(scene::kEngineScenePasses, reinterpret_cast<void*>(&scene::ScenePasses), scene::scenePasses,
-               "the scene passes") &&
-        scene::HookSlot(scene::kGuiPassRender, reinterpret_cast<void*>(&scene::GuiRender), scene::guiRender,
-            "the HUD pass");
+        "the scene passes");
 }
 }

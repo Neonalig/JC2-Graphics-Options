@@ -1,6 +1,6 @@
 # Graphics Options
 
-Install Asset Composition 0.11.0 or later and deploy the ZIP through Vortex. Open **Mods** in the main or pause menu, choose Graphics Options, pick the options, accept changes and restart JC2. Settings are saved per profile.
+Install Asset Composition 0.15.0 or later and deploy the ZIP through Vortex. Open **Mods** in the main or pause menu, choose Graphics Options, pick the options, accept changes and restart JC2. Settings are saved per profile.
 
 The mod passes the choices to JC2 as launch options at startup, the same way Steam launch options work. Options you already set in Steam's launch options win over the mod. Each option left at Game Setting, 100% or Off keeps the game's behaviour.
 
@@ -31,6 +31,9 @@ The mod passes the choices to JC2 as launch options at startup, the same way Ste
 | Sun Shafts | None. Draws sun rays over the 3D scene before the HUD |
 | Volumetric Clouds | None. Draws a cloud layer over the 3D scene before the HUD |
 | Road Texture Mips | None. Asset Composition rebuilds the road textures from the game archives |
+| Render Scale | None. Asset Composition renders the 3D scene at 50% to 200% of the window and scales it to fit |
+| HUD Resolution | None. Native draws the HUD at the window resolution when Render Scale or HDR is on |
+| HDR, HDR Paper White, HDR Peak Brightness | None. Asset Composition presents an FP16 scRGB swap chain and expands highlights |
 
 V-Sync, Film Grain, Screen Edge Fade, Ambient Occlusion, HBAO, High-Res Shadows, Point Light Specular, Post Effects and Anisotropic Filter write the game's saved display settings. Switching back to Game Setting keeps the last applied value until you change it in the game's Display menu.
 
@@ -49,7 +52,7 @@ V-Sync, Film Grain, Screen Edge Fade, Ambient Occlusion, HBAO, High-Res Shadows,
 11. Anisotropic Filter: 16x. Check the log adds `/aniso=6` and roads stay sharp into the distance.
 12. Texture Shimmer Reduction: Medium. Check the log has "Hooked D3DX10CreateDevice", "Created device", "Hooked sampler creation" and Sampler lines reading "bias 0.00 to 0.50". Compare shimmer on roads, rooftops, fences and grass with Off. Try High.
 13. With Texture Shimmer Reduction on, check shadows, water, sky, menus, the map and text look the same as with Off. Report any Sampler line saying "rejected with the bias".
-14. Sharpening: Medium. Check the log has "Hooked the scene passes", "Hooked the HUD pass", "Scene filter shaders ready", "Filtering a WxH back buffer before the HUD" and "Filtered the first 3D frame before the HUD". Compare detail with Off and look for halos on edges. Check the HUD, map and menus are not sharpened. Try with Anti-aliasing on in the game's menu, Windowed and Fullscreen, and change resolution in game. Report any "Scene filters are off" line.
+14. Sharpening: Medium. Check the log has "Subscribed to the HUD pass", "Hooked the scene passes", "Scene filter shaders ready", "Filtering a WxH back buffer before the HUD" and "Filtered the first 3D frame before the HUD". Compare detail with Off and look for halos on edges. Check the HUD, map and menus are not sharpened. Try with Anti-aliasing on in the game's menu, Windowed and Fullscreen, and change resolution in game. Report any "Scene filters are off" line.
 15. Buffering: Triple Buffering with V-Sync On. Check motion stays smooth and aiming feels more responsive than Game Setting.
 16. High-Res Shadows On, Point Light Specular On at night, and Post Effects Off. Check each looks as described and report anything broken.
 17. Input Smoothing: 0%. Check the log adds `/inputsmoothing=0.00` and aiming, the parachute camera and grapple reel-ins react without lag. Try 200% and check they feel smoother and slower.
@@ -63,3 +66,14 @@ V-Sync, Film Grain, Screen Edge Fade, Ambient Occlusion, HBAO, High-Res Shadows,
 25. Height Fog: Medium in a rain storm. Check the haze is thicker than in clear weather at the same place.
 26. Volumetric Clouds: Broken. Check the log has "clouds 2" in "Scene filters". Look up from the ground, then fly a plane up through the layer at 1,500 to 2,700 m and above it. Clouds should drift slowly, be lit from the sun's side with grey undersides, hide the sun when they pass in front of it and hide the ground below when you fly above them. Mountains should poke through. Check a rain storm turns the layer overcast and that clouds are dark grey at night. Report blocky or flickering edges, clouds showing through terrain or buildings, and the frame rate with and without the layer. Try Scattered and Overcast.
 27. Volumetric Clouds with Sun Shafts: check passing clouds cut the sun rays.
+28. With every option at its default, check the log has "Display output is stock: render scale 100%, HDR off." and the game looks and performs as before.
+29. Render Scale: 50% in Borderless Window. Check the log has "Starting the renderer at WxH, shown at WxH" with half the window size, "Created a WxH blt swap chain" at the full window size, "The game renders into a WxH back buffer", "The HUD uses a WxH depth buffer", "Drew the first HUD at display resolution" and "Presented the first frame through the display output". The 3D scene should be softer and the frame rate higher. HUD text, the minimap, the map, the PDA, menus and prompts should stay as sharp as at 100% and sit in the same places. Report any HUD element that is cut off, misplaced, blurry or missing.
+30. Render Scale: 150%, then 200%. Edges, fences, power lines and foliage should be smoother than at 100%. Check the HUD is unchanged and report the frame rate.
+31. With Render Scale 50%, try Windowed, Fullscreen and changing the resolution in the game's Display menu. Check the log has "Resized the swap chain to WxH for a WxH game image" with the new size and the picture fills the window. Alt+Tab out and back in Fullscreen.
+32. With Render Scale 75%, turn on Sharpening Medium, Post Anti-Aliasing FXAA High and Height Fog Medium. Check "Subscribed to the HUD pass", "Filtering a WxH back buffer before the HUD" at the scaled size and that each filter still works. Report haze edges around trees against the sky.
+33. HUD Resolution: Render Scale, with Render Scale 50%. The HUD should scale with the 3D scene and look softer. Check "Drew the first HUD." in the log.
+34. HDR: On, with Use HDR on in Windows display settings. Check the log has "Created a WxH flip swap chain, format 10", "scRGB colour space support 0x3, set 0x00000000" and "Display colour space 12, peak N nits". Check the sun, sky, headlights, explosions and lit windows at night are brighter than the rest of the scene, mid tones and shadows look as in SDR, and HUD text is a comfortable white. Report clipped or posterised skies, colour shifts and HUD elements that glow.
+35. HDR Paper White: 100, then 300. The HUD and mid tones should get darker, then brighter. HDR Peak Brightness: 400 nits, then 1000 nits. Highlights should dim, then brighten.
+36. HDR: On with Use HDR off in Windows. The log should say "Windows HDR is off for this display". Check the picture still shows and report how it looks.
+37. HDR with the Steam overlay and Asset Composition overlays such as startup toasts: check both stay readable.
+38. If DXVK is installed, check HDR in the same way. The log should list the DXGI path from the game folder.

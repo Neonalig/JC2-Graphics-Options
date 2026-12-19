@@ -57,7 +57,7 @@ int RenderOnWarp(const graphics::SceneFilters& options, int width, int height, c
     graphics::scene::filters = options;
     frames = 0;
     loggedDepth = false;
-    if (!Draw(device.Get(), chain.Get(), view) || failed || frames != 1)
+    if (!Draw(device.Get(), back.Get(), view) || failed || frames != 1)
         return 21;
 
     D3D10_TEXTURE2D_DESC staging{};
@@ -319,6 +319,87 @@ int AtmosphereMaths()
     return 0;
 }
 
+// Render scale and HDR settings stay in range, map from the INI and never become launch options.
+int DisplayOptions()
+{
+    graphics::Options wild;
+    wild.renderScale = 10;
+    wild.hdrPaperWhite = 9999;
+    wild.hdrPeak = -5;
+    const auto safe = graphics::Sanitized(wild);
+    if (safe.renderScale != 100 || safe.hdrPaperWhite != 200 || safe.hdrPeak != 0)
+        return 38;
+    graphics::Options display;
+    display.renderScale = 150;
+    display.hdr = true;
+    display.nativeHud = false;
+    if (!graphics::LaunchOptions(display, "JustCause2.exe", 0, 0).empty())
+        return 39;
+    wchar_t folder[MAX_PATH]{}, ini[MAX_PATH]{};
+    GetTempPathW(MAX_PATH, folder);
+    GetTempFileNameW(folder, L"jgo", 0, ini);
+    WritePrivateProfileStringW(L"General", L"RenderScale", L"75", ini);
+    WritePrivateProfileStringW(L"General", L"HudResolution", L"1", ini);
+    WritePrivateProfileStringW(L"General", L"Hdr", L"1", ini);
+    WritePrivateProfileStringW(L"General", L"HdrPaperWhite", L"250", ini);
+    WritePrivateProfileStringW(L"General", L"HdrPeak", L"1000", ini);
+    const auto read = ReadOptions(ini);
+    DeleteFileW(ini);
+    const auto defaults = ReadOptions(ini);
+    if (read.renderScale != 75 || read.nativeHud || !read.hdr || read.hdrPaperWhite != 250 || read.hdrPeak != 1000 ||
+        defaults.renderScale != 100 || !defaults.nativeHud || defaults.hdr || defaults.hdrPaperWhite != 200 ||
+        defaults.hdrPeak)
+        return 40;
+    return 0;
+}
+
+// The filters draw into a game-sized texture that is not a swap chain buffer, as with Render Scale on.
+int SceneTextureOnWarp()
+{
+    using Microsoft::WRL::ComPtr;
+    ComPtr<ID3D10Device> device;
+    if (FAILED(D3D10CreateDevice(nullptr, D3D10_DRIVER_TYPE_WARP, nullptr, 0, D3D10_SDK_VERSION, &device)))
+        return 41;
+    D3D10_TEXTURE2D_DESC desc{};
+    desc.Width = 48;
+    desc.Height = 27;
+    desc.MipLevels = desc.ArraySize = 1;
+    desc.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+    desc.SampleDesc.Count = 1;
+    desc.BindFlags = D3D10_BIND_RENDER_TARGET | D3D10_BIND_SHADER_RESOURCE;
+    std::vector<std::uint32_t> pixels(48 * 27);
+    for (int i = 0; i < 48 * 27; ++i)
+        pixels[i] = (i % 48) < 24 ? 0xff000000u : 0xffffffffu;
+    const D3D10_SUBRESOURCE_DATA data{pixels.data(), 48 * 4, 0};
+    ComPtr<ID3D10Texture2D> scene;
+    if (FAILED(device->CreateTexture2D(&desc, &data, &scene)))
+        return 41;
+    using namespace graphics::scene;
+    delete resources;
+    resources = nullptr;
+    graphics::scene::filters = {2, 0.5f};
+    frames = 0;
+    if (!Draw(device.Get(), scene.Get(), nullptr) || failed || frames != 1)
+        return 42;
+    D3D10_TEXTURE2D_DESC staging = desc;
+    staging.Usage = D3D10_USAGE_STAGING;
+    staging.BindFlags = 0;
+    staging.CPUAccessFlags = D3D10_CPU_ACCESS_READ;
+    ComPtr<ID3D10Texture2D> readback;
+    D3D10_MAPPED_TEXTURE2D mapped{};
+    if (FAILED(device->CreateTexture2D(&staging, nullptr, &readback)))
+        return 41;
+    device->CopyResource(readback.Get(), scene.Get());
+    if (FAILED(readback->Map(0, D3D10_MAP_READ, 0, &mapped)))
+        return 41;
+    const auto* row = static_cast<const std::uint8_t*>(mapped.pData) + 13 * mapped.RowPitch;
+    const bool kept = row[4 * 4] < 8 && row[44 * 4] > 247;
+    readback->Unmap(0);
+    delete resources;
+    resources = nullptr;
+    return kept ? 0 : 43;
+}
+
 int main(int argc, char** argv)
 {
     IMAGE_NT_HEADERS32 nt{};
@@ -445,6 +526,10 @@ int main(int argc, char** argv)
     if (const int result = FxaaOnWarp(2))
         return result;
     if (const int result = AtmosphereMaths())
+        return result;
+    if (const int result = DisplayOptions())
+        return result;
+    if (const int result = SceneTextureOnWarp())
         return result;
     return AtmosphereOnWarp(argc > 1 ? argv[1] : nullptr);
 }

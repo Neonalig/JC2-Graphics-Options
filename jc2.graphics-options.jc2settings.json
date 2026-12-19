@@ -4,7 +4,7 @@
   "name": "Graphics Options",
   "asi": "JC2GraphicsOptions.asi",
   "section": "General",
-  "frameworkVersion": "0.11.0",
+  "frameworkVersion": "0.15.0",
   "settings": [
     {
       "key": "WindowMode",
@@ -160,6 +160,123 @@
           "value": "3",
           "label": "Quad Buffering",
           "description": "The game's V-Sync default. Smoothest, most input lag."
+        }
+      ]
+    },
+    {
+      "key": "RenderScale",
+      "label": "Render Scale (%)",
+      "default": "100",
+      "group": "Display",
+      "description": "Render the 3D scene at a percentage of the window resolution. Below 100 is faster and softer; above 100 supersamples for sharper edges. 100 = Off.",
+      "control": "slider",
+      "min": 50,
+      "max": 200,
+      "step": 5,
+      "apply": "restart"
+    },
+    {
+      "key": "HudResolution",
+      "label": "HUD Resolution",
+      "default": "0",
+      "group": "Display",
+      "apply": "restart",
+      "description": "The resolution the HUD and menus draw at when Render Scale or HDR is on.",
+      "choices": [
+        {
+          "value": "0",
+          "label": "Native",
+          "chip": "Recommended",
+          "description": "Draw the HUD at the window resolution, sharp at any render scale."
+        },
+        {
+          "value": "1",
+          "label": "Render Scale",
+          "description": "Draw the HUD with the 3D scene and scale both together."
+        }
+      ]
+    },
+    {
+      "key": "Hdr",
+      "label": "HDR",
+      "default": "0",
+      "group": "Display",
+      "apply": "restart",
+      "description": "Output HDR with brighter highlights. Needs Use HDR on in Windows display settings.",
+      "choices": [
+        {
+          "value": "0",
+          "label": "Off",
+          "chip": "Vanilla",
+          "description": "Standard dynamic range."
+        },
+        {
+          "value": "1",
+          "label": "On",
+          "description": "HDR output. Sky, sun, lights and explosions expand towards the peak brightness. The HUD stays at paper white."
+        }
+      ]
+    },
+    {
+      "key": "HdrPaperWhite",
+      "label": "HDR Paper White (nits)",
+      "default": "200",
+      "group": "Display",
+      "description": "The brightness of white HUD text and mid-scene detail in HDR. Raise it in a bright room.",
+      "control": "slider",
+      "min": 80,
+      "max": 500,
+      "step": 10,
+      "apply": "restart"
+    },
+    {
+      "key": "HdrPeak",
+      "label": "HDR Peak Brightness",
+      "default": "0",
+      "group": "Display",
+      "apply": "restart",
+      "description": "The brightest highlight in HDR.",
+      "choices": [
+        {
+          "value": "0",
+          "label": "Display Peak",
+          "chip": "Recommended",
+          "description": "Use the peak brightness the display reports to Windows."
+        },
+        {
+          "value": "400",
+          "label": "400 nits",
+          "description": "Highlights peak at 400 nits."
+        },
+        {
+          "value": "600",
+          "label": "600 nits",
+          "description": "Highlights peak at 600 nits."
+        },
+        {
+          "value": "800",
+          "label": "800 nits",
+          "description": "Highlights peak at 800 nits."
+        },
+        {
+          "value": "1000",
+          "label": "1000 nits",
+          "description": "Highlights peak at 1000 nits."
+        },
+        {
+          "value": "1500",
+          "label": "1500 nits",
+          "description": "Highlights peak at 1500 nits."
+        },
+        {
+          "value": "2000",
+          "label": "2000 nits",
+          "description": "Highlights peak at 2000 nits."
+        },
+        {
+          "value": "4000",
+          "label": "4000 nits",
+          "description": "Highlights peak at 4000 nits."
         }
       ]
     },

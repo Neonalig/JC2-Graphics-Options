@@ -1,4 +1,5 @@
 #include <Windows.h>
+#include "JC2Display.h"
 #include "JC2Imports.h"
 #include "JC2Logging.h"
 #include "JC2Settings.h"
@@ -69,6 +70,11 @@ graphics::Options ReadOptions(const wchar_t* ini)
     options.fog = Setting(ini, L"HeightFog", options.fog);
     options.sunShafts = Setting(ini, L"SunShafts", options.sunShafts);
     options.clouds = Setting(ini, L"VolumetricClouds", options.clouds);
+    options.renderScale = Setting(ini, L"RenderScale", options.renderScale);
+    options.nativeHud = Setting(ini, L"HudResolution", 0) == 0;
+    options.hdr = Setting(ini, L"Hdr", 0) == 1;
+    options.hdrPaperWhite = Setting(ini, L"HdrPaperWhite", options.hdrPaperWhite);
+    options.hdrPeak = Setting(ini, L"HdrPeak", options.hdrPeak);
     return graphics::Sanitized(options);
 }
 
@@ -140,6 +146,15 @@ extern "C" __declspec(dllexport) void __cdecl InitializeASI()
         return;
 
     const auto options = ReadOptions(ini.c_str());
+    jc2::DisplayOptionsV1 display{};
+    display.renderScale = static_cast<unsigned>(options.renderScale);
+    display.nativeHud = options.nativeHud;
+    display.hdr = options.hdr;
+    display.paperWhite = static_cast<float>(options.hdrPaperWhite);
+    display.peakBrightness = static_cast<float>(options.hdrPeak);
+    display.log = &Log;
+    if (!jc2::ConfigureDisplay(display))
+        Log("Could not set the display output. Render Scale and HDR need Asset Composition 0.15.0 or later.");
     const int roadMips = Setting(ini.c_str(), L"RoadMips", 0);
     if (roadMips > 0)
         Log(roadMips == 1 ? "Road Texture Mips: Complete. Asset Composition publishes the road textures."

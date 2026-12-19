@@ -56,19 +56,19 @@ float ViewDepth(const float (&projection)[16], float depth);
 
 /// <summary>Draws the filters over each 3D frame just before JC2 draws the HUD.</summary>
 /// <remarks>
-/// Hooks the Render slot of the game's CGuiPass vtable and the scene pass slot of CRenderEngine's vtable, so frames
-/// without a 3D scene, such as the main menu, stay untouched. Call once at startup. Returns false when a vtable slot
-/// could not be written.
+/// Runs from Asset Composition's before-HUD callback and hooks the scene pass slot of CRenderEngine's vtable, so frames
+/// without a 3D scene, such as the main menu, stay untouched. Call once at startup. Returns false when the callback or
+/// the vtable slot could not be installed.
 /// </remarks>
 bool InstallSceneFilters(BYTE* image, const SceneFilters& filters, LogLine log);
 
 namespace scene
 {
-/// <summary>Draws the configured filters over the swap chain's back buffer.</summary>
+/// <summary>Draws the configured filters over the finished 3D image.</summary>
 /// <remarks>
 /// view supplies the camera, sun and depth for fog and sun shafts. Without a view only anti-aliasing and sharpening
 /// draw. Restores the device state it changes. Returns false after a failure, which turns the filters off.
 /// </remarks>
-bool Draw(ID3D10Device* device, IDXGISwapChain* chain, const View* view);
+bool Draw(ID3D10Device* device, ID3D10Texture2D* back, const View* view);
 }
 }
