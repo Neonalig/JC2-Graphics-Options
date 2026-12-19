@@ -132,6 +132,38 @@
       ]
     },
     {
+      "key": "SwapChainBuffers",
+      "label": "Buffering",
+      "default": "0",
+      "group": "Display",
+      "apply": "restart",
+      "description": "How many back buffers the swap chain keeps. The game uses 3 with V-Sync on and 1 without.",
+      "choices": [
+        {
+          "value": "0",
+          "label": "Game Setting",
+          "chip": "Vanilla",
+          "description": "Let the game choose."
+        },
+        {
+          "value": "1",
+          "label": "Double Buffering",
+          "description": "Lowest input lag. With V-Sync on the frame rate drops in steps below the refresh rate."
+        },
+        {
+          "value": "2",
+          "label": "Triple Buffering",
+          "chip": "Recommended",
+          "description": "Smooth V-Sync with one frame less lag than the game's default."
+        },
+        {
+          "value": "3",
+          "label": "Quad Buffering",
+          "description": "The game's V-Sync default. Smoothest, most input lag."
+        }
+      ]
+    },
+    {
       "key": "FieldOfView",
       "label": "Field of View (%)",
       "default": "100",
@@ -208,12 +240,39 @@
       "apply": "restart"
     },
     {
+      "key": "AmbientOcclusion",
+      "label": "Ambient Occlusion",
+      "default": "-1",
+      "group": "Effects",
+      "apply": "restart",
+      "description": "Screen-space ambient occlusion: contact shadows in corners and under objects. The game has no menu option for it and ships with it off.",
+      "choices": [
+        {
+          "value": "-1",
+          "label": "Game Setting",
+          "chip": "Vanilla",
+          "description": "Use the value saved in the game's own settings."
+        },
+        {
+          "value": "0",
+          "label": "Off",
+          "description": "Disable ambient occlusion."
+        },
+        {
+          "value": "1",
+          "label": "On",
+          "chip": "Experimental",
+          "description": "Enable ambient occlusion. Untested in the retail game and may look wrong or cost performance."
+        }
+      ]
+    },
+    {
       "key": "HBAO",
       "label": "HBAO",
       "default": "-1",
       "group": "Effects",
       "apply": "restart",
-      "description": "Horizon-based ambient occlusion. The game has no menu option for it.",
+      "description": "Use the horizon-based method for Ambient Occlusion. No effect while Ambient Occlusion is off.",
       "choices": [
         {
           "value": "-1",
@@ -231,6 +290,186 @@
           "label": "On",
           "chip": "Experimental",
           "description": "Enable HBAO. Untested in the retail game and may look wrong or cost performance."
+        }
+      ]
+    },
+    {
+      "key": "ShadowResolution",
+      "label": "High-Res Shadows",
+      "default": "-1",
+      "group": "Effects",
+      "apply": "restart",
+      "description": "Shadow map resolution. The game has no menu option for it.",
+      "choices": [
+        {
+          "value": "-1",
+          "label": "Game Setting",
+          "chip": "Vanilla",
+          "description": "Use the value saved in the game's own settings."
+        },
+        {
+          "value": "0",
+          "label": "Off",
+          "description": "Standard shadow maps."
+        },
+        {
+          "value": "1",
+          "label": "On",
+          "description": "Higher resolution shadow maps. Sharper shadow edges, costs GPU memory and performance."
+        }
+      ]
+    },
+    {
+      "key": "PointLightSpecular",
+      "label": "Point Light Specular",
+      "default": "-1",
+      "group": "Effects",
+      "apply": "restart",
+      "description": "Specular highlights from street lamps, headlights and other point lights. The game has no menu option for it.",
+      "choices": [
+        {
+          "value": "-1",
+          "label": "Game Setting",
+          "chip": "Vanilla",
+          "description": "Use the value saved in the game's own settings."
+        },
+        {
+          "value": "0",
+          "label": "Off",
+          "description": "No point light highlights."
+        },
+        {
+          "value": "1",
+          "label": "On",
+          "description": "Point lights shine on wet and glossy surfaces. Costs performance at night."
+        }
+      ]
+    },
+    {
+      "key": "PostEffects",
+      "label": "Post Effects",
+      "default": "-1",
+      "group": "Effects",
+      "apply": "restart",
+      "description": "The game's post-processing chain. The game has no menu option for it.",
+      "choices": [
+        {
+          "value": "-1",
+          "label": "Game Setting",
+          "chip": "Vanilla",
+          "description": "Use the value saved in the game's own settings."
+        },
+        {
+          "value": "0",
+          "label": "Off",
+          "chip": "Experimental",
+          "description": "Disable post-processing. The image may look flat or wrong."
+        },
+        {
+          "value": "1",
+          "label": "On",
+          "description": "Keep post-processing."
+        }
+      ]
+    },
+    {
+      "key": "Anisotropy",
+      "label": "Anisotropic Filter",
+      "default": "-1",
+      "group": "Textures",
+      "apply": "restart",
+      "description": "Texture sharpness on surfaces seen at an angle, such as roads.",
+      "choices": [
+        {
+          "value": "-1",
+          "label": "Game Setting",
+          "chip": "Vanilla",
+          "description": "Use the value saved in the game's own Display settings."
+        },
+        {
+          "value": "0",
+          "label": "2x",
+          "description": "Lowest anisotropic filtering."
+        },
+        {
+          "value": "1",
+          "label": "4x",
+          "description": "Low anisotropic filtering."
+        },
+        {
+          "value": "3",
+          "label": "8x",
+          "description": "High anisotropic filtering."
+        },
+        {
+          "value": "6",
+          "label": "16x",
+          "chip": "Recommended",
+          "description": "Highest anisotropic filtering. Sharpest roads at a distance, little cost on current GPUs."
+        }
+      ]
+    },
+    {
+      "key": "MipBias",
+      "label": "Texture Shimmer Reduction",
+      "default": "0",
+      "group": "Textures",
+      "apply": "restart",
+      "description": "Softens fine texture detail in the distance to stop roads and other noisy surfaces shimmering at shallow angles.",
+      "choices": [
+        {
+          "value": "0",
+          "label": "Off",
+          "chip": "Vanilla",
+          "description": "Stock texture detail."
+        },
+        {
+          "value": "25",
+          "label": "Low",
+          "description": "Mip bias +0.25. Slightly softer distant textures."
+        },
+        {
+          "value": "50",
+          "label": "Medium",
+          "chip": "Recommended",
+          "description": "Mip bias +0.5. Cuts most shimmer for a small loss of distant detail."
+        },
+        {
+          "value": "100",
+          "label": "High",
+          "description": "Mip bias +1. Removes shimmer but distant textures look noticeably blurrier."
+        }
+      ]
+    },
+    {
+      "key": "Sharpening",
+      "label": "Sharpening",
+      "default": "0",
+      "group": "Textures",
+      "apply": "restart",
+      "description": "Contrast-adaptive sharpening (CAS) over the finished frame. Pairs with Texture Shimmer Reduction to win back detail. Also sharpens the HUD and menus.",
+      "choices": [
+        {
+          "value": "0",
+          "label": "Off",
+          "chip": "Vanilla",
+          "description": "No sharpening."
+        },
+        {
+          "value": "25",
+          "label": "Low",
+          "description": "Subtle sharpening."
+        },
+        {
+          "value": "50",
+          "label": "Medium",
+          "chip": "Recommended",
+          "description": "Balanced sharpening."
+        },
+        {
+          "value": "100",
+          "label": "High",
+          "description": "Strongest sharpening. May bring back some shimmer."
         }
       ]
     },

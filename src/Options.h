@@ -13,7 +13,12 @@ constexpr int kGameSetting = -1;
 enum class WindowMode { Game, Fullscreen, Windowed, Borderless };
 
 /// <summary>Display choices from the Mods menu, as JC2 launch option values.</summary>
-/// <remarks>Percentages are 100 for the stock value. Zero frame limit, latency or refresh rate means unset.</remarks>
+/// <remarks>
+/// Percentages are 100 for the stock value. Zero frame limit, latency or refresh rate means unset.
+/// Anisotropy is the game's /aniso index: 0 to 6 for 2x, 4x, 6x, 8x, 10x, 12x and 16x.
+/// Swap chain buffers is the DXGI back buffer count, 1 to 3. Zero leaves the game's choice.
+/// Mip bias is in hundredths of a mip level and sharpening in hundredths of full strength. Neither is a launch option.
+/// </remarks>
 struct Options
 {
     WindowMode window{WindowMode::Game};
@@ -27,6 +32,14 @@ struct Options
     int shadowDistance{100};
     int hbao{kGameSetting};
     int adapter{kGameSetting};
+    int anisotropy{kGameSetting};
+    int ambientOcclusion{kGameSetting};
+    int shadowResolution{kGameSetting};
+    int pointLightSpecular{kGameSetting};
+    int postEffects{kGameSetting};
+    int swapChainBuffers{};
+    int mipBias{};
+    int sharpening{};
 };
 
 /// <summary>Clamps a setting to a range, returning the fallback outside it.</summary>
@@ -50,6 +63,14 @@ inline Options Sanitized(Options options)
     options.shadowDistance = Within(options.shadowDistance, 50, 400, 100);
     options.hbao = Within(options.hbao, kGameSetting, 1, kGameSetting);
     options.adapter = Within(options.adapter, kGameSetting, 7, kGameSetting);
+    options.anisotropy = Within(options.anisotropy, kGameSetting, 6, kGameSetting);
+    options.ambientOcclusion = Within(options.ambientOcclusion, kGameSetting, 1, kGameSetting);
+    options.shadowResolution = Within(options.shadowResolution, kGameSetting, 1, kGameSetting);
+    options.pointLightSpecular = Within(options.pointLightSpecular, kGameSetting, 1, kGameSetting);
+    options.postEffects = Within(options.postEffects, kGameSetting, 1, kGameSetting);
+    options.swapChainBuffers = Within(options.swapChainBuffers, 0, 3, 0);
+    options.mipBias = Within(options.mipBias, 0, 200, 0);
+    options.sharpening = Within(options.sharpening, 0, 100, 0);
     return options;
 }
 
@@ -138,6 +159,18 @@ inline std::string LaunchOptions(const Options& options, std::string_view comman
         add("hbao", number(options.hbao));
     if (options.adapter != kGameSetting)
         add("dxadapter", number(options.adapter));
+    if (options.anisotropy != kGameSetting)
+        add("aniso", number(options.anisotropy));
+    if (options.ambientOcclusion != kGameSetting)
+        add("ssao", number(options.ambientOcclusion));
+    if (options.shadowResolution != kGameSetting)
+        add("shadowres", number(options.shadowResolution));
+    if (options.pointLightSpecular != kGameSetting)
+        add("plspec", number(options.pointLightSpecular));
+    if (options.postEffects != kGameSetting)
+        add("posteffects", number(options.postEffects));
+    if (options.swapChainBuffers > 0)
+        add("dxbuffers", number(options.swapChainBuffers));
     return result;
 }
 }

@@ -16,9 +16,17 @@ The mod passes the choices to JC2 as launch options at startup, the same way Ste
 | Film Grain | `/filmgrain` |
 | Screen Edge Fade | `/edgefade` |
 | Shadow Distance | `/shadowcull` |
+| Buffering | `/dxbuffers` |
+| Ambient Occlusion | `/ssao` |
 | HBAO | `/hbao` |
+| High-Res Shadows | `/shadowres` |
+| Point Light Specular | `/plspec` |
+| Post Effects | `/posteffects` |
+| Anisotropic Filter | `/aniso` |
+| Texture Shimmer Reduction | None. Adds a mip bias to every mipmapped texture sampler |
+| Sharpening | None. Draws a CAS pass over each frame through Asset Composition's frame overlay |
 
-V-Sync, Film Grain, Screen Edge Fade and HBAO write the game's saved display settings. Switching back to Game Setting keeps the last applied value until you change it in the game's Display menu.
+V-Sync, Film Grain, Screen Edge Fade, Ambient Occlusion, HBAO, High-Res Shadows, Point Light Specular, Post Effects and Anisotropic Filter write the game's saved display settings. Switching back to Game Setting keeps the last applied value until you change it in the game's Display menu.
 
 ## Test
 
@@ -29,6 +37,12 @@ V-Sync, Film Grain, Screen Edge Fade and HBAO write the game's saved display set
 5. Field of View: 130%. Check on foot, in a car and in a plane that the view is wider and nothing clips oddly.
 6. Film Grain Off and Screen Edge Fade Off. Check the grain and dark edges are gone.
 7. Shadow Distance 200%. Check distant shadows reach further.
-8. HBAO On. Check how it looks and report anything wrong.
+8. Ambient Occlusion On, then HBAO On and Off. Check for darkening in corners and under cars, and report anything wrong or a large frame rate drop.
 9. Max Frame Latency 1 Frame. Check mouse aiming feels at least as responsive.
 10. Add `/frameratecap=45` to Steam launch options with Frame Rate Limit 60. Check the log keeps the game's frameratecap and the game holds 45.
+11. Anisotropic Filter: 16x. Check the log adds `/aniso=6` and roads stay sharp into the distance.
+12. Texture Shimmer Reduction: Medium. Check the log has "Hooked D3DX10CreateDevice", "Created device", "Hooked sampler creation" and Sampler lines reading "bias 0.00 to 0.50". Compare shimmer on roads, rooftops, fences and grass with Off. Try High.
+13. With Texture Shimmer Reduction on, check shadows, water, sky, menus, the map and text look the same as with Off. Report any Sampler line saying "rejected with the bias".
+14. Sharpening: Medium. Check the log has "Registered the sharpening pass", "Sharpening shaders ready", "Sharpening a WxH back buffer" and "Sharpened the first frame". Compare detail with Off and look for halos on edges and HUD text. Try with Anti-aliasing on in the game's menu, Windowed and Fullscreen, and change resolution in game. Report any "Sharpening is off" line.
+15. Buffering: Triple Buffering with V-Sync On. Check motion stays smooth and aiming feels more responsive than Game Setting.
+16. High-Res Shadows On, Point Light Specular On at night, and Post Effects Off. Check each looks as described and report anything broken.

@@ -1,7 +1,9 @@
 #include <Windows.h>
 #include "JC2Logging.h"
 #include "JC2Settings.h"
+#include "Device.h"
 #include "Options.h"
+#include "Sharpen.h"
 #include <atomic>
 #include <cstring>
 #include <cwchar>
@@ -19,10 +21,18 @@ std::string combined;
 std::string lastSource;
 std::atomic<unsigned> calls{};
 wchar_t logPath[MAX_PATH]{};
+float sharpening{};
 
 void Log(const char* message)
 {
     jc2::logging::Write(logPath, message);
+}
+
+void DeviceCreated(ID3D10Device*)
+{
+    static bool installed{};
+    if (sharpening > 0.0f && !installed)
+        installed = graphics::InstallSharpening(sharpening, &Log);
 }
 
 bool Supported(const IMAGE_NT_HEADERS32& nt)
@@ -54,6 +64,14 @@ graphics::Options ReadOptions(const wchar_t* ini)
     options.shadowDistance = Setting(ini, L"ShadowDistance", options.shadowDistance);
     options.hbao = Setting(ini, L"HBAO", options.hbao);
     options.adapter = Setting(ini, L"Adapter", options.adapter);
+    options.anisotropy = Setting(ini, L"Anisotropy", options.anisotropy);
+    options.ambientOcclusion = Setting(ini, L"AmbientOcclusion", options.ambientOcclusion);
+    options.shadowResolution = Setting(ini, L"ShadowResolution", options.shadowResolution);
+    options.pointLightSpecular = Setting(ini, L"PointLightSpecular", options.pointLightSpecular);
+    options.postEffects = Setting(ini, L"PostEffects", options.postEffects);
+    options.swapChainBuffers = Setting(ini, L"SwapChainBuffers", options.swapChainBuffers);
+    options.mipBias = Setting(ini, L"MipBias", options.mipBias);
+    options.sharpening = Setting(ini, L"Sharpening", options.sharpening);
     return graphics::Sanitized(options);
 }
 
@@ -140,6 +158,15 @@ extern "C" __declspec(dllexport) void __cdecl InitializeASI()
         return;
 
     const auto options = ReadOptions(ini.c_str());
+    if (options.mipBias > 0 || options.sharpening > 0)
+    {
+        char line[96];
+        sprintf_s(line, "Texture mip bias +%.2f, sharpening %d%%.", options.mipBias / 100.0, options.sharpening);
+        Log(line);
+        sharpening = options.sharpening / 100.0f;
+        if (!graphics::WatchDevice(image, options.mipBias / 100.0f, &DeviceCreated, &Log))
+            Log("Could not watch device creation. Mip bias and sharpening are off.");
+    }
     int width{}, height{};
     DesktopSize(width, height);
     const LPSTR current = GetCommandLineA();
