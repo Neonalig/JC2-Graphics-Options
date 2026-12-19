@@ -137,6 +137,10 @@ extern "C" __declspec(dllexport) void __cdecl InitializeASI()
         return;
 
     const auto options = ReadOptions(ini.c_str());
+    const int roadMips = Setting(ini.c_str(), L"RoadMips", 0);
+    if (roadMips > 0)
+        Log(roadMips == 1 ? "Road Texture Mips: Complete. Asset Composition publishes the road textures."
+                          : "Road Texture Mips: Fade Detail. Asset Composition publishes the road textures.");
     if (options.mipBias > 0)
     {
         char line[64];

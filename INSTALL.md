@@ -1,6 +1,6 @@
 # Graphics Options
 
-Install Asset Composition 0.10.0 or later and deploy the ZIP through Vortex. Open **Mods** in the main or pause menu, choose Graphics Options, pick the options, accept changes and restart JC2. Settings are saved per profile.
+Install Asset Composition 0.11.0 or later and deploy the ZIP through Vortex. Open **Mods** in the main or pause menu, choose Graphics Options, pick the options, accept changes and restart JC2. Settings are saved per profile.
 
 The mod passes the choices to JC2 as launch options at startup, the same way Steam launch options work. Options you already set in Steam's launch options win over the mod. Each option left at Game Setting, 100% or Off keeps the game's behaviour.
 
@@ -27,6 +27,7 @@ The mod passes the choices to JC2 as launch options at startup, the same way Ste
 | Texture Shimmer Reduction | None. Adds a mip bias to every mipmapped texture sampler |
 | Sharpening | None. Draws a CAS pass over the 3D scene before the HUD |
 | Post Anti-Aliasing | None. Draws FXAA over the 3D scene before the HUD |
+| Road Texture Mips | None. Asset Composition rebuilds the road textures from the game archives |
 
 V-Sync, Film Grain, Screen Edge Fade, Ambient Occlusion, HBAO, High-Res Shadows, Point Light Specular, Post Effects and Anisotropic Filter write the game's saved display settings. Switching back to Game Setting keeps the last applied value until you change it in the game's Display menu.
 
@@ -50,3 +51,4 @@ V-Sync, Film Grain, Screen Edge Fade, Ambient Occlusion, HBAO, High-Res Shadows,
 16. High-Res Shadows On, Point Light Specular On at night, and Post Effects Off. Check each looks as described and report anything broken.
 17. Input Smoothing: 0%. Check the log adds `/inputsmoothing=0.00` and aiming, the parachute camera and grapple reel-ins react without lag. Try 200% and check they feel smoother and slower.
 18. Post Anti-Aliasing: FXAA High with the game's Anti-aliasing off. Check the same log lines as Sharpening, then compare power lines, fences, palm leaves and car edges with Off. Check HUD text, the minimap and menus stay as sharp as with Off. Try FXAA Low, and both with Sharpening Medium.
+19. Road Texture Mips: Fade Detail. Check `JC2AssetComposition.log` reports `jc2.graphics-options RoadMips=2` and publishes `base_atlas_dif.dds`, `base_dirtroad_atlas_dif.dds` and `detail_asphalt_dif.dds` to dropzone. Look along long asphalt and dirt roads from a car and from the air: distant roads should shimmer less and keep their colour. Try Complete and compare dirt roads with Off. Report seams or colour bands where road types meet.

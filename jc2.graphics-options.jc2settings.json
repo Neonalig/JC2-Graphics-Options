@@ -4,7 +4,7 @@
   "name": "Graphics Options",
   "asi": "JC2GraphicsOptions.asi",
   "section": "General",
-  "frameworkVersion": "0.10.0",
+  "frameworkVersion": "0.11.0",
   "settings": [
     {
       "key": "WindowMode",
@@ -482,6 +482,33 @@
           "value": "100",
           "label": "High",
           "description": "Strongest sharpening. May bring back some shimmer."
+        }
+      ]
+    },
+    {
+      "key": "RoadMips",
+      "label": "Road Texture Mips",
+      "default": "0",
+      "group": "Textures",
+      "apply": "restart",
+      "description": "Rebuilds the distant detail levels of the road textures. The dirt road atlas stops at 128x32, which makes distant dirt roads shimmer.",
+      "choices": [
+        {
+          "value": "0",
+          "label": "Off",
+          "chip": "Vanilla",
+          "description": "Stock road textures."
+        },
+        {
+          "value": "1",
+          "label": "Complete",
+          "description": "Adds the missing smaller levels to the dirt road atlas. Near roads look the same."
+        },
+        {
+          "value": "2",
+          "label": "Fade Detail",
+          "chip": "Recommended",
+          "description": "Complete, and fades road texture detail toward each surface's average colour in the distance to stop shimmer."
         }
       ]
     },
