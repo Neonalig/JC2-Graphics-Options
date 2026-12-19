@@ -19,8 +19,8 @@ enum class WindowMode { Game, Fullscreen, Windowed, Borderless };
 /// Swap chain buffers is the DXGI back buffer count, 1 to 3. Zero leaves the game's choice.
 /// Input smoothing is a percentage of the game's /inputsmoothing exponent, 100 for stock.
 /// Mip bias is in hundredths of a mip level and sharpening in hundredths of full strength. Anti-aliasing is 0 for off,
-/// 1 for FXAA Low and 2 for FXAA High. Fog and sun shafts are 0 for off, then three strengths. None of these five is a
-/// launch option.
+/// 1 for FXAA Low and 2 for FXAA High. Fog, sun shafts and clouds are 0 for off, then three strengths. None of these
+/// six is a launch option.
 /// </remarks>
 struct Options
 {
@@ -47,6 +47,7 @@ struct Options
     int antiAliasing{};
     int fog{};
     int sunShafts{};
+    int clouds{};
 };
 
 /// <summary>Clamps a setting to a range, returning the fallback outside it.</summary>
@@ -82,6 +83,7 @@ inline Options Sanitized(Options options)
     options.antiAliasing = Within(options.antiAliasing, 0, 2, 0);
     options.fog = Within(options.fog, 0, 3, 0);
     options.sunShafts = Within(options.sunShafts, 0, 3, 0);
+    options.clouds = Within(options.clouds, 0, 3, 0);
     return options;
 }
 

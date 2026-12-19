@@ -68,6 +68,7 @@ graphics::Options ReadOptions(const wchar_t* ini)
     options.antiAliasing = Setting(ini, L"AntiAliasing", options.antiAliasing);
     options.fog = Setting(ini, L"HeightFog", options.fog);
     options.sunShafts = Setting(ini, L"SunShafts", options.sunShafts);
+    options.clouds = Setting(ini, L"VolumetricClouds", options.clouds);
     return graphics::Sanitized(options);
 }
 
@@ -151,12 +152,13 @@ extern "C" __declspec(dllexport) void __cdecl InitializeASI()
         if (!graphics::WatchDevice(image, options.mipBias / 100.0f, nullptr, &Log))
             Log("Could not watch device creation. Mip bias is off.");
     }
-    const graphics::SceneFilters filters{options.antiAliasing, options.sharpening / 100.0f, options.fog, options.sunShafts};
+    const graphics::SceneFilters filters{options.antiAliasing, options.sharpening / 100.0f, options.fog, options.sunShafts,
+        options.clouds};
     if (filters.antiAliasing > 0 || filters.sharpening > 0.0f || filters.Atmosphere())
     {
-        char line[128];
-        sprintf_s(line, "Scene filters: anti-aliasing %d, sharpening %d%%, height fog %d, sun shafts %d.",
-            options.antiAliasing, options.sharpening, options.fog, options.sunShafts);
+        char line[160];
+        sprintf_s(line, "Scene filters: anti-aliasing %d, sharpening %d%%, height fog %d, sun shafts %d, clouds %d.",
+            options.antiAliasing, options.sharpening, options.fog, options.sunShafts, options.clouds);
         Log(line);
         if (!graphics::InstallSceneFilters(image, filters, &Log))
             Log("Could not hook the HUD pass. Scene filters are off.");

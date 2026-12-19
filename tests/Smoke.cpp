@@ -229,12 +229,13 @@ int Brightness(std::uint32_t pixel)
 }
 
 // Fog lightens distant ground towards the horizon sky, more far away than near, and leaves the sky alone.
-// Sun shafts brighten the ground below the sun, except in the shadow of the tower, and leave the far corner alone. A dump folder receives each image.
+// Sun shafts brighten the ground below the sun, except in the shadow of the tower, and leave the far corner alone.
+// Clouds cover part of the sky. A dump folder receives each image.
 int AtmosphereOnWarp(const char* dump)
 {
     constexpr int width = 320, height = 180;
     auto view = TestView(width, height);
-    Image pixels, plain, fogged, shafted;
+    Image pixels, plain, fogged, shafted, clouded;
     std::vector<float> depth;
     TestScene(view, width, height, pixels, depth);
     if (const int failure = RenderOnWarp({}, width, height, pixels, &depth, &view, plain))
@@ -247,8 +248,13 @@ int AtmosphereOnWarp(const char* dump)
     shafts.sunShafts = 3;
     if (const int failure = RenderOnWarp(shafts, width, height, pixels, &depth, &view, shafted))
         return failure;
+    graphics::SceneFilters cloudy{};
+    cloudy.clouds = 2;
+    if (const int failure = RenderOnWarp(cloudy, width, height, pixels, &depth, &view, clouded))
+        return failure;
     if (dump)
     {
+        WriteBitmap(std::string(dump) + "/clouds.bmp", width, height, clouded);
         WriteBitmap(std::string(dump) + "/plain.bmp", width, height, plain);
         WriteBitmap(std::string(dump) + "/fog.bmp", width, height, fogged);
         WriteBitmap(std::string(dump) + "/shafts.bmp", width, height, shafted);
@@ -265,6 +271,12 @@ int AtmosphereOnWarp(const char* dump)
     const int lit = gain(sunX - 30, sunY + 50), shadow = gain(sunX, sunY + 62), corner = gain(2, height - 2);
     if (lit < 20 || shadow > lit / 4 || corner > 3)
         return 31;
+    // Clouds cover part of the sky and leave the ground below the layer alone.
+    int changed = 0;
+    for (int x = 0; x < width; x += 4)
+        changed += at(clouded, x, 20) != at(plain, x, 20);
+    if (changed < width / 32 || changed > width / 4 - width / 32 || at(clouded, 20, height - 2) != at(plain, 20, height - 2))
+        return 36;
     return 0;
 }
 
@@ -289,10 +301,20 @@ int AtmosphereMaths()
     const auto behind = graphics::MakeAtmosphere(view, filters, 160.0f, 90.0f, 160.0f, 90.0f);
     if (behind.sunScreen[2] != 0.0f || behind.sun[3] != 0.0f)
         return 34;
+    // Rain triples the fog density and pushes cloud coverage towards overcast.
+    filters.fog = 2;
+    filters.clouds = 1;
+    const auto dry = graphics::MakeAtmosphere(view, filters, 160.0f, 90.0f, 160.0f, 90.0f);
+    view.precipitation = 1.0f;
+    const auto wet = graphics::MakeAtmosphere(view, filters, 160.0f, 90.0f, 160.0f, 90.0f);
+    if (std::fabs(wet.fog[0] - 3.0f * dry.fog[0]) > 1e-9f || dry.clouds[2] != 0.35f || std::fabs(wet.clouds[2] - 0.9f) > 1e-6f ||
+        wet.clouds[0] >= wet.clouds[1])
+        return 37;
     graphics::Options wild;
     wild.fog = 4;
+    wild.clouds = 9;
     wild.sunShafts = -1;
-    if (graphics::Sanitized(wild).fog || graphics::Sanitized(wild).sunShafts)
+    if (graphics::Sanitized(wild).fog || graphics::Sanitized(wild).sunShafts || graphics::Sanitized(wild).clouds)
         return 35;
     return 0;
 }

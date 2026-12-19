@@ -545,7 +545,7 @@
       "default": "0",
       "group": "Atmosphere",
       "apply": "restart",
-      "description": "Haze that thickens with distance, gathers low over valleys and the sea and thins with altitude. Takes the horizon colour and glows towards the sun.",
+      "description": "Haze that thickens with distance, gathers low over valleys and the sea and thins with altitude. Takes the horizon colour, glows towards the sun and thickens in rain.",
       "choices": [
         {
           "value": "0",
@@ -600,6 +600,38 @@
           "value": "3",
           "label": "High",
           "description": "Bright rays."
+        }
+      ]
+    },
+    {
+      "key": "VolumetricClouds",
+      "label": "Volumetric Clouds",
+      "default": "0",
+      "group": "Atmosphere",
+      "apply": "restart",
+      "description": "A layer of 3D clouds between 1,500 and 2,700 m, lit by the sun and drifting with the wind, over the game's own clouds. Rain thickens it to overcast. You can fly through it.",
+      "choices": [
+        {
+          "value": "0",
+          "label": "Off",
+          "chip": "Vanilla",
+          "description": "Only the game's own clouds."
+        },
+        {
+          "value": "1",
+          "label": "Scattered",
+          "description": "Small separate clouds."
+        },
+        {
+          "value": "2",
+          "label": "Broken",
+          "chip": "Recommended",
+          "description": "Large clouds with clear gaps."
+        },
+        {
+          "value": "3",
+          "label": "Overcast",
+          "description": "Mostly covered sky with a few breaks."
         }
       ]
     },

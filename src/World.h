@@ -13,7 +13,7 @@ constexpr float kSeaLevel = 200.0f;
 /// Camera rows follow JC2's row-vector layout: right, up and back are unit axes, origin is the world position.
 /// projection is the camera projection in the same layout. sun points from the camera towards the sun and sunColor is
 /// the sun light colour, 0 to 1. depth is the game's single-sample copy of the hardware depth buffer, owned by the game.
-/// weather and weatherSmoothed are raw fields of the weather object, logged for diagnosis.
+/// precipitation is the weather's rain or snow intensity and precipitationMix the snow share, 0 for rain.
 /// </remarks>
 struct View
 {
@@ -21,7 +21,7 @@ struct View
     float projection[16]{};
     float sun[3]{};
     float sunColor[3]{};
-    float weather{}, weatherSmoothed{};
+    float precipitation{}, precipitationMix{};
     ID3D10ShaderResourceView* depth{};
     bool hasSun{};
 };

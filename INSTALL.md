@@ -29,6 +29,7 @@ The mod passes the choices to JC2 as launch options at startup, the same way Ste
 | Post Anti-Aliasing | None. Draws FXAA over the 3D scene before the HUD |
 | Height Fog | None. Draws height fog over the 3D scene before the HUD |
 | Sun Shafts | None. Draws sun rays over the 3D scene before the HUD |
+| Volumetric Clouds | None. Draws a cloud layer over the 3D scene before the HUD |
 | Road Texture Mips | None. Asset Composition rebuilds the road textures from the game archives |
 
 V-Sync, Film Grain, Screen Edge Fade, Ambient Occlusion, HBAO, High-Res Shadows, Point Light Specular, Post Effects and Anisotropic Filter write the game's saved display settings. Switching back to Game Setting keeps the last applied value until you change it in the game's Display menu.
@@ -58,4 +59,7 @@ V-Sync, Film Grain, Screen Edge Fade, Ambient Occlusion, HBAO, High-Res Shadows,
 21. With Height Fog on, look across a valley and out to sea from a hilltop, then from a plane at 1,000 m. Haze should build with distance, sit low over valleys and the sea and thin out above you. The haze colour should match the horizon and warm up towards the sun at sunset. Check nearby objects, the sky, clouds and the HUD look unchanged. Report halos around trees or buildings against the sky, fog that shifts as the camera turns, or a black or white haze.
 22. Dive under water with Height Fog on and check the underwater view is unchanged.
 23. Sun Shafts: Medium. Look towards the sun past trees, buildings and mountain edges. Rays should stream from the sun and shadows of the obstacles should show as dark gaps. Turn away from the sun and check the rays fade out. Check at night and in heavy rain that no rays appear. Try Low and High.
-24. With Sun Shafts or Height Fog on, check the log repeats "Sun direction x, y, z" every 10 seconds. y should be positive in daylight and negative at night. Report a line from midday, sunset and night, and one from a rain storm with its "Weather amount" values.
+24. With Sun Shafts or Height Fog on, check the log repeats "Sun direction x, y, z" every 10 seconds. y should be positive in daylight and negative at night. Report a line from midday, sunset and night, and one from a rain storm with its "Precipitation" value, which should rise above 0 while it rains.
+25. Height Fog: Medium in a rain storm. Check the haze is thicker than in clear weather at the same place.
+26. Volumetric Clouds: Broken. Check the log has "clouds 2" in "Scene filters". Look up from the ground, then fly a plane up through the layer at 1,500 to 2,700 m and above it. Clouds should drift slowly, be lit from the sun's side with grey undersides, hide the sun when they pass in front of it and hide the ground below when you fly above them. Mountains should poke through. Check a rain storm turns the layer overcast and that clouds are dark grey at night. Report blocky or flickering edges, clouds showing through terrain or buildings, and the frame rate with and without the layer. Try Scattered and Overcast.
+27. Volumetric Clouds with Sun Shafts: check passing clouds cut the sun rays.

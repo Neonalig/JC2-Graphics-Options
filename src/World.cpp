@@ -16,9 +16,12 @@ constexpr DWORD kEnvironment = 0x2C;
 // clamped light colour. The atmosphere update copies the direction into the sky gradient.
 constexpr DWORD kLightTravel = 0x260;
 constexpr DWORD kLightColor = 0x26C;
-constexpr DWORD kWeather = 0x4CC;         // Weather object, updated by 0xA6DB30.
-constexpr DWORD kWeatherAmount = 0x824;
-constexpr DWORD kWeatherSmoothed = 0x200;
+constexpr DWORD kWeather = 0x4CC;         // Weather object, created by the WeatherSettings.bin loader.
+// Precipitation object. 0xA40080 returns rain as intensity * (1 - mix) and snow as intensity * mix. The atmosphere
+// update scales the intensity into the rain render block.
+constexpr DWORD kPrecipitation = 0x204;
+constexpr DWORD kPrecipitationIntensity = 0x48;
+constexpr DWORD kPrecipitationMix = 0x50;
 // CRenderEngine slot 9 (0x92CA30) creates depth_buffer_copy, an R32_FLOAT render texture the COPY_DEPTHBUFFER pass
 // fills after water. The render texture wrapper keeps its shader resource view at +8.
 constexpr DWORD kDepthCopy = 0x15C;
@@ -81,10 +84,11 @@ bool ReadGuarded(const BYTE* image, const BYTE* engine, View& view)
             }
             view.hasSun = true;
         }
-        if (const auto* weather = At<const BYTE*>(environment, kWeather))
+        const auto* weather = At<const BYTE*>(environment, kWeather);
+        if (const auto* precipitation = weather ? At<const BYTE*>(weather, kPrecipitation) : nullptr)
         {
-            view.weather = At<float>(weather, kWeatherAmount);
-            view.weatherSmoothed = At<float>(weather, kWeatherSmoothed);
+            view.precipitation = At<float>(precipitation, kPrecipitationIntensity);
+            view.precipitationMix = At<float>(precipitation, kPrecipitationMix);
         }
         return true;
     }
