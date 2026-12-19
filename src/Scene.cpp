@@ -24,7 +24,7 @@ constexpr DWORD kGuiPassRender = 0xB21F20;
 // CRenderEngine vtable 0xF22B84, slot 11. The frame function calls it only when a 3D scene renders.
 constexpr DWORD kEngineScenePasses = 0xB22BB0;
 constexpr UINT kSkyWidth = 64, kSkyHeight = 32, kSkyLastMip = 6;
-constexpr ULONGLONG kWeatherLogInterval = 10000;
+constexpr ULONGLONG kSkyLogInterval = 10000;
 
 // FXAA after Timothy Lottes' FXAA 3.11 quality algorithm. CAS after AMD FidelityFX CAS (MIT): reads the 3x3
 // neighbourhood and sharpens less where local contrast is already high, so edges do not ring.
@@ -57,7 +57,7 @@ cbuffer Atmosphere : register(b0)
 
 Texture2D<float4> image : register(t0);
 Texture2D<float> sceneDepth : register(t1);
-Texture2D<float4> fogHistory : register(t2);
+Texture2D<float4> horizonColor : register(t2);
 Texture2D<float4> skyAverage : register(t3);
 Texture2D<float> shafts : register(t4);
 Texture2D<float4> clouds : register(t5);
@@ -247,8 +247,8 @@ float4 SkyMain(float4 position : SV_Position) : SV_Target
         for (int i = 0; i < 4; ++i)
         {
             float2 uv = (floor(position.xy) + (float2(i, j) + 0.5) / 4.0) / passTerms.zw;
-            float horizon = saturate(1.0 - abs(ViewRay(uv).y) * 4.0);
-            float weight = IsSky(DepthAt(uv)) ? horizon : 0.0;
+            float band = saturate(1.0 - abs(ViewRay(uv).y) * 4.0);
+            float weight = IsSky(DepthAt(uv)) ? band : 0.0;
             float3 color = image.Load(int3(clamp(int2(uv * sizes.xy), 0, last), 0)).rgb;
             sum += float4(color * weight, weight);
         }
@@ -258,7 +258,7 @@ float4 SkyMain(float4 position : SV_Position) : SV_Target
 
 float4 HistoryMain(float4 position : SV_Position) : SV_Target
 {
-    float4 previous = fogHistory.Load(int3(0, 0, 0));
+    float4 previous = horizonColor.Load(int3(0, 0, 0));
     float4 average = skyAverage.Load(int3(0, 0, SKY_LAST_MIP));
     if (average.a < 1e-5)
         return previous;
@@ -282,7 +282,7 @@ float4 FogMain(float4 position : SV_Position) : SV_Target
     float climb = (pointHeight - cameraHeight) * rate;
     float mean = abs(climb) > 1e-4 ? (atCamera - exp(-pointHeight * rate)) / climb : atCamera;
     float amount = min(1.0 - exp(-fogTerms.x * distance * mean), 0.92);
-    float4 history = fogHistory.Load(int3(0, 0, 0));
+    float4 history = horizonColor.Load(int3(0, 0, 0));
     float3 color = history.a > 0.0 ? history.rgb : float3(0.62, 0.68, 0.75);
     float glow = pow(saturate(dot(ray, sunDirection.xyz)), 8.0) * fogTerms.w * sunDirection.w;
     return float4(saturate(color + sunColor.rgb * glow), amount);
@@ -368,7 +368,7 @@ float4 CloudMain(float4 position : SV_Position) : SV_Target
     float end = min(min(max(toBase, toTop), limit), start + 24000.0);
     if (end <= start)
         return float4(0.0, 0.0, 0.0, 1.0);
-    float4 history = fogHistory.Load(int3(0, 0, 0));
+    float4 history = horizonColor.Load(int3(0, 0, 0));
     float3 sky = history.a > 0.0 ? history.rgb : float3(0.62, 0.68, 0.75);
     float cosine = dot(ray, sunDirection.xyz);
     float phase = min(lerp(Phase(cosine, 0.4), Phase(cosine, -0.2), 0.3) * 12.566371, 2.5);
@@ -433,7 +433,7 @@ struct Resources
     ComPtr<ID3D10Texture2D> copy;
     ComPtr<ID3D10ShaderResourceView> view;
     D3D10_TEXTURE2D_DESC copyDesc{};
-    Target skyAverage, fogHistory[2], shafts[2], clouds;
+    Target skyAverage, horizon[2], shafts[2], clouds;
     unsigned historyIndex{};
 };
 
@@ -446,7 +446,7 @@ std::atomic<bool> sceneRendered{};
 std::atomic<unsigned> frames{};
 std::atomic<void*> engine{};
 bool loggedDepth{};
-ULONGLONG nextWeatherLog{};
+ULONGLONG nextSkyLog{};
 
 using RenderFn = void(__thiscall*)(void* self);
 RenderFn guiRender{};
@@ -549,8 +549,8 @@ bool Initialize(Resources& next, ID3D10Device* device)
                  (filters.fog > 0 && !CreatePixel(device, "FogMain", macros, &next.fog)) ||
                  !CreateBlend(device, D3D10_BLEND_SRC_ALPHA, D3D10_BLEND_INV_SRC_ALPHA, &next.blend) ||
                  !CreateTarget(device, kSkyWidth, kSkyHeight, DXGI_FORMAT_R16G16B16A16_FLOAT, true, next.skyAverage) ||
-                 !CreateTarget(device, 1, 1, DXGI_FORMAT_R16G16B16A16_FLOAT, false, next.fogHistory[0]) ||
-                 !CreateTarget(device, 1, 1, DXGI_FORMAT_R16G16B16A16_FLOAT, false, next.fogHistory[1]))) ||
+                 !CreateTarget(device, 1, 1, DXGI_FORMAT_R16G16B16A16_FLOAT, false, next.horizon[0]) ||
+                 !CreateTarget(device, 1, 1, DXGI_FORMAT_R16G16B16A16_FLOAT, false, next.horizon[1]))) ||
         (shafts && (!CreatePixel(device, "ShaftMaskMain", macros, &next.shaftMask) ||
                     !CreatePixel(device, "ShaftBlurMain", macros, &next.shaftBlur) ||
                     !CreatePixel(device, "ShaftCompositeMain", macros, &next.shaftComposite) ||
@@ -566,8 +566,8 @@ bool Initialize(Resources& next, ID3D10Device* device)
     if (next.sky)
     {
         const float clear[4]{};
-        device->ClearRenderTargetView(next.fogHistory[0].target.Get(), clear);
-        device->ClearRenderTargetView(next.fogHistory[1].target.Get(), clear);
+        device->ClearRenderTargetView(next.horizon[0].target.Get(), clear);
+        device->ClearRenderTargetView(next.horizon[1].target.Get(), clear);
     }
     next.device = device;
     return true;
@@ -730,9 +730,9 @@ void DrawAtmosphere(Resources& current, const View& view, ID3D10RenderTargetView
         LogDepth(device, view);
     }
     const ULONGLONG now = GetTickCount64();
-    if (now >= nextWeatherLog)
+    if (now >= nextSkyLog)
     {
-        nextWeatherLog = now + kWeatherLogInterval;
+        nextSkyLog = now + kSkyLogInterval;
         LogSky(view, constants);
     }
     const auto buffer = current.constants.Get();
@@ -747,9 +747,9 @@ void DrawAtmosphere(Resources& current, const View& view, ID3D10RenderTargetView
         Pass(device, current.sky.Get(), current.skyAverage.target.Get(), kSkyWidth, kSkyHeight, nullptr,
             {image, view.depth});
         device->GenerateMips(current.skyAverage.view.Get());
-        const auto& previous = current.fogHistory[current.historyIndex];
+        const auto& previous = current.horizon[current.historyIndex];
         current.historyIndex ^= 1u;
-        const auto& next = current.fogHistory[current.historyIndex];
+        const auto& next = current.horizon[current.historyIndex];
         Pass(device, current.history.Get(), next.target.Get(), 1, 1, nullptr,
             {nullptr, nullptr, previous.view.Get(), current.skyAverage.view.Get()});
         if (current.cloud)
