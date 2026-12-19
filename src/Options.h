@@ -18,7 +18,8 @@ enum class WindowMode { Game, Fullscreen, Windowed, Borderless };
 /// Anisotropy is the game's /aniso index: 0 to 6 for 2x, 4x, 6x, 8x, 10x, 12x and 16x.
 /// Swap chain buffers is the DXGI back buffer count, 1 to 3. Zero leaves the game's choice.
 /// Input smoothing is a percentage of the game's /inputsmoothing exponent, 100 for stock.
-/// Mip bias is in hundredths of a mip level and sharpening in hundredths of full strength. Neither is a launch option.
+/// Mip bias is in hundredths of a mip level and sharpening in hundredths of full strength. Anti-aliasing is 0 for off,
+/// 1 for FXAA Low and 2 for FXAA High. None of the three is a launch option.
 /// </remarks>
 struct Options
 {
@@ -42,6 +43,7 @@ struct Options
     int swapChainBuffers{};
     int mipBias{};
     int sharpening{};
+    int antiAliasing{};
 };
 
 /// <summary>Clamps a setting to a range, returning the fallback outside it.</summary>
@@ -74,6 +76,7 @@ inline Options Sanitized(Options options)
     options.swapChainBuffers = Within(options.swapChainBuffers, 0, 3, 0);
     options.mipBias = Within(options.mipBias, 0, 200, 0);
     options.sharpening = Within(options.sharpening, 0, 100, 0);
+    options.antiAliasing = Within(options.antiAliasing, 0, 2, 0);
     return options;
 }
 

@@ -459,7 +459,7 @@
       "default": "0",
       "group": "Textures",
       "apply": "restart",
-      "description": "Contrast-adaptive sharpening (CAS) over the finished frame. Pairs with Texture Shimmer Reduction to win back detail. Also sharpens the HUD and menus.",
+      "description": "Contrast-adaptive sharpening (CAS) over the 3D scene, drawn before the HUD. Pairs with Texture Shimmer Reduction to win back detail.",
       "choices": [
         {
           "value": "0",
@@ -482,6 +482,33 @@
           "value": "100",
           "label": "High",
           "description": "Strongest sharpening. May bring back some shimmer."
+        }
+      ]
+    },
+    {
+      "key": "AntiAliasing",
+      "label": "Post Anti-Aliasing",
+      "default": "0",
+      "group": "Textures",
+      "apply": "restart",
+      "description": "FXAA over the 3D scene, drawn before the HUD so text stays crisp. Smooths edges the game's own Anti-aliasing misses, such as foliage and fences.",
+      "choices": [
+        {
+          "value": "0",
+          "label": "Off",
+          "chip": "Vanilla",
+          "description": "No post anti-aliasing."
+        },
+        {
+          "value": "1",
+          "label": "FXAA Low",
+          "description": "Fast FXAA. Smooths strong edges and keeps most texture detail."
+        },
+        {
+          "value": "2",
+          "label": "FXAA High",
+          "chip": "Recommended",
+          "description": "Longer edge search and more subpixel smoothing. Smoother edges, slightly softer textures."
         }
       ]
     },

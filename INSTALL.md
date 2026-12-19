@@ -25,7 +25,8 @@ The mod passes the choices to JC2 as launch options at startup, the same way Ste
 | Post Effects | `/posteffects` |
 | Anisotropic Filter | `/aniso` |
 | Texture Shimmer Reduction | None. Adds a mip bias to every mipmapped texture sampler |
-| Sharpening | None. Draws a CAS pass over each frame through Asset Composition's frame overlay |
+| Sharpening | None. Draws a CAS pass over the 3D scene before the HUD |
+| Post Anti-Aliasing | None. Draws FXAA over the 3D scene before the HUD |
 
 V-Sync, Film Grain, Screen Edge Fade, Ambient Occlusion, HBAO, High-Res Shadows, Point Light Specular, Post Effects and Anisotropic Filter write the game's saved display settings. Switching back to Game Setting keeps the last applied value until you change it in the game's Display menu.
 
@@ -44,7 +45,8 @@ V-Sync, Film Grain, Screen Edge Fade, Ambient Occlusion, HBAO, High-Res Shadows,
 11. Anisotropic Filter: 16x. Check the log adds `/aniso=6` and roads stay sharp into the distance.
 12. Texture Shimmer Reduction: Medium. Check the log has "Hooked D3DX10CreateDevice", "Created device", "Hooked sampler creation" and Sampler lines reading "bias 0.00 to 0.50". Compare shimmer on roads, rooftops, fences and grass with Off. Try High.
 13. With Texture Shimmer Reduction on, check shadows, water, sky, menus, the map and text look the same as with Off. Report any Sampler line saying "rejected with the bias".
-14. Sharpening: Medium. Check the log has "Registered the sharpening pass", "Sharpening shaders ready", "Sharpening a WxH back buffer" and "Sharpened the first frame". Compare detail with Off and look for halos on edges and HUD text. Try with Anti-aliasing on in the game's menu, Windowed and Fullscreen, and change resolution in game. Report any "Sharpening is off" line.
+14. Sharpening: Medium. Check the log has "Hooked the scene passes", "Hooked the HUD pass", "Scene filter shaders ready", "Filtering a WxH back buffer before the HUD" and "Filtered the first 3D frame before the HUD". Compare detail with Off and look for halos on edges. Check the HUD, map and menus are not sharpened. Try with Anti-aliasing on in the game's menu, Windowed and Fullscreen, and change resolution in game. Report any "Scene filters are off" line.
 15. Buffering: Triple Buffering with V-Sync On. Check motion stays smooth and aiming feels more responsive than Game Setting.
 16. High-Res Shadows On, Point Light Specular On at night, and Post Effects Off. Check each looks as described and report anything broken.
 17. Input Smoothing: 0%. Check the log adds `/inputsmoothing=0.00` and aiming, the parachute camera and grapple reel-ins react without lag. Try 200% and check they feel smoother and slower.
+18. Post Anti-Aliasing: FXAA High with the game's Anti-aliasing off. Check the same log lines as Sharpening, then compare power lines, fences, palm leaves and car edges with Off. Check HUD text, the minimap and menus stay as sharp as with Off. Try FXAA Low, and both with Sharpening Medium.

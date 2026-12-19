@@ -8,11 +8,11 @@ set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
 set(CMAKE_CXX_STANDARD 17)
 add_compile_options(/W4 /WX /permissive-)
 add_compile_definitions(WIN32_LEAN_AND_MEAN NOMINMAX MOD_VERSION="${PROJECT_VERSION}")
-add_library(${PROJECT_NAME} MODULE src/Plugin.cpp src/Device.cpp src/Sharpen.cpp)
+add_library(${PROJECT_NAME} MODULE src/Plugin.cpp src/Device.cpp src/Scene.cpp)
 include("${JC2_COMPOSITION_SDK}/JC2Logging.cmake")
 set_target_properties(${PROJECT_NAME} PROPERTIES SUFFIX ".asi")
 target_link_libraries(${PROJECT_NAME} PRIVATE d3d10 d3dcompiler delayimp)
-# Load the D3D libraries only when sharpening runs.
+# Load the D3D libraries only when a scene filter runs.
 target_link_options(${PROJECT_NAME} PRIVATE /PDBALTPATH:%_PDB% /DELAYLOAD:d3d10.dll /DELAYLOAD:d3dcompiler_47.dll)
 install(TARGETS ${PROJECT_NAME} LIBRARY DESTINATION .)
 include("${JC2_COMPOSITION_SDK}/JC2Settings.cmake")

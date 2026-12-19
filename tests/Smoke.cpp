@@ -1,10 +1,11 @@
 #include "../src/Plugin.cpp"
 #include "../src/Device.cpp"
-#include "../src/Sharpen.cpp"
+#include "../src/Scene.cpp"
 #include <vector>
 
-// Runs the sharpening pass on a WARP swap chain holding a grey step and checks the edge gains contrast.
-int SharpenOnWarp()
+// Runs the scene filters on a 64x64 WARP swap chain filled by the pattern and returns row 32 and the column 32.
+int FilterOnWarp(const graphics::SceneFilters& options, std::uint32_t (*pattern)(int x, int y), std::vector<std::uint8_t>& row,
+                 std::vector<std::uint8_t>& column)
 {
     using Microsoft::WRL::ComPtr;
     const HWND window = CreateWindowExW(0, L"STATIC", L"Smoke", WS_POPUP, 0, 0, 64, 64, nullptr, nullptr, nullptr, nullptr);
@@ -24,12 +25,15 @@ int SharpenOnWarp()
     chain->GetBuffer(0, IID_PPV_ARGS(&back));
     std::vector<std::uint32_t> pixels(64 * 64);
     for (int i = 0; i < 64 * 64; ++i)
-        pixels[i] = (i % 64) < 32 ? 0xFF404040u : 0xFFC0C0C0u;
+        pixels[i] = pattern(i % 64, i / 64);
     device->UpdateSubresource(back.Get(), 0, nullptr, pixels.data(), 64 * 4, 0);
 
-    graphics::sharpen::strength = 1.0f;
-    graphics::sharpen::DrawFrame(chain.Get());
-    if (graphics::sharpen::failed || !graphics::sharpen::frames)
+    using namespace graphics::scene;
+    delete resources;
+    resources = nullptr;
+    graphics::scene::filters = options;
+    frames = 0;
+    if (!Draw(device.Get(), chain.Get()) || failed || frames != 1)
         return 21;
 
     D3D10_TEXTURE2D_DESC staging{};
@@ -44,13 +48,44 @@ int SharpenOnWarp()
     device->CopyResource(readback.Get(), back.Get());
     if (FAILED(readback->Map(0, D3D10_MAP_READ, 0, &mapped)))
         return 23;
-    const auto* row = reinterpret_cast<const std::uint8_t*>(mapped.pData) + 32 * mapped.RowPitch;
-    const int flatDark = row[4 * 8], darkEdge = row[4 * 31], brightEdge = row[4 * 32], flatBright = row[4 * 50];
+    const auto* bytes = static_cast<const std::uint8_t*>(mapped.pData);
+    row.assign(64, 0);
+    column.assign(64, 0);
+    for (int i = 0; i < 64; ++i)
+    {
+        row[i] = bytes[32 * mapped.RowPitch + 4 * i];
+        column[i] = bytes[i * mapped.RowPitch + 4 * 32];
+    }
     readback->Unmap(0);
     DestroyWindow(window);
-    // Flat areas keep their value, the edge pixels move apart.
-    if (flatDark != 0x40 || flatBright != 0xC0 || darkEdge >= 0x40 || brightEdge <= 0xC0)
+    return 0;
+}
+
+// A grey step sharpens: flat areas keep their value and the edge pixels move apart.
+int SharpenOnWarp()
+{
+    std::vector<std::uint8_t> row, column;
+    const auto step = [](int x, int) { return x < 32 ? 0xFF404040u : 0xFFC0C0C0u; };
+    if (const int result = FilterOnWarp({0, 1.0f}, step, row, column))
+        return result;
+    if (row[8] != 0x40 || row[50] != 0xC0 || row[31] >= 0x40 || row[32] <= 0xC0)
         return 24;
+    return 0;
+}
+
+// A shallow black and white staircase gains intermediate values along its edge and keeps flat areas.
+int FxaaOnWarp(int quality)
+{
+    std::vector<std::uint8_t> row, column;
+    const auto stairs = [](int x, int y) { return y * 4 > x + 96 ? 0xFFFFFFFFu : 0xFF000000u; };
+    if (const int result = FilterOnWarp({quality, 0.0f}, stairs, row, column))
+        return result;
+    // Column 32 changes from black to white below row 32.
+    int blended = 0;
+    for (int y = 28; y < 36; ++y)
+        blended += column[y] > 0x10 && column[y] < 0xF0;
+    if (column[4] != 0 || column[60] != 0xFF || blended == 0)
+        return 26;
     return 0;
 }
 
@@ -173,5 +208,9 @@ int main()
     wild.inputSmoothing = -25;
     if (Sanitized(wild).inputSmoothing != 100)
         return 25;
-    return SharpenOnWarp();
+    if (const int result = SharpenOnWarp())
+        return result;
+    if (const int result = FxaaOnWarp(1))
+        return result;
+    return FxaaOnWarp(2);
 }
