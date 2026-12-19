@@ -1,16 +1,24 @@
 #include "../src/Plugin.cpp"
 #include "../src/Device.cpp"
 #include "../src/Scene.cpp"
+#include "../src/World.cpp"
+#include <cmath>
+#include <fstream>
+#include <string>
 #include <vector>
 
-// Runs the scene filters on a 64x64 WARP swap chain filled by the pattern and returns row 32 and the column 32.
-int FilterOnWarp(const graphics::SceneFilters& options, std::uint32_t (*pattern)(int x, int y), std::vector<std::uint8_t>& row,
-                 std::vector<std::uint8_t>& column)
+using Image = std::vector<std::uint32_t>;
+
+/// <summary>Draws the scene filters once on a WARP swap chain holding the image and returns the result.</summary>
+/// <remarks>A view with a null depth gets an R32_FLOAT depth texture filled from depth.</remarks>
+int RenderOnWarp(const graphics::SceneFilters& options, int width, int height, const Image& pixels,
+                 const std::vector<float>* depth, graphics::View* view, Image& result)
 {
     using Microsoft::WRL::ComPtr;
-    const HWND window = CreateWindowExW(0, L"STATIC", L"Smoke", WS_POPUP, 0, 0, 64, 64, nullptr, nullptr, nullptr, nullptr);
+    const HWND window = CreateWindowExW(0, L"STATIC", L"Smoke", WS_POPUP, 0, 0, width, height, nullptr, nullptr, nullptr,
+        nullptr);
     DXGI_SWAP_CHAIN_DESC desc{};
-    desc.BufferDesc = {64, 64, {60, 1}, DXGI_FORMAT_R8G8B8A8_UNORM};
+    desc.BufferDesc = {static_cast<UINT>(width), static_cast<UINT>(height), {60, 1}, DXGI_FORMAT_R8G8B8A8_UNORM};
     desc.SampleDesc.Count = 1;
     desc.BufferUsage = DXGI_USAGE_RENDER_TARGET_OUTPUT;
     desc.BufferCount = 1;
@@ -23,17 +31,33 @@ int FilterOnWarp(const graphics::SceneFilters& options, std::uint32_t (*pattern)
         return 20;
     ComPtr<ID3D10Texture2D> back;
     chain->GetBuffer(0, IID_PPV_ARGS(&back));
-    std::vector<std::uint32_t> pixels(64 * 64);
-    for (int i = 0; i < 64 * 64; ++i)
-        pixels[i] = pattern(i % 64, i / 64);
-    device->UpdateSubresource(back.Get(), 0, nullptr, pixels.data(), 64 * 4, 0);
+    device->UpdateSubresource(back.Get(), 0, nullptr, pixels.data(), width * 4, 0);
+
+    ComPtr<ID3D10Texture2D> depthTexture;
+    ComPtr<ID3D10ShaderResourceView> depthView;
+    if (view && depth)
+    {
+        D3D10_TEXTURE2D_DESC depthDesc{};
+        depthDesc.Width = width;
+        depthDesc.Height = height;
+        depthDesc.MipLevels = depthDesc.ArraySize = 1;
+        depthDesc.Format = DXGI_FORMAT_R32_FLOAT;
+        depthDesc.SampleDesc.Count = 1;
+        depthDesc.BindFlags = D3D10_BIND_SHADER_RESOURCE;
+        const D3D10_SUBRESOURCE_DATA data{depth->data(), static_cast<UINT>(width * 4), 0};
+        if (FAILED(device->CreateTexture2D(&depthDesc, &data, &depthTexture)) ||
+            FAILED(device->CreateShaderResourceView(depthTexture.Get(), nullptr, &depthView)))
+            return 27;
+        view->depth = depthView.Get();
+    }
 
     using namespace graphics::scene;
     delete resources;
     resources = nullptr;
     graphics::scene::filters = options;
     frames = 0;
-    if (!Draw(device.Get(), chain.Get()) || failed || frames != 1)
+    loggedDepth = false;
+    if (!Draw(device.Get(), chain.Get(), view) || failed || frames != 1)
         return 21;
 
     D3D10_TEXTURE2D_DESC staging{};
@@ -48,16 +72,40 @@ int FilterOnWarp(const graphics::SceneFilters& options, std::uint32_t (*pattern)
     device->CopyResource(readback.Get(), back.Get());
     if (FAILED(readback->Map(0, D3D10_MAP_READ, 0, &mapped)))
         return 23;
-    const auto* bytes = static_cast<const std::uint8_t*>(mapped.pData);
+    result.assign(static_cast<size_t>(width) * height, 0);
+    for (int y = 0; y < height; ++y)
+        std::memcpy(&result[static_cast<size_t>(y) * width], static_cast<const std::uint8_t*>(mapped.pData) + y * mapped.RowPitch,
+            width * 4);
+    readback->Unmap(0);
+    if (view)
+        view->depth = nullptr;
+    delete resources;
+    resources = nullptr;
+    DestroyWindow(window);
+    return 0;
+}
+
+std::uint8_t Channel(std::uint32_t pixel, int channel)
+{
+    return static_cast<std::uint8_t>(pixel >> (8 * channel));
+}
+
+// Runs the filters on a 64x64 pattern and returns row 32 and column 32 of the red channel.
+int FilterOnWarp(const graphics::SceneFilters& options, std::uint32_t (*pattern)(int x, int y), std::vector<std::uint8_t>& row,
+                 std::vector<std::uint8_t>& column)
+{
+    Image pixels(64 * 64), result;
+    for (int i = 0; i < 64 * 64; ++i)
+        pixels[i] = pattern(i % 64, i / 64);
+    if (const int failure = RenderOnWarp(options, 64, 64, pixels, nullptr, nullptr, result))
+        return failure;
     row.assign(64, 0);
     column.assign(64, 0);
     for (int i = 0; i < 64; ++i)
     {
-        row[i] = bytes[32 * mapped.RowPitch + 4 * i];
-        column[i] = bytes[i * mapped.RowPitch + 4 * 32];
+        row[i] = Channel(result[32 * 64 + i], 0);
+        column[i] = Channel(result[i * 64 + 32], 0);
     }
-    readback->Unmap(0);
-    DestroyWindow(window);
     return 0;
 }
 
@@ -89,7 +137,167 @@ int FxaaOnWarp(int quality)
     return 0;
 }
 
-int main()
+/// <summary>A level camera 200 m above the sea at the origin, looking north with a 60 degree vertical view.</summary>
+graphics::View TestView(int width, int height)
+{
+    graphics::View view;
+    view.right[0] = view.up[1] = view.back[2] = 1.0f;
+    view.origin[1] = graphics::kSeaLevel + 200.0f;
+    const float yScale = 1.0f / std::tan(0.5236f), nearPlane = 0.5f, farPlane = 20000.0f;
+    view.projection[0] = yScale * height / width;
+    view.projection[5] = yScale;
+    view.projection[10] = farPlane / (nearPlane - farPlane);
+    view.projection[11] = -1.0f;
+    view.projection[14] = nearPlane * farPlane / (nearPlane - farPlane);
+    const float sun[3] = {0.25f, 0.2f, -1.0f};
+    const float length = std::sqrt(sun[0] * sun[0] + sun[1] * sun[1] + sun[2] * sun[2]);
+    for (int i = 0; i < 3; ++i)
+        view.sun[i] = sun[i] / length;
+    view.sunColor[0] = 1.0f;
+    view.sunColor[1] = 0.95f;
+    view.sunColor[2] = 0.85f;
+    view.hasSun = true;
+    return view;
+}
+
+std::uint32_t Pack(float r, float g, float b)
+{
+    const auto byte = [](float v) { return static_cast<std::uint32_t>(std::clamp(v, 0.0f, 1.0f) * 255.0f + 0.5f); };
+    return 0xFF000000u | byte(r) | byte(g) << 8 | byte(b) << 16;
+}
+
+/// <summary>Draws a sky with a sun, a green plain at sea level and a dark tower in front of the sun.</summary>
+void TestScene(const graphics::View& view, int width, int height, Image& pixels, std::vector<float>& depth)
+{
+    pixels.assign(static_cast<size_t>(width) * height, 0);
+    depth.assign(static_cast<size_t>(width) * height, 1.0f);
+    const auto& p = view.projection;
+    for (int y = 0; y < height; ++y)
+        for (int x = 0; x < width; ++x)
+        {
+            const float u = (x + 0.5f) / width, v = (y + 0.5f) / height;
+            const float ndcX = u * 2.0f - 1.0f, ndcY = 1.0f - v * 2.0f;
+            float ray[3] = {ndcX / p[0], ndcY / p[5], -1.0f};
+            const float length = std::sqrt(ray[0] * ray[0] + ray[1] * ray[1] + 1.0f);
+            for (auto& component : ray)
+                component /= length;
+            const size_t i = static_cast<size_t>(y) * width + x;
+            const float toSun = ray[0] * view.sun[0] + ray[1] * view.sun[1] + ray[2] * view.sun[2];
+            const bool tower = u > 0.6f && u < 0.66f && v > 0.25f && v < 0.5f;
+            const float ground = ray[1] < 0.0f ? (view.origin[1] - graphics::kSeaLevel) / -ray[1] : 1e9f;
+            if (tower || ground < 15000.0f)
+            {
+                const float distance = tower ? 3000.0f : ground;
+                const float viewZ = ray[2] * distance;
+                depth[i] = (viewZ * p[10] + p[14]) / (viewZ * p[11] + p[15]);
+                const bool check = (static_cast<int>(x / 8) + static_cast<int>(y / 8)) % 2 == 0;
+                pixels[i] = tower ? Pack(0.1f, 0.1f, 0.12f) : Pack(0.22f, check ? 0.36f : 0.32f, 0.18f);
+                continue;
+            }
+            const float horizon = 1.0f - std::clamp(ray[1] * 3.0f, 0.0f, 1.0f);
+            const float glow = std::pow(std::max(toSun, 0.0f), 64.0f);
+            pixels[i] = Pack(0.42f + 0.3f * horizon + glow, 0.58f + 0.22f * horizon + glow, 0.8f + 0.08f * horizon + glow);
+        }
+}
+
+void WriteBitmap(const std::string& path, int width, int height, const Image& pixels)
+{
+    std::ofstream file(path, std::ios::binary);
+    const std::uint32_t row = (width * 3 + 3) & ~3u, size = 54 + row * height;
+    const std::uint8_t header[54] = {'B', 'M', static_cast<std::uint8_t>(size), static_cast<std::uint8_t>(size >> 8),
+        static_cast<std::uint8_t>(size >> 16), 0, 0, 0, 0, 0, 54, 0, 0, 0, 40, 0, 0, 0,
+        static_cast<std::uint8_t>(width), static_cast<std::uint8_t>(width >> 8), 0, 0,
+        static_cast<std::uint8_t>(height), static_cast<std::uint8_t>(height >> 8), 0, 0, 1, 0, 24};
+    file.write(reinterpret_cast<const char*>(header), sizeof(header));
+    std::vector<char> line(row, 0);
+    for (int y = height - 1; y >= 0; --y)
+    {
+        for (int x = 0; x < width; ++x)
+        {
+            const auto pixel = pixels[static_cast<size_t>(y) * width + x];
+            line[x * 3] = static_cast<char>(Channel(pixel, 2));
+            line[x * 3 + 1] = static_cast<char>(Channel(pixel, 1));
+            line[x * 3 + 2] = static_cast<char>(Channel(pixel, 0));
+        }
+        file.write(line.data(), row);
+    }
+}
+
+int Brightness(std::uint32_t pixel)
+{
+    return Channel(pixel, 0) + Channel(pixel, 1) + Channel(pixel, 2);
+}
+
+// Fog lightens distant ground towards the horizon sky, more far away than near, and leaves the sky alone.
+// Sun shafts brighten the ground below the sun, except in the shadow of the tower, and leave the far corner alone. A dump folder receives each image.
+int AtmosphereOnWarp(const char* dump)
+{
+    constexpr int width = 320, height = 180;
+    auto view = TestView(width, height);
+    Image pixels, plain, fogged, shafted;
+    std::vector<float> depth;
+    TestScene(view, width, height, pixels, depth);
+    if (const int failure = RenderOnWarp({}, width, height, pixels, &depth, &view, plain))
+        return failure;
+    graphics::SceneFilters fog{};
+    fog.fog = 2;
+    if (const int failure = RenderOnWarp(fog, width, height, pixels, &depth, &view, fogged))
+        return failure;
+    graphics::SceneFilters shafts{};
+    shafts.sunShafts = 3;
+    if (const int failure = RenderOnWarp(shafts, width, height, pixels, &depth, &view, shafted))
+        return failure;
+    if (dump)
+    {
+        WriteBitmap(std::string(dump) + "/plain.bmp", width, height, plain);
+        WriteBitmap(std::string(dump) + "/fog.bmp", width, height, fogged);
+        WriteBitmap(std::string(dump) + "/shafts.bmp", width, height, shafted);
+    }
+    const auto at = [&](const Image& image, int x, int y) { return image[static_cast<size_t>(y) * width + x]; };
+    const int farGain = Brightness(at(fogged, 20, height / 2 + 8)) - Brightness(at(plain, 20, height / 2 + 8));
+    const int nearGain = Brightness(at(fogged, 20, height - 2)) - Brightness(at(plain, 20, height - 2));
+    if (plain != pixels || at(fogged, 20, 10) != at(plain, 20, 10) || farGain < 60 || nearGain < 0 || nearGain >= farGain / 4)
+        return 30;
+    const auto constants = graphics::MakeAtmosphere(view, shafts, width, height, width, height);
+    const int sunX = static_cast<int>(constants.sunScreen[0] * width), sunY = static_cast<int>(constants.sunScreen[1] * height);
+    const auto gain = [&](int x, int y) { return Brightness(at(shafted, x, y)) - Brightness(at(plain, x, y)); };
+    // The tower in front of the sun leaves a dark streak on the lit ground below it.
+    const int lit = gain(sunX - 30, sunY + 50), shadow = gain(sunX, sunY + 62), corner = gain(2, height - 2);
+    if (lit < 20 || shadow > lit / 4 || corner > 3)
+        return 31;
+    return 0;
+}
+
+// The sun projects above the centre of a level camera looking towards it, and depth values convert back to distance.
+int AtmosphereMaths()
+{
+    auto view = TestView(160, 90);
+    graphics::SceneFilters filters{};
+    filters.sunShafts = 1;
+    const auto constants = graphics::MakeAtmosphere(view, filters, 160.0f, 90.0f, 160.0f, 90.0f);
+    if (std::fabs(constants.sunScreen[3] - 160.0f / 90.0f) > 1e-4f || constants.sunScreen[0] <= 0.5f ||
+        constants.sunScreen[1] >= 0.5f || constants.sunScreen[2] != 1.0f || constants.sun[3] != 1.0f)
+        return 32;
+    const float viewZ = -100.0f;
+    const auto& p = view.projection;
+    const float depth = (viewZ * p[10] + p[14]) / (viewZ * p[11] + p[15]);
+    if (std::fabs(graphics::ViewDepth(p, depth) - viewZ) > 0.05f || std::fabs(graphics::ViewDepth(p, 0.0f) + 0.5f) > 1e-3f)
+        return 33;
+    // The sun behind the camera or below the horizon draws no shafts.
+    for (auto& component : view.sun)
+        component = -component;
+    const auto behind = graphics::MakeAtmosphere(view, filters, 160.0f, 90.0f, 160.0f, 90.0f);
+    if (behind.sunScreen[2] != 0.0f || behind.sun[3] != 0.0f)
+        return 34;
+    graphics::Options wild;
+    wild.fog = 4;
+    wild.sunShafts = -1;
+    if (graphics::Sanitized(wild).fog || graphics::Sanitized(wild).sunShafts)
+        return 35;
+    return 0;
+}
+
+int main(int argc, char** argv)
 {
     IMAGE_NT_HEADERS32 nt{};
     nt.Signature = IMAGE_NT_SIGNATURE;
@@ -212,5 +420,9 @@ int main()
         return result;
     if (const int result = FxaaOnWarp(1))
         return result;
-    return FxaaOnWarp(2);
+    if (const int result = FxaaOnWarp(2))
+        return result;
+    if (const int result = AtmosphereMaths())
+        return result;
+    return AtmosphereOnWarp(argc > 1 ? argv[1] : nullptr);
 }

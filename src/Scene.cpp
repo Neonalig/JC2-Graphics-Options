@@ -1,8 +1,13 @@
 #include "Scene.h"
 #include <d3dcompiler.h>
 #include <wrl/client.h>
+#include <algorithm>
 #include <atomic>
+#include <cmath>
 #include <cstdio>
+#include <cstring>
+#include <initializer_list>
+#include <iterator>
 #include <new>
 
 namespace graphics
@@ -18,9 +23,15 @@ constexpr DWORD kGameDevice = 0xFD9C74;     // JustCause2.exe RVA of the global 
 constexpr DWORD kGuiPassRender = 0xB21F20;
 // CRenderEngine vtable 0xF22B84, slot 11. The frame function calls it only when a 3D scene renders.
 constexpr DWORD kEngineScenePasses = 0xB22BB0;
+constexpr UINT kSkyWidth = 64, kSkyHeight = 32, kSkyLastMip = 6;
+constexpr ULONGLONG kWeatherLogInterval = 10000;
 
 // FXAA after Timothy Lottes' FXAA 3.11 quality algorithm. CAS after AMD FidelityFX CAS (MIT): reads the 3x3
 // neighbourhood and sharpens less where local contrast is already high, so edges do not ring.
+// Fog integrates exponential height fog along the view ray. Its colour follows the horizon sky, averaged over the
+// visible sky and blended over time, plus forward scattering towards the sun. Sun shafts radially blur the bright sky
+// around the sun in two passes, a fine one and a coarse one, after Mitchell's "Volumetric Light Scattering as a
+// Post-Process" (GPU Gems 3).
 constexpr char kShaders[] = R"(
 float4 VertexMain(uint id : SV_VertexID) : SV_Position
 {
@@ -28,7 +39,24 @@ float4 VertexMain(uint id : SV_VertexID) : SV_Position
     return float4(uv * float2(2, -2) + float2(-1, 1), 0, 1);
 }
 
+cbuffer Atmosphere : register(b0)
+{
+    float4 cameraRight, cameraUp, cameraBack, cameraOrigin;
+    float4 projection;
+    float4 depthTerms;
+    float4 sunDirection;
+    float4 sunColor;
+    float4 sunScreen;
+    float4 fogTerms;
+    float4 sizes;
+    float4 passTerms;
+};
+
 Texture2D<float4> image : register(t0);
+Texture2D<float> sceneDepth : register(t1);
+Texture2D<float4> fogHistory : register(t2);
+Texture2D<float4> skyAverage : register(t3);
+Texture2D<float> shafts : register(t4);
 SamplerState linearClamp : register(s0);
 
 float4 SharpenMain(float4 position : SV_Position) : SV_Target
@@ -168,20 +196,153 @@ float4 FxaaMain(float4 position : SV_Position) : SV_Target
         result.x += offset * stepLength;
     return float4(image.SampleLevel(linearClamp, result, 0).rgb, center.a);
 }
+
+float DepthAt(float2 uv)
+{
+    int2 last = int2(sizes.zw) - 1;
+    return sceneDepth.Load(int3(clamp(int2(uv * sizes.zw), 0, last), 0));
+}
+
+bool IsSky(float depth)
+{
+    return depth >= 0.9999999;
+}
+
+float2 Ndc(float2 uv)
+{
+    return float2(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0);
+}
+
+float3 ViewRay(float2 uv)
+{
+    float2 ndc = Ndc(uv);
+    float z = 1.0 / depthTerms.y;
+    float x = (ndc.x - z * projection.z) / projection.x;
+    float y = (ndc.y - z * projection.w) / projection.y;
+    return normalize(x * cameraRight.xyz + y * cameraUp.xyz + z * cameraBack.xyz);
+}
+
+float3 ViewOffset(float2 uv, float depth)
+{
+    float2 ndc = Ndc(uv);
+    float z = (depthTerms.z - depth * depthTerms.w) / (depth * depthTerms.y - depthTerms.x);
+    float w = z * depthTerms.y + depthTerms.w;
+    float x = (ndc.x * w - z * projection.z) / projection.x;
+    float y = (ndc.y * w - z * projection.w) / projection.y;
+    return x * cameraRight.xyz + y * cameraUp.xyz + z * cameraBack.xyz;
+}
+
+float4 SkyMain(float4 position : SV_Position) : SV_Target
+{
+    float4 sum = 0;
+    int2 last = int2(sizes.xy) - 1;
+    [unroll]
+    for (int j = 0; j < 4; ++j)
+    {
+        [unroll]
+        for (int i = 0; i < 4; ++i)
+        {
+            float2 uv = (floor(position.xy) + (float2(i, j) + 0.5) / 4.0) / passTerms.zw;
+            float horizon = saturate(1.0 - abs(ViewRay(uv).y) * 4.0);
+            float weight = IsSky(DepthAt(uv)) ? horizon : 0.0;
+            float3 color = image.Load(int3(clamp(int2(uv * sizes.xy), 0, last), 0)).rgb;
+            sum += float4(color * weight, weight);
+        }
+    }
+    return sum / 16.0;
+}
+
+float4 HistoryMain(float4 position : SV_Position) : SV_Target
+{
+    float4 previous = fogHistory.Load(int3(0, 0, 0));
+    float4 average = skyAverage.Load(int3(0, 0, SKY_LAST_MIP));
+    if (average.a < 1e-5)
+        return previous;
+    float3 color = average.rgb / average.a;
+    return float4(previous.a > 0.0 ? lerp(previous.rgb, color, passTerms.y) : color, 1.0);
+}
+
+float4 FogMain(float4 position : SV_Position) : SV_Target
+{
+    float2 uv = position.xy / sizes.xy;
+    float depth = DepthAt(uv);
+    if (IsSky(depth))
+        discard;
+    float3 offset = ViewOffset(uv, depth);
+    float distance = length(offset);
+    float3 ray = offset / max(distance, 1e-3);
+    float rate = fogTerms.y;
+    float cameraHeight = max(cameraOrigin.y - fogTerms.z, 0.0);
+    float pointHeight = max(cameraOrigin.y + offset.y - fogTerms.z, 0.0);
+    float atCamera = exp(-cameraHeight * rate);
+    float climb = (pointHeight - cameraHeight) * rate;
+    float mean = abs(climb) > 1e-4 ? (atCamera - exp(-pointHeight * rate)) / climb : atCamera;
+    float amount = min(1.0 - exp(-fogTerms.x * distance * mean), 0.92);
+    float4 history = fogHistory.Load(int3(0, 0, 0));
+    float3 color = history.a > 0.0 ? history.rgb : float3(0.62, 0.68, 0.75);
+    float glow = pow(saturate(dot(ray, sunDirection.xyz)), 8.0) * fogTerms.w * sunDirection.w;
+    return float4(saturate(color + sunColor.rgb * glow), amount);
+}
+
+float ShaftMaskMain(float4 position : SV_Position) : SV_Target
+{
+    float2 uv = position.xy / passTerms.zw;
+    if (!IsSky(DepthAt(uv)))
+        return 0.0;
+    float bright = smoothstep(0.75, 1.0, Luma(image.SampleLevel(linearClamp, uv, 0).rgb));
+    float falloff = saturate(1.0 - length((uv - sunScreen.xy) * float2(sunScreen.w, 1.0)) / 0.5);
+    return bright * falloff * falloff;
+}
+
+float ShaftBlurMain(float4 position : SV_Position) : SV_Target
+{
+    float2 uv = position.xy / passTerms.zw;
+    float2 delta = (sunScreen.xy - uv) * passTerms.x / 32.0;
+    float noise = frac(52.9829189 * frac(dot(position.xy, float2(0.06711056, 0.00583715))));
+    float2 p = uv + delta * noise;
+    float sum = 0.0, total = 0.0, weight = 1.0;
+    [unroll]
+    for (int i = 0; i < 32; ++i)
+    {
+        sum += shafts.SampleLevel(linearClamp, p, 0) * weight;
+        total += weight;
+        weight *= passTerms.y;
+        p += delta;
+    }
+    return sum / total;
+}
+
+float4 ShaftCompositeMain(float4 position : SV_Position) : SV_Target
+{
+    float2 uv = position.xy / sizes.xy;
+    float reach = saturate(1.0 - length((uv - sunScreen.xy) * float2(sunScreen.w, 1.0)) / 1.2);
+    float light = shafts.SampleLevel(linearClamp, uv, 0) * reach * reach;
+    return float4(light * sunColor.rgb * sunColor.w * sunScreen.z * sunDirection.w, 0.0);
+}
 )";
+
+struct Target
+{
+    ComPtr<ID3D10Texture2D> texture;
+    ComPtr<ID3D10RenderTargetView> target;
+    ComPtr<ID3D10ShaderResourceView> view;
+};
 
 struct Resources
 {
     ComPtr<ID3D10Device> device;
     ComPtr<ID3D10VertexShader> vertex;
-    ComPtr<ID3D10PixelShader> fxaa;
-    ComPtr<ID3D10PixelShader> sharpen;
+    ComPtr<ID3D10PixelShader> fxaa, sharpen, sky, history, fog, shaftMask, shaftBlur, shaftComposite;
     ComPtr<ID3D10RasterizerState> raster;
     ComPtr<ID3D10SamplerState> sampler;
+    ComPtr<ID3D10BlendState> blend, add;
+    ComPtr<ID3D10Buffer> constants;
     ComPtr<ID3D10StateBlock> state;
     ComPtr<ID3D10Texture2D> copy;
     ComPtr<ID3D10ShaderResourceView> view;
     D3D10_TEXTURE2D_DESC copyDesc{};
+    Target skyAverage, fogHistory[2], shafts[2];
+    unsigned historyIndex{};
 };
 
 SceneFilters filters{};
@@ -191,6 +352,9 @@ BYTE* gameImage{};
 std::atomic<bool> failed{};
 std::atomic<bool> sceneRendered{};
 std::atomic<unsigned> frames{};
+std::atomic<void*> engine{};
+bool loggedDepth{};
+ULONGLONG nextWeatherLog{};
 
 using RenderFn = void(__thiscall*)(void* self);
 RenderFn guiRender{};
@@ -226,12 +390,47 @@ bool CreatePixel(ID3D10Device* device, const char* entry, const D3D_SHADER_MACRO
         SUCCEEDED(device->CreatePixelShader(code->GetBufferPointer(), code->GetBufferSize(), shader));
 }
 
+bool CreateTarget(ID3D10Device* device, UINT width, UINT height, DXGI_FORMAT format, bool mips, Target& target)
+{
+    D3D10_TEXTURE2D_DESC desc{};
+    desc.Width = width;
+    desc.Height = height;
+    desc.MipLevels = mips ? 0 : 1;
+    desc.ArraySize = 1;
+    desc.Format = format;
+    desc.SampleDesc.Count = 1;
+    desc.Usage = D3D10_USAGE_DEFAULT;
+    desc.BindFlags = D3D10_BIND_RENDER_TARGET | D3D10_BIND_SHADER_RESOURCE;
+    desc.MiscFlags = mips ? D3D10_RESOURCE_MISC_GENERATE_MIPS : 0;
+    target = {};
+    return SUCCEEDED(device->CreateTexture2D(&desc, nullptr, &target.texture)) &&
+        SUCCEEDED(device->CreateRenderTargetView(target.texture.Get(), nullptr, &target.target)) &&
+        SUCCEEDED(device->CreateShaderResourceView(target.texture.Get(), nullptr, &target.view));
+}
+
+bool CreateBlend(ID3D10Device* device, D3D10_BLEND source, D3D10_BLEND destination, ID3D10BlendState** state)
+{
+    D3D10_BLEND_DESC desc{};
+    desc.BlendEnable[0] = TRUE;
+    desc.SrcBlend = source;
+    desc.DestBlend = destination;
+    desc.BlendOp = D3D10_BLEND_OP_ADD;
+    desc.SrcBlendAlpha = D3D10_BLEND_ZERO;
+    desc.DestBlendAlpha = D3D10_BLEND_ONE;
+    desc.BlendOpAlpha = D3D10_BLEND_OP_ADD;
+    desc.RenderTargetWriteMask[0] = D3D10_COLOR_WRITE_ENABLE_RED | D3D10_COLOR_WRITE_ENABLE_GREEN |
+        D3D10_COLOR_WRITE_ENABLE_BLUE;
+    return SUCCEEDED(device->CreateBlendState(&desc, state));
+}
+
 bool Initialize(Resources& next, ID3D10Device* device)
 {
     char strength[16];
     std::snprintf(strength, sizeof(strength), "%.3f", filters.sharpening);
+    char lastMip[8];
+    std::snprintf(lastMip, sizeof(lastMip), "%u", kSkyLastMip);
     const D3D_SHADER_MACRO macros[] = {{"STRENGTH", strength}, {"FXAA_HIGH", filters.antiAliasing > 1 ? "1" : "0"},
-        {nullptr, nullptr}};
+        {"SKY_LAST_MIP", lastMip}, {nullptr, nullptr}};
     ComPtr<ID3DBlob> vertexCode;
     D3D10_RASTERIZER_DESC raster{};
     raster.FillMode = D3D10_FILL_SOLID;
@@ -242,15 +441,39 @@ bool Initialize(Resources& next, ID3D10Device* device)
     sampler.AddressU = sampler.AddressV = sampler.AddressW = D3D10_TEXTURE_ADDRESS_CLAMP;
     sampler.ComparisonFunc = D3D10_COMPARISON_NEVER;
     sampler.MaxLOD = D3D10_FLOAT32_MAX;
+    D3D10_BUFFER_DESC constants{};
+    constants.ByteWidth = sizeof(AtmosphereConstants);
+    constants.Usage = D3D10_USAGE_DYNAMIC;
+    constants.BindFlags = D3D10_BIND_CONSTANT_BUFFER;
+    constants.CPUAccessFlags = D3D10_CPU_ACCESS_WRITE;
     D3D10_STATE_BLOCK_MASK mask{};
+    const bool fog = filters.fog > 0, shafts = filters.sunShafts > 0;
     if (!Compile("VertexMain", "vs_4_0", macros, &vertexCode) ||
         FAILED(device->CreateVertexShader(vertexCode->GetBufferPointer(), vertexCode->GetBufferSize(), &next.vertex)) ||
         (filters.antiAliasing > 0 && !CreatePixel(device, "FxaaMain", macros, &next.fxaa)) ||
         (filters.sharpening > 0.0f && !CreatePixel(device, "SharpenMain", macros, &next.sharpen)) ||
+        (fog && (!CreatePixel(device, "SkyMain", macros, &next.sky) ||
+                 !CreatePixel(device, "HistoryMain", macros, &next.history) ||
+                 !CreatePixel(device, "FogMain", macros, &next.fog) ||
+                 !CreateBlend(device, D3D10_BLEND_SRC_ALPHA, D3D10_BLEND_INV_SRC_ALPHA, &next.blend) ||
+                 !CreateTarget(device, kSkyWidth, kSkyHeight, DXGI_FORMAT_R16G16B16A16_FLOAT, true, next.skyAverage) ||
+                 !CreateTarget(device, 1, 1, DXGI_FORMAT_R16G16B16A16_FLOAT, false, next.fogHistory[0]) ||
+                 !CreateTarget(device, 1, 1, DXGI_FORMAT_R16G16B16A16_FLOAT, false, next.fogHistory[1]))) ||
+        (shafts && (!CreatePixel(device, "ShaftMaskMain", macros, &next.shaftMask) ||
+                    !CreatePixel(device, "ShaftBlurMain", macros, &next.shaftBlur) ||
+                    !CreatePixel(device, "ShaftCompositeMain", macros, &next.shaftComposite) ||
+                    !CreateBlend(device, D3D10_BLEND_ONE, D3D10_BLEND_ONE, &next.add))) ||
+        (filters.Atmosphere() && FAILED(device->CreateBuffer(&constants, nullptr, &next.constants))) ||
         FAILED(device->CreateRasterizerState(&raster, &next.raster)) ||
         FAILED(device->CreateSamplerState(&sampler, &next.sampler)) || FAILED(D3D10StateBlockMaskEnableAll(&mask)) ||
         FAILED(D3D10CreateStateBlock(device, &mask, &next.state)))
         return false;
+    if (fog)
+    {
+        const float clear[4]{};
+        device->ClearRenderTargetView(next.fogHistory[0].target.Get(), clear);
+        device->ClearRenderTargetView(next.fogHistory[1].target.Get(), clear);
+    }
     next.device = device;
     return true;
 }
@@ -262,6 +485,8 @@ bool PrepareCopy(Resources& current, const D3D10_TEXTURE2D_DESC& back)
         return true;
     current.view.Reset();
     current.copy.Reset();
+    for (auto& target : current.shafts)
+        target = {};
     desc = {};
     desc.Width = back.Width;
     desc.Height = back.Height;
@@ -274,8 +499,13 @@ bool PrepareCopy(Resources& current, const D3D10_TEXTURE2D_DESC& back)
     std::snprintf(line, sizeof(line), "Filtering a %ux%u back buffer before the HUD, format %d, %u samples.", back.Width,
         back.Height, static_cast<int>(back.Format), back.SampleDesc.Count);
     Write(line);
+    const UINT halfWidth = std::max(back.Width / 2, 1u), halfHeight = std::max(back.Height / 2, 1u);
     if (FAILED(current.device->CreateTexture2D(&desc, nullptr, &current.copy)) ||
-        FAILED(current.device->CreateShaderResourceView(current.copy.Get(), nullptr, &current.view)))
+        FAILED(current.device->CreateShaderResourceView(current.copy.Get(), nullptr, &current.view)) ||
+        (current.shaftMask && (!CreateTarget(current.device.Get(), halfWidth, halfHeight, DXGI_FORMAT_R16_FLOAT, false,
+                                   current.shafts[0]) ||
+                               !CreateTarget(current.device.Get(), halfWidth, halfHeight, DXGI_FORMAT_R16_FLOAT, false,
+                                   current.shafts[1]))))
     {
         current.copy.Reset();
         current.view.Reset();
@@ -284,13 +514,18 @@ bool PrepareCopy(Resources& current, const D3D10_TEXTURE2D_DESC& back)
     return true;
 }
 
+void CopyBack(Resources& current, ID3D10Texture2D* back, const D3D10_TEXTURE2D_DESC& backDesc)
+{
+    if (backDesc.SampleDesc.Count > 1)
+        current.device->ResolveSubresource(current.copy.Get(), 0, back, 0, backDesc.Format);
+    else
+        current.device->CopyResource(current.copy.Get(), back);
+}
+
 void Apply(Resources& current, ID3D10PixelShader* shader, ID3D10Texture2D* back, const D3D10_TEXTURE2D_DESC& backDesc)
 {
     auto* device = current.device.Get();
-    if (backDesc.SampleDesc.Count > 1)
-        device->ResolveSubresource(current.copy.Get(), 0, back, 0, backDesc.Format);
-    else
-        device->CopyResource(current.copy.Get(), back);
+    CopyBack(current, back, backDesc);
     const auto srv = current.view.Get();
     device->PSSetShader(shader);
     device->PSSetShaderResources(0, 1, &srv);
@@ -298,9 +533,226 @@ void Apply(Resources& current, ID3D10PixelShader* shader, ID3D10Texture2D* back,
     ID3D10ShaderResourceView* const noView{};
     device->PSSetShaderResources(0, 1, &noView);
 }
+
+void SetConstants(Resources& current, const AtmosphereConstants& constants)
+{
+    void* data{};
+    if (SUCCEEDED(current.constants->Map(D3D10_MAP_WRITE_DISCARD, 0, &data)))
+    {
+        std::memcpy(data, &constants, sizeof(constants));
+        current.constants->Unmap();
+    }
 }
 
-bool scene::Draw(ID3D10Device* device, IDXGISwapChain* chain)
+/// <summary>Draws one full-screen pass into a target with the given inputs bound from t0.</summary>
+void Pass(ID3D10Device* device, ID3D10PixelShader* shader, ID3D10RenderTargetView* target, UINT width, UINT height,
+          ID3D10BlendState* blend, std::initializer_list<ID3D10ShaderResourceView*> inputs)
+{
+    ID3D10ShaderResourceView* views[5]{};
+    std::copy(inputs.begin(), inputs.end(), views);
+    D3D10_VIEWPORT viewport{0, 0, width, height, 0.0f, 1.0f};
+    device->OMSetRenderTargets(1, &target, nullptr);
+    device->OMSetBlendState(blend, nullptr, ~0u);
+    device->RSSetViewports(1, &viewport);
+    device->PSSetShader(shader);
+    device->PSSetShaderResources(0, static_cast<UINT>(std::size(views)), views);
+    device->Draw(3, 0);
+    ID3D10ShaderResourceView* const none[5]{};
+    device->PSSetShaderResources(0, static_cast<UINT>(std::size(none)), none);
+}
+
+void LogDepth(ID3D10Device* device, const View& view)
+{
+    ComPtr<ID3D10Resource> resource;
+    ComPtr<ID3D10Texture2D> texture, staging;
+    view.depth->GetResource(&resource);
+    if (!resource || FAILED(resource.As(&texture)))
+    {
+        Write("The depth copy is not a 2D texture.");
+        return;
+    }
+    D3D10_TEXTURE2D_DESC desc{};
+    texture->GetDesc(&desc);
+    D3D10_TEXTURE2D_DESC one{};
+    one.Width = one.Height = one.MipLevels = one.ArraySize = 1;
+    one.Format = desc.Format;
+    one.SampleDesc.Count = 1;
+    one.Usage = D3D10_USAGE_STAGING;
+    one.CPUAccessFlags = D3D10_CPU_ACCESS_READ;
+    float centre = -1.0f;
+    const D3D10_BOX box{desc.Width / 2, desc.Height / 2, 0, desc.Width / 2 + 1, desc.Height / 2 + 1, 1};
+    D3D10_MAPPED_TEXTURE2D mapped{};
+    if (desc.Format == DXGI_FORMAT_R32_FLOAT && desc.SampleDesc.Count == 1 &&
+        SUCCEEDED(device->CreateTexture2D(&one, nullptr, &staging)))
+    {
+        device->CopySubresourceRegion(staging.Get(), 0, 0, 0, 0, texture.Get(), 0, &box);
+        if (SUCCEEDED(staging->Map(0, D3D10_MAP_READ, 0, &mapped)))
+        {
+            centre = *static_cast<const float*>(mapped.pData);
+            staging->Unmap(0);
+        }
+    }
+    char line[320];
+    std::snprintf(line, sizeof(line),
+        "Depth copy %ux%u, format %d, %u samples. Projection near %.2f m, far %.0f m. Depth %.7f at the screen "
+        "centre, %.1f m away. Camera at %.1f, %.1f, %.1f.",
+        desc.Width, desc.Height, static_cast<int>(desc.Format), desc.SampleDesc.Count,
+        std::fabs(ViewDepth(view.projection, 0.0f)), std::fabs(ViewDepth(view.projection, 1.0f)), centre,
+        std::fabs(ViewDepth(view.projection, centre)), view.origin[0], view.origin[1], view.origin[2]);
+    Write(line);
+}
+
+void LogSky(const View& view, const AtmosphereConstants& constants)
+{
+    char line[320];
+    std::snprintf(line, sizeof(line),
+        "Sun direction %.3f, %.3f, %.3f, colour %.2f, %.2f, %.2f, visibility %.2f, on screen at %.2f, %.2f weight %.2f. "
+        "Weather amount %.4f, smoothed %.4f.",
+        view.sun[0], view.sun[1], view.sun[2], view.sunColor[0], view.sunColor[1], view.sunColor[2], constants.sun[3],
+        constants.sunScreen[0], constants.sunScreen[1], constants.sunScreen[2], view.weather, view.weatherSmoothed);
+    Write(line);
+}
+
+void DrawAtmosphere(Resources& current, const View& view, ID3D10RenderTargetView* back,
+                    const D3D10_TEXTURE2D_DESC& backDesc)
+{
+    auto* device = current.device.Get();
+    ComPtr<ID3D10Resource> depthResource;
+    ComPtr<ID3D10Texture2D> depthTexture;
+    view.depth->GetResource(&depthResource);
+    D3D10_TEXTURE2D_DESC depthDesc{};
+    if (depthResource && SUCCEEDED(depthResource.As(&depthTexture)))
+        depthTexture->GetDesc(&depthDesc);
+    const float width = static_cast<float>(backDesc.Width), height = static_cast<float>(backDesc.Height);
+    auto constants = MakeAtmosphere(view, filters, width, height, static_cast<float>(depthDesc.Width),
+        static_cast<float>(depthDesc.Height));
+    if (!loggedDepth)
+    {
+        loggedDepth = true;
+        LogDepth(device, view);
+    }
+    const ULONGLONG now = GetTickCount64();
+    if (now >= nextWeatherLog)
+    {
+        nextWeatherLog = now + kWeatherLogInterval;
+        LogSky(view, constants);
+    }
+    const auto buffer = current.constants.Get();
+    device->PSSetConstantBuffers(0, 1, &buffer);
+    const auto image = current.view.Get();
+    if (current.fog && view.origin[1] > kSeaLevel)
+    {
+        constants.pass[1] = 0.05f;
+        constants.pass[2] = static_cast<float>(kSkyWidth);
+        constants.pass[3] = static_cast<float>(kSkyHeight);
+        SetConstants(current, constants);
+        Pass(device, current.sky.Get(), current.skyAverage.target.Get(), kSkyWidth, kSkyHeight, nullptr,
+            {image, view.depth});
+        device->GenerateMips(current.skyAverage.view.Get());
+        const auto& previous = current.fogHistory[current.historyIndex];
+        current.historyIndex ^= 1u;
+        const auto& next = current.fogHistory[current.historyIndex];
+        Pass(device, current.history.Get(), next.target.Get(), 1, 1, nullptr,
+            {nullptr, nullptr, previous.view.Get(), current.skyAverage.view.Get()});
+        Pass(device, current.fog.Get(), back, backDesc.Width, backDesc.Height, current.blend.Get(),
+            {nullptr, view.depth, next.view.Get()});
+    }
+    if (current.shaftMask && view.hasSun && view.origin[1] > kSeaLevel && constants.sun[3] > 0.0f &&
+        constants.sunScreen[2] > 0.0f)
+    {
+        const UINT halfWidth = std::max(backDesc.Width / 2, 1u), halfHeight = std::max(backDesc.Height / 2, 1u);
+        constants.pass[2] = static_cast<float>(halfWidth);
+        constants.pass[3] = static_cast<float>(halfHeight);
+        SetConstants(current, constants);
+        Pass(device, current.shaftMask.Get(), current.shafts[0].target.Get(), halfWidth, halfHeight, nullptr,
+            {image, view.depth});
+        constants.pass[0] = 1.0f / 32.0f;
+        constants.pass[1] = 1.0f;
+        SetConstants(current, constants);
+        Pass(device, current.shaftBlur.Get(), current.shafts[1].target.Get(), halfWidth, halfHeight, nullptr,
+            {nullptr, nullptr, nullptr, nullptr, current.shafts[0].view.Get()});
+        constants.pass[0] = 1.0f;
+        constants.pass[1] = 0.97f;
+        SetConstants(current, constants);
+        Pass(device, current.shaftBlur.Get(), current.shafts[0].target.Get(), halfWidth, halfHeight, nullptr,
+            {nullptr, nullptr, nullptr, nullptr, current.shafts[1].view.Get()});
+        Pass(device, current.shaftComposite.Get(), back, backDesc.Width, backDesc.Height, current.add.Get(),
+            {nullptr, nullptr, nullptr, nullptr, current.shafts[0].view.Get()});
+    }
+    D3D10_VIEWPORT viewport{0, 0, backDesc.Width, backDesc.Height, 0.0f, 1.0f};
+    device->OMSetRenderTargets(1, &back, nullptr);
+    device->OMSetBlendState(nullptr, nullptr, ~0u);
+    device->RSSetViewports(1, &viewport);
+}
+}
+
+float ViewDepth(const float (&projection)[16], float depth)
+{
+    return (projection[14] - depth * projection[15]) / (depth * projection[11] - projection[10]);
+}
+
+AtmosphereConstants MakeAtmosphere(const View& view, const SceneFilters& filters, float width, float height,
+                                   float depthWidth, float depthHeight)
+{
+    // Fog presets: density at sea level per metre and scale height in metres. Medium hides about a third of a
+    // lowland view 5 km away. Shaft presets scale the blurred sky light added over the scene.
+    constexpr float kFogDensity[] = {0.0f, 0.00004f, 0.00009f, 0.0002f};
+    constexpr float kFogHeight[] = {1.0f, 500.0f, 400.0f, 300.0f};
+    constexpr float kShaftStrength[] = {0.0f, 0.25f, 0.4f, 0.6f};
+    AtmosphereConstants constants{};
+    const auto& p = view.projection;
+    for (int i = 0; i < 3; ++i)
+    {
+        constants.right[i] = view.right[i];
+        constants.up[i] = view.up[i];
+        constants.back[i] = view.back[i];
+        constants.origin[i] = view.origin[i];
+        constants.sun[i] = view.sun[i];
+        constants.sunColor[i] = view.sunColor[i];
+    }
+    constants.projection[0] = p[0];
+    constants.projection[1] = p[5];
+    constants.projection[2] = p[8];
+    constants.projection[3] = p[9];
+    constants.depth[0] = p[10];
+    constants.depth[1] = p[11];
+    constants.depth[2] = p[14];
+    constants.depth[3] = p[15];
+    const int fog = std::clamp(filters.fog, 0, 3), shafts = std::clamp(filters.sunShafts, 0, 3);
+    constants.fog[0] = kFogDensity[fog];
+    constants.fog[1] = 1.0f / kFogHeight[fog];
+    constants.fog[2] = kSeaLevel;
+    constants.fog[3] = 0.5f;
+    constants.sunColor[3] = kShaftStrength[shafts];
+    constants.size[0] = width;
+    constants.size[1] = height;
+    constants.size[2] = depthWidth;
+    constants.size[3] = depthHeight;
+    constants.sunScreen[3] = height > 0.0f ? width / height : 1.0f;
+    if (!view.hasSun)
+        return constants;
+    const auto smooth = [](float low, float high, float x) {
+        const float t = std::clamp((x - low) / (high - low), 0.0f, 1.0f);
+        return t * t * (3.0f - 2.0f * t);
+    };
+    constants.sun[3] = smooth(-0.02f, 0.12f, view.sun[1]);
+    const auto dot = [&](const float (&axis)[3]) {
+        return view.sun[0] * axis[0] + view.sun[1] * axis[1] + view.sun[2] * axis[2];
+    };
+    const float x = dot(view.right), y = dot(view.up), z = dot(view.back);
+    const float w = z * p[11];
+    if (w <= 1e-4f)
+        return constants;
+    const float u = ((x * p[0] + z * p[8]) / w) * 0.5f + 0.5f;
+    const float v = 0.5f - ((y * p[5] + z * p[9]) / w) * 0.5f;
+    const float outside = std::hypot(std::max(std::fabs(u - 0.5f) - 0.5f, 0.0f), std::max(std::fabs(v - 0.5f) - 0.5f, 0.0f));
+    constants.sunScreen[0] = u;
+    constants.sunScreen[1] = v;
+    constants.sunScreen[2] = std::clamp(1.0f - outside * 2.0f, 0.0f, 1.0f);
+    return constants;
+}
+
+bool scene::Draw(ID3D10Device* device, IDXGISwapChain* chain, const View* view)
 {
     if (failed)
         return false;
@@ -347,6 +799,11 @@ bool scene::Draw(ID3D10Device* device, IDXGISwapChain* chain)
     device->VSSetShader(current.vertex.Get());
     device->GSSetShader(nullptr);
     device->PSSetSamplers(0, 1, &sampler);
+    if (current.constants && view)
+    {
+        CopyBack(current, back.Get(), backDesc);
+        DrawAtmosphere(current, *view, rtv, backDesc);
+    }
     if (current.fxaa)
         Apply(current, current.fxaa.Get(), back.Get(), backDesc);
     if (current.sharpen)
@@ -362,9 +819,10 @@ bool scene::Draw(ID3D10Device* device, IDXGISwapChain* chain)
 
 namespace scene
 {
-void __fastcall ScenePasses(void* engine, void*)
+void __fastcall ScenePasses(void* renderEngine, void*)
 {
-    scenePasses(engine);
+    engine.store(renderEngine, std::memory_order_relaxed);
+    scenePasses(renderEngine);
     sceneRendered.store(true, std::memory_order_relaxed);
 }
 
@@ -374,8 +832,10 @@ void __fastcall GuiRender(void* pass, void*)
     {
         auto* device = *reinterpret_cast<ID3D10Device**>(gameImage + kGameDevice);
         auto* chain = *reinterpret_cast<IDXGISwapChain**>(gameImage + kGameSwapChain);
+        View view;
+        const bool hasView = filters.Atmosphere() && ReadView(gameImage, engine.load(std::memory_order_relaxed), view);
         if (device && chain)
-            Draw(device, chain);
+            Draw(device, chain, hasView ? &view : nullptr);
     }
     guiRender(pass);
 }

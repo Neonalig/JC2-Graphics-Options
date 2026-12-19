@@ -540,6 +540,70 @@
       ]
     },
     {
+      "key": "HeightFog",
+      "label": "Height Fog",
+      "default": "0",
+      "group": "Atmosphere",
+      "apply": "restart",
+      "description": "Haze that thickens with distance, gathers low over valleys and the sea and thins with altitude. Takes the horizon colour and glows towards the sun.",
+      "choices": [
+        {
+          "value": "0",
+          "label": "Off",
+          "chip": "Vanilla",
+          "description": "No added haze."
+        },
+        {
+          "value": "1",
+          "label": "Light",
+          "description": "Faint haze on distant hills."
+        },
+        {
+          "value": "2",
+          "label": "Medium",
+          "chip": "Recommended",
+          "description": "Clear haze over long views."
+        },
+        {
+          "value": "3",
+          "label": "Heavy",
+          "description": "Thick haze. Distant land fades into the sky."
+        }
+      ]
+    },
+    {
+      "key": "SunShafts",
+      "label": "Sun Shafts",
+      "default": "0",
+      "group": "Atmosphere",
+      "apply": "restart",
+      "description": "Rays of sunlight streaming past terrain, trees and buildings when you look towards the sun.",
+      "choices": [
+        {
+          "value": "0",
+          "label": "Off",
+          "chip": "Vanilla",
+          "description": "No sun shafts."
+        },
+        {
+          "value": "1",
+          "label": "Low",
+          "description": "Faint rays."
+        },
+        {
+          "value": "2",
+          "label": "Medium",
+          "chip": "Recommended",
+          "description": "Clear rays around the sun."
+        },
+        {
+          "value": "3",
+          "label": "High",
+          "description": "Bright rays."
+        }
+      ]
+    },
+    {
       "key": "Logging",
       "label": "Diagnostic Logging",
       "description": "Record diagnostic information in the mod log.",

@@ -1,6 +1,7 @@
 #pragma once
 
 #include "Device.h"
+#include "World.h"
 #include <dxgi.h>
 
 namespace graphics
@@ -8,12 +9,45 @@ namespace graphics
 /// <summary>Post filters drawn over the finished 3D scene.</summary>
 /// <remarks>
 /// Anti-aliasing is 0 for off, 1 for FXAA Low and 2 for FXAA High. Sharpening strength runs from 0 to 1.
+/// Fog is 0 for off, then Light, Medium and Heavy. Sun shafts are 0 for off, then Low, Medium and High.
 /// </remarks>
 struct SceneFilters
 {
     int antiAliasing{};
     float sharpening{};
+    int fog{};
+    int sunShafts{};
+
+    bool Atmosphere() const { return fog > 0 || sunShafts > 0; }
 };
+
+/// <summary>Shader constants for the atmosphere passes, laid out as the Atmosphere constant buffer.</summary>
+/// <remarks>
+/// projection holds P[0], P[5], P[8] and P[9] of the camera projection, depth holds P[10], P[11], P[14] and P[15].
+/// sun.w is the sun's visibility above the horizon and sunColor.w the shaft strength. sunScreen holds the sun's
+/// texture coordinates, its on-screen weight and the back buffer aspect ratio. fog holds the density at sea level per
+/// metre, the inverse scale height, sea level and the sun glow strength. size holds the back buffer and depth copy
+/// sizes in pixels. pass holds per-pass values: blur span, decay and the target size.
+/// </remarks>
+struct alignas(16) AtmosphereConstants
+{
+    float right[4], up[4], back[4], origin[4];
+    float projection[4];
+    float depth[4];
+    float sun[4];
+    float sunColor[4];
+    float sunScreen[4];
+    float fog[4];
+    float size[4];
+    float pass[4];
+};
+
+/// <summary>Builds the atmosphere constants for a view, filter choice and target sizes.</summary>
+AtmosphereConstants MakeAtmosphere(const View& view, const SceneFilters& filters, float width, float height,
+                                   float depthWidth, float depthHeight);
+
+/// <summary>Returns the view-space distance along the camera axis for a hardware depth value.</summary>
+float ViewDepth(const float (&projection)[16], float depth);
 
 /// <summary>Draws the filters over each 3D frame just before JC2 draws the HUD.</summary>
 /// <remarks>
@@ -26,7 +60,10 @@ bool InstallSceneFilters(BYTE* image, const SceneFilters& filters, LogLine log);
 namespace scene
 {
 /// <summary>Draws the configured filters over the swap chain's back buffer.</summary>
-/// <remarks>Restores the device state it changes. Returns false after a failure, which turns the filters off.</remarks>
-bool Draw(ID3D10Device* device, IDXGISwapChain* chain);
+/// <remarks>
+/// view supplies the camera, sun and depth for fog and sun shafts. Without a view only anti-aliasing and sharpening
+/// draw. Restores the device state it changes. Returns false after a failure, which turns the filters off.
+/// </remarks>
+bool Draw(ID3D10Device* device, IDXGISwapChain* chain, const View* view);
 }
 }

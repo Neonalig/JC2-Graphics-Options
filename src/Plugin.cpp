@@ -66,6 +66,8 @@ graphics::Options ReadOptions(const wchar_t* ini)
     options.mipBias = Setting(ini, L"MipBias", options.mipBias);
     options.sharpening = Setting(ini, L"Sharpening", options.sharpening);
     options.antiAliasing = Setting(ini, L"AntiAliasing", options.antiAliasing);
+    options.fog = Setting(ini, L"HeightFog", options.fog);
+    options.sunShafts = Setting(ini, L"SunShafts", options.sunShafts);
     return graphics::Sanitized(options);
 }
 
@@ -149,12 +151,14 @@ extern "C" __declspec(dllexport) void __cdecl InitializeASI()
         if (!graphics::WatchDevice(image, options.mipBias / 100.0f, nullptr, &Log))
             Log("Could not watch device creation. Mip bias is off.");
     }
-    if (options.antiAliasing > 0 || options.sharpening > 0)
+    const graphics::SceneFilters filters{options.antiAliasing, options.sharpening / 100.0f, options.fog, options.sunShafts};
+    if (filters.antiAliasing > 0 || filters.sharpening > 0.0f || filters.Atmosphere())
     {
-        char line[96];
-        sprintf_s(line, "Scene filters: anti-aliasing %d, sharpening %d%%.", options.antiAliasing, options.sharpening);
+        char line[128];
+        sprintf_s(line, "Scene filters: anti-aliasing %d, sharpening %d%%, height fog %d, sun shafts %d.",
+            options.antiAliasing, options.sharpening, options.fog, options.sunShafts);
         Log(line);
-        if (!graphics::InstallSceneFilters(image, {options.antiAliasing, options.sharpening / 100.0f}, &Log))
+        if (!graphics::InstallSceneFilters(image, filters, &Log))
             Log("Could not hook the HUD pass. Scene filters are off.");
     }
     int width{}, height{};

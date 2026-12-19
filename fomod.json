@@ -3,5 +3,5 @@
     "JC2 Asset Composition": ">=0.11.0"
   },
   "category": "Visuals and Graphics",
-  "description": "Borderless window, frame rate limit, field of view, anisotropic filtering, texture shimmer reduction, sharpening, FXAA, road texture mips, input smoothing, ambient occlusion and other display options from the in-game Mods menu."
+  "description": "Borderless window, frame rate limit, field of view, anisotropic filtering, texture shimmer reduction, sharpening, FXAA, height fog, sun shafts, road texture mips, input smoothing, ambient occlusion and other display options from the in-game Mods menu."
 }
