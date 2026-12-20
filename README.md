@@ -2,7 +2,7 @@
 
 ![Graphics Options](artwork/cover.png)
 
-Borderless window, render scale, HDR, frame rate limit, field of view, anisotropic filtering, texture shimmer reduction, sharpening, FXAA before the HUD, height fog, sun shafts, volumetric clouds, texture mips, quality presets, larger shadow maps, input smoothing, ambient occlusion and other display options from JC2's launch options, set in the in-game Mods menu.
+Borderless window, render scale, HDR, frame rate limit, field of view, anisotropic filtering, texture shimmer reduction, sharpening, FXAA before the HUD, height fog, sun shafts, volumetric clouds, soft light glow, texture mips, quality presets, larger shadow maps, input smoothing, ambient occlusion and other display options from JC2's launch options, set in the in-game Mods menu.
 
 [Installation and testing](INSTALL.md)
 

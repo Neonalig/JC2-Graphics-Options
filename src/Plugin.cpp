@@ -6,6 +6,7 @@
 #include "Device.h"
 #include "Options.h"
 #include "Scene.h"
+#include "Shaders.h"
 #include <atomic>
 #include <cstring>
 #include <cwchar>
@@ -26,6 +27,14 @@ wchar_t logPath[MAX_PATH]{};
 void Log(const char* message)
 {
     jc2::logging::Write(logPath, message);
+}
+
+constexpr float kSoftGlowMetres[]{0.0f, 1.0f, 3.0f};
+float softGlow{};
+
+void DeviceCreated(ID3D10Device* device)
+{
+    graphics::InstallShaderSwaps(device, softGlow, &Log);
 }
 
 int Setting(const wchar_t* ini, const wchar_t* key, int fallback)
@@ -64,6 +73,7 @@ graphics::Options ReadOptions(const wchar_t* ini)
     options.fog = Setting(ini, L"HeightFog", options.fog);
     options.sunShafts = Setting(ini, L"SunShafts", options.sunShafts);
     options.clouds = Setting(ini, L"VolumetricClouds", options.clouds);
+    options.softGlow = Setting(ini, L"SoftLightGlow", options.softGlow);
     options.renderScale = Setting(ini, L"RenderScale", options.renderScale);
     options.nativeHud = Setting(ini, L"HudResolution", 0) == 0;
     options.hdr = Setting(ini, L"Hdr", 0);
@@ -182,9 +192,11 @@ extern "C" __declspec(dllexport) void __cdecl InitializeASI()
         char line[64];
         sprintf_s(line, "Texture mip bias +%.2f.", options.mipBias / 100.0);
         Log(line);
-        if (!graphics::WatchDevice(image, options.mipBias / 100.0f, nullptr, &Log))
-            Log("Could not watch device creation. Mip bias is off.");
     }
+    softGlow = kSoftGlowMetres[options.softGlow];
+    if ((options.mipBias > 0 || softGlow > 0.0f) &&
+        !graphics::WatchDevice(image, options.mipBias / 100.0f, softGlow > 0.0f ? &DeviceCreated : nullptr, &Log))
+        Log("Could not watch device creation. Mip bias and soft light glow are off.");
     const graphics::SceneFilters filters{options.antiAliasing, options.sharpening / 100.0f, options.fog, options.sunShafts,
         options.clouds};
     if (filters.antiAliasing > 0 || filters.sharpening > 0.0f || filters.Atmosphere())

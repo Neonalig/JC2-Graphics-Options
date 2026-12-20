@@ -2,6 +2,7 @@
 #include "../src/Device.cpp"
 #include "../src/Scene.cpp"
 #include "../src/World.cpp"
+#include "../src/Shaders.cpp"
 #include <cmath>
 #include <fstream>
 #include <string>
@@ -281,6 +282,117 @@ int AtmosphereOnWarp(const char* dump)
     return 0;
 }
 
+// A glow sprite at view depth 10 fades to half over a surface 0.5 m behind it and stays whole 10 m in front of one.
+// Stand-in stock shaders take the checksums of the game's glow and linear depth shaders.
+int SoftGlowOnWarp()
+{
+    using Microsoft::WRL::ComPtr;
+    constexpr UINT width = 64, height = 16;
+    ComPtr<ID3D10Device1> device;
+    if (FAILED(D3D10CreateDevice1(nullptr, D3D10_DRIVER_TYPE_WARP, nullptr, 0, D3D10_FEATURE_LEVEL_10_0,
+            D3D10_1_SDK_VERSION, &device)))
+        return 60;
+    const char source[] = R"(
+struct Vertex { float4 position : SV_Position; float3 texcoord : TEXCOORD0; float4 color : COLOR0; };
+Vertex VsMain(uint id : SV_VertexID)
+{
+    float2 xy = float2(id == 1 ? 3.0 : -1.0, id == 2 ? -3.0 : 1.0);
+    Vertex v;
+    v.position = float4(xy * 10.0, 5.0, 10.0);
+    v.texcoord = 0.0;
+    v.color = 1.0;
+    return v;
+}
+float4 GlowMain(Vertex v) : SV_Target { return v.color; }
+float DepthMain(float4 position : SV_Position) : SV_Target { return position.x < 32.0 ? 10.5 : 20.0; }
+)";
+    const auto compile = [&](const char* entry, const char* profile) {
+        ComPtr<ID3DBlob> code;
+        D3DCompile(source, sizeof(source) - 1, "SoftGlowTest", nullptr, nullptr, entry, profile, 0, 0, &code, nullptr);
+        return code;
+    };
+    const auto vsCode = compile("VsMain", "vs_4_0"), glowCode = compile("GlowMain", "ps_4_0"),
+        depthCode = compile("DepthMain", "ps_4_0");
+    if (!vsCode || !glowCode || !depthCode)
+        return 61;
+    std::memcpy(graphics::shaders::glowShader.bytes, static_cast<BYTE*>(glowCode->GetBufferPointer()) + 4, 16);
+    std::memcpy(graphics::shaders::linearDepthShader.bytes, static_cast<BYTE*>(depthCode->GetBufferPointer()) + 4, 16);
+    if (!graphics::InstallShaderSwaps(device.Get(), 1.0f, [](const char* line) { std::printf("  %s\n", line); }))
+        return 62;
+    ComPtr<ID3D10VertexShader> vs;
+    ComPtr<ID3D10PixelShader> glow, depth;
+    device->CreateVertexShader(vsCode->GetBufferPointer(), vsCode->GetBufferSize(), &vs);
+    device->CreatePixelShader(depthCode->GetBufferPointer(), depthCode->GetBufferSize(), &depth);
+    device->CreatePixelShader(glowCode->GetBufferPointer(), glowCode->GetBufferSize(), &glow);
+    if (!vs || !depth || !glow || glow.Get() != graphics::shaders::glowPs || depth.Get() != graphics::shaders::depthPs)
+        return 63;
+
+    const auto target = [&](DXGI_FORMAT format, ComPtr<ID3D10Texture2D>& texture, ComPtr<ID3D10RenderTargetView>& view) {
+        D3D10_TEXTURE2D_DESC desc{width, height, 1, 1, format, {1, 0}, D3D10_USAGE_DEFAULT,
+            D3D10_BIND_RENDER_TARGET | D3D10_BIND_SHADER_RESOURCE, 0, 0};
+        return SUCCEEDED(device->CreateTexture2D(&desc, nullptr, &texture)) &&
+            SUCCEEDED(device->CreateRenderTargetView(texture.Get(), nullptr, &view));
+    };
+    ComPtr<ID3D10Texture2D> depthTexture, colourTexture, white;
+    ComPtr<ID3D10RenderTargetView> depthTarget, colourTarget;
+    if (!target(DXGI_FORMAT_R32_FLOAT, depthTexture, depthTarget) ||
+        !target(DXGI_FORMAT_R8G8B8A8_UNORM, colourTexture, colourTarget))
+        return 64;
+    const UINT whitePixel = 0xFFFFFFFF;
+    const D3D10_TEXTURE2D_DESC whiteDesc{1, 1, 1, 1, DXGI_FORMAT_R8G8B8A8_UNORM, {1, 0}, D3D10_USAGE_DEFAULT,
+        D3D10_BIND_SHADER_RESOURCE, 0, 0};
+    const D3D10_SUBRESOURCE_DATA whiteData{&whitePixel, 4, 4};
+    ComPtr<ID3D10ShaderResourceView> whiteView;
+    D3D10_BUFFER_DESC globalsDesc{14 * 16, D3D10_USAGE_DEFAULT, D3D10_BIND_CONSTANT_BUFFER, 0, 0};
+    const float zeros[56]{};
+    const D3D10_SUBRESOURCE_DATA globalsData{zeros, 0, 0};
+    ComPtr<ID3D10Buffer> globals;
+    if (FAILED(device->CreateTexture2D(&whiteDesc, &whiteData, &white)) ||
+        FAILED(device->CreateShaderResourceView(white.Get(), nullptr, &whiteView)) ||
+        FAILED(device->CreateBuffer(&globalsDesc, &globalsData, &globals)))
+        return 65;
+
+    const D3D10_VIEWPORT viewport{0, 0, width, height, 0.0f, 1.0f};
+    device->RSSetViewports(1, &viewport);
+    device->IASetPrimitiveTopology(D3D10_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+    device->VSSetShader(vs.Get());
+    device->PSSetShader(depth.Get());
+    ID3D10RenderTargetView* view = depthTarget.Get();
+    device->OMSetRenderTargets(1, &view, nullptr);
+    device->Draw(3, 0);
+
+    view = colourTarget.Get();
+    device->OMSetRenderTargets(1, &view, nullptr);
+    const float black[4]{};
+    device->ClearRenderTargetView(colourTarget.Get(), black);
+    ID3D10ShaderResourceView* image = whiteView.Get();
+    device->PSSetShaderResources(0, 1, &image);
+    ID3D10Buffer* buffer = globals.Get();
+    device->PSSetConstantBuffers(0, 1, &buffer);
+    device->PSSetShader(glow.Get());
+    device->Draw(3, 0);
+
+    D3D10_TEXTURE2D_DESC staging{};
+    colourTexture->GetDesc(&staging);
+    staging.Usage = D3D10_USAGE_STAGING;
+    staging.BindFlags = 0;
+    staging.CPUAccessFlags = D3D10_CPU_ACCESS_READ;
+    ComPtr<ID3D10Texture2D> readback;
+    D3D10_MAPPED_TEXTURE2D mapped{};
+    if (FAILED(device->CreateTexture2D(&staging, nullptr, &readback)))
+        return 66;
+    device->CopyResource(readback.Get(), colourTexture.Get());
+    if (FAILED(readback->Map(0, D3D10_MAP_READ, 0, &mapped)))
+        return 66;
+    const auto* row = static_cast<const BYTE*>(mapped.pData) + 8 * mapped.RowPitch;
+    const int nearRed = row[10 * 4], farRed = row[50 * 4], farAlpha = row[50 * 4 + 3];
+    readback->Unmap(0);
+    std::printf("  Soft glow: near %d, far %d, alpha %d.\n", nearRed, farRed, farAlpha);
+    if (std::abs(nearRed - 128) > 3 || farRed < 252 || std::abs(farAlpha - 64) > 2)
+        return 67;
+    return 0;
+}
+
 // The sun projects above the centre of a level camera looking towards it, and depth values convert back to distance.
 int AtmosphereMaths()
 {
@@ -525,6 +637,8 @@ int main(int argc, char** argv)
     if (const int result = AtmosphereMaths())
         return result;
     if (const int result = DisplayOptions())
+        return result;
+    if (const int result = SoftGlowOnWarp())
         return result;
     if (const int result = SceneTextureOnWarp())
         return result;

@@ -23,6 +23,7 @@ The mod passes the choices to JC2 as launch options at startup, the same way Ste
 | Shadow Resolution | `/shadowres`. Very High also sets the cascade size to 2560 in game code |
 | Point Light Specular | `/plspec` |
 | Post Effects | `/posteffects` |
+| Soft Light Glow | None. Replaces the light glow shader with one that fades against the scene depth |
 | Anisotropic Filter | `/aniso` |
 | Texture Shimmer Reduction | None. Adds a mip bias to every mipmapped texture sampler |
 | Sharpening | None. Draws a CAS pass over the 3D scene before the HUD |
@@ -82,3 +83,4 @@ V-Sync, Film Grain, Screen Edge Fade, Ambient Occlusion, HBAO, Shadow Resolution
 40. Shadow Distance 200% with Shadow Resolution Very High: distant shadows should reach further and keep their edges.
 41. Quality Preset: pick Recommended. Shadows, filtering, mips, anti-aliasing, fog, shafts and clouds rows should change. Change Height Fog and check the preset shows Custom. Pick Vanilla and check the game looks stock after restarting.
 42. With the Enhanced Edition road textures deployed and Texture Mips Fade Detail, check `JC2AssetComposition.log` has "base_atlas_dif.dds mip chain rebuilt from a loose asset" and the roads keep the Enhanced Edition look up close.
+43. Soft Light Glow: Soft. Check the log has "Shader swaps installed: soft light glow fades over 1.0 m.", "Found the linear depth shader.", "Replaced light glow shader" and, once in the world, "Soft light glow reads WxH scene depth" at the render size. Stand near red alarm lights and lamps on walls: the glow should fade out where it meets the wall and floor instead of ending in a hard line. Try Softer. Check glows in water reflections, through windows and at a distance still show, and report any glow that vanishes or flickers.
