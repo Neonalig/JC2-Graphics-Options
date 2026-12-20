@@ -1,9 +1,9 @@
 cmake_minimum_required(VERSION 3.22)
-project(JC2GraphicsOptions VERSION 0.14.11 LANGUAGES CXX)
+project(GraphicsOptions VERSION 0.14.12 LANGUAGES CXX)
 if(NOT MSVC OR NOT CMAKE_SIZEOF_VOID_P EQUAL 4)
     message(FATAL_ERROR "Build with MSVC for Win32.")
 endif()
-set(JC2_COMPOSITION_SDK "${CMAKE_CURRENT_SOURCE_DIR}/../Asset Composition/sdk" CACHE PATH "JC2 Asset Composition SDK")
+set(JC2_COMPOSITION_SDK "${CMAKE_CURRENT_SOURCE_DIR}/../Asset Composition/sdk" CACHE PATH "Asset Composition SDK")
 set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
 set(CMAKE_CXX_STANDARD 17)
 add_compile_options(/W4 /WX /permissive-)
@@ -23,7 +23,7 @@ find_package(Python3 3.10 REQUIRED COMPONENTS Interpreter)
 set(JC2_GAME_PATH "" CACHE PATH "Just Cause 2 folder for the texture mip deltas. Empty finds it through Steam.")
 # The Base water texture pack, generated from fixed seeds.
 install(CODE "execute_process(COMMAND \"${Python3_EXECUTABLE}\" -B \"${CMAKE_CURRENT_SOURCE_DIR}/textures/Build-WaterTextures.py\"
-    --pack \"\${CMAKE_INSTALL_PREFIX}/JC2AssetComposition/GraphicsOptions/WaterTextures/Base\"
+    --pack \"\${CMAKE_INSTALL_PREFIX}/AssetComposition/GraphicsOptions/WaterTextures/Base\"
     --preview \"${CMAKE_BINARY_DIR}/WaterTextures/preview\" COMMAND_ERROR_IS_FATAL ANY)")
 install(CODE "execute_process(COMMAND \"${Python3_EXECUTABLE}\" -B \"${CMAKE_CURRENT_SOURCE_DIR}/tools/Build-TextureMips.py\"
     --game \"${JC2_GAME_PATH}\" --stage \"\${CMAKE_INSTALL_PREFIX}\" COMMAND_ERROR_IS_FATAL ANY)")

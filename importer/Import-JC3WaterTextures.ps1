@@ -24,20 +24,20 @@ if (-not $IsWindows) { throw 'This importer requires Windows.' }
 $modInfo = Read-ImporterInfo 'GraphicsOptions.json'
 Add-Type -Path (Join-Path $PSScriptRoot 'WaterTextures.cs')
 
-$packFolder = 'JC2AssetComposition/GraphicsOptions/WaterTextures/JC3'
+$packFolder = 'AssetComposition/GraphicsOptions/WaterTextures/JC3'
 $hasArchives = { param($path) Test-Path -LiteralPath (Join-Path $path 'archives_win64/game0.tab') -PathType Leaf }
 
-if (-not $OutputPath) { $OutputPath = "$($modInfo.package)-JC3-Water-Textures-$($modInfo.version).zip" }
+if (-not $OutputPath) { $OutputPath = "$($modInfo.package)-Just-Cause-3-Water-Textures-$($modInfo.version).zip" }
 $OutputPath = Resolve-ImportOutput $OutputPath
 
-Write-Host "$($modInfo.name) - JC3 Water Texture Importer"
+Write-Host "$($modInfo.name) - Just Cause 3 Water Texture Importer"
 $game = Resolve-GameInstallation 'Just Cause 3' $Jc3Path (Select-GameInstallations (Find-SteamInstallations 225540) $hasArchives) `
     $hasArchives 'Jc3Path' 'No Just Cause 3 archives found in {0}.' $Unattended
 Write-Host "Just Cause 3: $game"
 
 $scratch = New-ImportScratch 'graphics-options'
 try {
-    Write-Host 'Converting the JC3 water textures...'
+    Write-Host 'Converting the Just Cause 3 water textures...'
     $package = Join-Path $scratch 'package'
     $target = Join-Path $package $packFolder
     $null = New-Item -ItemType Directory -Path $target -Force
@@ -59,12 +59,12 @@ try {
     Write-PackInfo $target 'Just Cause 3' $modInfo.version 'Avalanche Studios' "Imported from the user's Just Cause 3 install" `
         'Personal use only. Do not redistribute.' '' `
         'Water normals, caustics, foam, shore waves, underwater rays and rain ripples from Just Cause 3.' $image
-    Write-PackFomod $package "$($modInfo.name) - JC3 Water Textures" $modInfo.author $modInfo.version `
+    Write-PackFomod $package "$($modInfo.name) - Just Cause 3 Water Textures" $modInfo.author $modInfo.version `
         "Water normals, caustics, foam, shore waves, underwater rays and rain ripples from Just Cause 3. Requires $($modInfo.name) $($modInfo.version) or later." `
         $modInfo.category $modInfo.name $modInfo.version @($packFolder) (Join-Path $PSScriptRoot 'cover.png')
     Write-Host "Creating $(Split-Path $OutputPath -Leaf)..."
     Write-LocalImportPackage $package $OutputPath
-    Write-Host 'Built the JC3 water texture ZIP.'
+    Write-Host 'Built the Just Cause 3 water texture ZIP.'
     Write-Host $OutputPath
 } finally {
     Remove-ImportScratch $scratch 'graphics-options'

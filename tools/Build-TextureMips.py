@@ -282,7 +282,7 @@ def loose(entries, tiles):
 def stage(game, folder):
     sys.path.insert(0, str(ROOT.parent / "Vortex Extension/tools"))
     from stage_asset_deltas import patch, stage_manifest
-    mods = folder / "JC2AssetComposition/mods"
+    mods = folder / "AssetComposition/mods"
     deltas = mods / MOD
     deltas.mkdir(parents=True, exist_ok=True)
     textures = find_textures(game)

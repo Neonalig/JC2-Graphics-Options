@@ -1,10 +1,10 @@
 #pragma once
 
-// Runtime atmosphere control for JC2 Graphics Options 0.10.0 and later. GraphicsOptionsAtmosphereV2 needs 0.10.3 and
+// Runtime atmosphere control for Graphics Options 0.10.0 and later. GraphicsOptionsAtmosphereV2 needs 0.10.3 and
 // GraphicsOptionsAtmosphereV3 0.12.0 and GraphicsOptionsAtmosphereV4 0.12.3. Find the export at runtime:
 //
 //   auto set = reinterpret_cast<GraphicsOptionsSetAtmosphereFn>(
-//       GetProcAddress(GetModuleHandleW(L"JC2GraphicsOptions.asi"), GRAPHICS_OPTIONS_SET_ATMOSPHERE));
+//       GetProcAddress(GetModuleHandleW(L"GraphicsOptions.asi"), GRAPHICS_OPTIONS_SET_ATMOSPHERE));
 //
 // Values only scale features the player has turned on: Height Fog, Volumetric Clouds, the Enhanced or Physical Sky,
 // Enhanced Water and Enhanced Precipitation.

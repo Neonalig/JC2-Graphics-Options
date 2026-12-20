@@ -213,7 +213,7 @@ bool RegisterPacks(const std::filesystem::path& root, LogLine write)
     gameRoot = root;
     packLog = write;
     const bool registered = packs.Register({"jc2.graphics-options", "WaterTextures",
-        L"JC2AssetComposition\\GraphicsOptions\\WaterTextures", jc2::PackSelect::Single, "Base", true, nullptr,
+        L"AssetComposition\\GraphicsOptions\\WaterTextures", jc2::PackSelect::Single, "Base", true, nullptr,
         [](const jc2::PackSet& set) {
             const auto* pack = set.Active();
             const std::string name = pack ? pack->name : "Base";

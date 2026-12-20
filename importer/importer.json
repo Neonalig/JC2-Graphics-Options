@@ -1,5 +1,5 @@
 {
-  "title": "JC3 Water Importer",
+  "title": "Just Cause 3 Water Importer",
   "files": ["Import Water Textures.cmd", "Import-JC3WaterTextures.ps1", "WaterTextures.cs"],
   "info": "GraphicsOptions.json",
   "readme": "README.txt"

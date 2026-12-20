@@ -227,7 +227,7 @@ extern "C" __declspec(dllexport) void __cdecl InitializeASI()
     auto* image = reinterpret_cast<BYTE*>(GetModuleHandleW(nullptr));
     if (jc2::logging::Enabled(ini.c_str(), L"General"))
     {
-        const auto log = root / L"JC2GraphicsOptions.log";
+        const auto log = root / L"GraphicsOptions.log";
         wcscpy_s(logPath, log.c_str());
         DeleteFileW(log.c_str());
         Log("Graphics Options " MOD_VERSION " loaded.");

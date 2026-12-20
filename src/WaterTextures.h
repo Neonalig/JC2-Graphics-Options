@@ -15,7 +15,7 @@ constexpr UINT kCount = static_cast<UINT>(std::size(kFiles));
 /// <summary>First pixel shader resource slot of the pack textures, and the sampler slot that tiles them.</summary>
 constexpr UINT kFirstSlot = 12, kSamplerSlot = 15;
 /// <summary>The built-in pack's folder, relative to the game folder.</summary>
-constexpr const wchar_t* kBaseFolder = L"JC2AssetComposition\\GraphicsOptions\\WaterTextures\\Base";
+constexpr const wchar_t* kBaseFolder = L"AssetComposition\\GraphicsOptions\\WaterTextures\\Base";
 
 /// <summary>Loads a 2D DDS texture with a DX10 header in BC1, BC3, BC4, BC5 or R8G8B8A8 into a shader resource view.</summary>
 /// <remarks>Returns null and fills error when the file is missing, unreadable or in another format. On success summary,
