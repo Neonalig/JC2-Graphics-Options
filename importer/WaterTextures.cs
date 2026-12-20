@@ -20,6 +20,9 @@ public static class WaterTextures
     static readonly Source FoamMerge = new Source("textures/water/foam_merge.ddsc", "D0023BCCCF1C298CB5144D928425EEE9016CC5AFFE41BC59BA1FF51C61195196");
     static readonly Source WaveDif = new Source("textures/water/wave_dif.ddsc", "53A7108C6A4E877708731CFEA619D19895C10C0629350DBBF1561C925D61C9D1");
     static readonly Source NoisePerlin = new Source("textures/noise/noise_perlin_dif.ddsc", "2829E7016693C6E4392148E3F5BEBC8DBD1E5A039D0AFA829EDBFB945C052B1B");
+    static readonly Source WaveMask = new Source("textures/water/wave_mask.ddsc", "270D43B56528E239D3D4EA00B1EDB40EE6B50E09BD5CD2D4A01C00588EA2ED3E");
+    static readonly Source WaveFoam = new Source("textures/water/wave_foam_dif.ddsc", "1268D69E3B5B0DEC6D7CB07236DF53544E7447F262BA97ADDDF918FB7B8EE3BE");
+    static readonly Source Godrays = new Source("textures/water/water_godrays_dif.ddsc", "CBA2F485B19D0EF2EDE5EFD257B71BF4A014D39CEB8B295CED5F46E6C063BB6A");
     static readonly Source Ripple = new Source("textures/ripple_alpha_mpm.ddsc", "07AF125D6C64EA761737751E049F20BF25A56440C7AD8E06FC5FDB85FAA0A119");
 
     /// <summary>RGBA image with channels in 0..1, row-major.</summary>
@@ -40,9 +43,14 @@ public static class WaterTextures
         var bump = Load(archive, WaterBump, log);
         Write(Path.Combine(output, "normal_detail_a.dds"), DxgiBc5, Levels(bump, false), new[] { 0, 1 }, log);
         Write(Path.Combine(output, "caustics.dds"), DxgiBc4, Levels(bump, false), new[] { 3 }, log);
-        Write(Path.Combine(output, "foam.dds"), DxgiBc4, Levels(Load(archive, FoamMerge, log), false), new[] { 1 }, log);
+        var foam = Levels(Load(archive, FoamMerge, log), false);
+        Write(Path.Combine(output, "foam.dds"), DxgiBc4, foam, new[] { 1 }, log);
+        Write(Path.Combine(output, "foam_body.dds"), DxgiBc4, foam, new[] { 0 }, log);
         Write(Path.Combine(output, "foam_shore.dds"), DxgiBc4, Levels(Load(archive, WaveDif, log), true), new[] { 0 }, log);
         Write(Path.Combine(output, "noise.dds"), DxgiBc4, Levels(Load(archive, NoisePerlin, log), true), new[] { 0 }, log);
+        Write(Path.Combine(output, "shore_wave_mask.dds"), DxgiBc4, Levels(Load(archive, WaveMask, log), true), new[] { 0 }, log);
+        Write(Path.Combine(output, "foam_detail.dds"), DxgiBc4, Levels(Load(archive, WaveFoam, log), true), new[] { 0 }, log);
+        Write(Path.Combine(output, "underwater_rays.dds"), DxgiBc4, Levels(Load(archive, Godrays, log), true), new[] { 0 }, log);
         var ripple = Load(archive, Ripple, log);
         Write(Path.Combine(output, "rain_ripples.dds"), DxgiRgba8, Chain(RingRipples(Decode(ripple, 0))), new[] { 0, 1, 2, 3 }, log);
     }

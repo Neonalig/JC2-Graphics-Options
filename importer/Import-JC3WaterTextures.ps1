@@ -4,9 +4,9 @@
 Builds a Graphics Options water texture pack from the Just Cause 3 water textures.
 
 .DESCRIPTION
-Reads the water normal, caustics, foam, shore foam, noise and rain ripple textures from the JC3 archives, converts
-them to the Graphics Options water texture formats and writes an installable ZIP for Vortex. The ZIP contains art
-from your copy of JC3: keep it local.
+Reads the water normal, caustics, foam, shore wave, noise, underwater ray and rain ripple textures from the JC3
+archives, converts them to the Graphics Options water texture formats and writes an installable ZIP for Vortex. The
+ZIP contains art from your copy of JC3: keep it local.
 #>
 param(
     [string]$Jc3Path,
@@ -67,7 +67,7 @@ function Find-Vortex([string]$RequestedPath) {
 function Write-PackFomod([string]$Package) {
     $name = [Security.SecurityElement]::Escape("$($modInfo.name) - JC3 Water Textures")
     $description = [Security.SecurityElement]::Escape(
-        "Water normals, caustics, foam and rain ripples from Just Cause 3. Requires $($modInfo.name) $($modInfo.version) or later.")
+        "Water normals, caustics, foam, shore waves, underwater rays and rain ripples from Just Cause 3. Requires $($modInfo.name) $($modInfo.version) or later.")
     $author = [Security.SecurityElement]::Escape($modInfo.author)
     $category = [Security.SecurityElement]::Escape($modInfo.category)
     $required = [Security.SecurityElement]::Escape($modInfo.name)
