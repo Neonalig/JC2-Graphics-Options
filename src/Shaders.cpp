@@ -30,6 +30,8 @@ constexpr unsigned kThunkBytes = 8;
 constexpr UINT kDepthSlot = 15, kSkySlot = 5;
 // Enhanced water slots: the hardware depth copy and the pixel shader's material for the vertex shader, and the sea.
 constexpr UINT kWaterDepthSlot = 7, kWaterMaterialSlot = 1, kVertexMaterialSlot = 4, kOceanSlot = 6;
+// The full-size linear scene depth the water's reflections march through.
+constexpr UINT kWaterDistanceSlot = 23;
 
 /// <summary>DXBC checksum, bytes 4 to 19 of a shader blob.</summary>
 struct Checksum
@@ -396,6 +398,9 @@ public:
         const ULONGLONG now = GetTickCount64();
         if (now - last_ < 50)
             return;
+        // A gap of a second or more is a load or a pause: the averages start over.
+        if (now - last_ >= 1000)
+            samples_ = 0;
         last_ = now;
         ComPtr<ID3D10Buffer> globals;
         device->PSGetConstantBuffers(0, 1, &globals);
@@ -429,6 +434,8 @@ public:
 
 private:
     static constexpr unsigned kRing = 3;
+    // Samples before a jump counts, about 4 s, and the longest a flash lasts, about 1 s.
+    static constexpr unsigned kSettle = 80, kFlashSamples = 20;
     static constexpr int kWatched[4] = {3, 10, 13, 14};
     static constexpr const char* kNames[4] = {"sun colour", "ambient", "fog colour", "water colour"};
 
@@ -440,26 +447,41 @@ private:
         {
             const auto& v = values[kWatched[i]];
             luma[i] = 0.2125f * v[0] + 0.7154f * v[1] + 0.0721f * v[2];
-            if (average_[i] > 1e-4f && luma[i] > average_[i] * 1.3f + 0.02f)
+            if (samples_ >= kSettle && average_[i] > 1e-4f && luma[i] > average_[i] * 1.3f + 0.02f)
                 jumped = true;
         }
-        if (jumped && now - logged_ >= 2000)
+        // A flash is brief: a rise that ends within kFlashSamples is logged when it ends, with its peak. A rise that
+        // holds is the time of day or the weather changing, and the averages follow it.
+        if (jumped)
         {
-            logged_ = now;
-            char line[256];
-            std::snprintf(line, sizeof(line), "Lightning flash in the water constants: %s %.3f (average %.3f), %s %.3f "
-                "(%.3f), %s %.3f (%.3f), %s %.3f (%.3f).", kNames[0], luma[0], average_[0], kNames[1], luma[1], average_[1],
-                kNames[2], luma[2], average_[2], kNames[3], luma[3], average_[3]);
-            Write(line);
+            for (int i = 0; i < 4; ++i)
+                peak_[i] = held_ ? std::max(peak_[i], luma[i]) : luma[i];
+            ++held_;
         }
-        for (int i = 0; i < 4; ++i)
-            average_[i] = average_[i] > 0.0f ? average_[i] + (luma[i] - average_[i]) * 0.025f : luma[i];
+        else if (held_)
+        {
+            if (held_ <= kFlashSamples && now - logged_ >= 2000)
+            {
+                logged_ = now;
+                char line[256];
+                std::snprintf(line, sizeof(line), "Lightning flash in the water constants: %s %.3f (average %.3f), %s "
+                    "%.3f (%.3f), %s %.3f (%.3f), %s %.3f (%.3f).", kNames[0], peak_[0], average_[0], kNames[1], peak_[1],
+                    average_[1], kNames[2], peak_[2], average_[2], kNames[3], peak_[3], average_[3]);
+                Write(line);
+            }
+            held_ = 0;
+        }
+        if (!jumped || held_ > kFlashSamples)
+            for (int i = 0; i < 4; ++i)
+                average_[i] = samples_ ? average_[i] + (luma[i] - average_[i]) * (samples_ < kSettle ? 0.2f : 0.025f) : luma[i];
+        ++samples_;
     }
 
     ComPtr<ID3D10Buffer> ring_[kRing];
     unsigned next_{};
     ULONGLONG last_{}, logged_{};
-    float average_[4]{};
+    unsigned samples_{}, held_{};
+    float average_[4]{}, peak_[4]{};
 };
 
 FlashWatch flashWatch;
@@ -469,9 +491,56 @@ struct WaterSlots
 {
     ComPtr<ID3D10ShaderResourceView> vertexDepth;
     ComPtr<ID3D10Buffer> vertexMaterial, vertexOcean, pixelOcean;
+    ComPtr<ID3D10ShaderResourceView> sceneDistance;
     ID3D10ShaderResourceView* packViews[water::kCount]{};
     ID3D10SamplerState* packSampler{};
 };
+
+/// <summary>Returns the width and height of a 2D texture view, or 0 by 0.</summary>
+std::pair<UINT, UINT> ViewSize(ID3D10ShaderResourceView* view)
+{
+    if (!view)
+        return {0, 0};
+    ComPtr<ID3D10Resource> resource;
+    ComPtr<ID3D10Texture2D> texture;
+    view->GetResource(&resource);
+    D3D10_TEXTURE2D_DESC desc{};
+    if (resource && SUCCEEDED(resource.As(&texture)))
+        texture->GetDesc(&desc);
+    return {desc.Width, desc.Height};
+}
+
+/// <summary>Logs the size of each screen texture the water reads, once.</summary>
+void LogWaterInputs(ID3D10Device* device)
+{
+    static bool logged{};
+    if (logged)
+        return;
+    logged = true;
+    ComPtr<ID3D10ShaderResourceView> views[24];
+    ID3D10ShaderResourceView* raw[24]{};
+    device->PSGetShaderResources(0, 24, raw);
+    for (int i = 0; i < 24; ++i)
+        views[i].Attach(raw[i]);
+    ComPtr<ID3D10RenderTargetView> target;
+    device->OMGetRenderTargets(1, &target, nullptr);
+    D3D10_TEXTURE2D_DESC desc{};
+    if (target)
+    {
+        ComPtr<ID3D10Resource> resource;
+        ComPtr<ID3D10Texture2D> texture;
+        target->GetResource(&resource);
+        if (resource && SUCCEEDED(resource.As(&texture)))
+            texture->GetDesc(&desc);
+    }
+    const auto reflection = ViewSize(views[1].Get()), scene = ViewSize(views[5].Get()), depth = ViewSize(views[7].Get()),
+               distance = ViewSize(views[kWaterDistanceSlot].Get());
+    char line[256];
+    std::snprintf(line, sizeof(line), "The water draws into %ux%u and reads the reflection at %ux%u, the scene copy at %ux%u, "
+        "the depth copy at %ux%u and the linear depth at %ux%u.", desc.Width, desc.Height, reflection.first,
+        reflection.second, scene.first, scene.second, depth.first, depth.second, distance.first, distance.second);
+    Write(line);
+}
 
 /// <summary>Gives the enhanced water vertex shader the depth copy and depth terms the pixel shader reads, and both the sea.</summary>
 void BindWater(ID3D10Device* device, WaterSlots& saved)
@@ -492,9 +561,15 @@ void BindWater(ID3D10Device* device, WaterSlots& saved)
     device->VSSetConstantBuffers(kOceanSlot, 1, &constants);
     device->PSSetConstantBuffers(kOceanSlot, 1, &constants);
     flashWatch.Sample(device);
+    device->PSGetShaderResources(kWaterDistanceSlot, 1, &saved.sceneDistance);
+    ComPtr<ID3D10RenderTargetView> target;
+    device->OMGetRenderTargets(1, &target, nullptr);
+    ID3D10ShaderResourceView* distance = target && SameSize(target.Get()) ? depthView.Get() : nullptr;
+    device->PSSetShaderResources(kWaterDistanceSlot, 1, &distance);
     device->PSGetShaderResources(water::kFirstSlot, water::kCount, saved.packViews);
     device->PSGetSamplers(water::kSamplerSlot, 1, &saved.packSampler);
     water::Bind(device, &Write);
+    LogWaterInputs(device);
 }
 
 void RestoreWater(ID3D10Device* device, const WaterSlots& saved)
@@ -507,6 +582,8 @@ void RestoreWater(ID3D10Device* device, const WaterSlots& saved)
     device->VSSetConstantBuffers(kVertexMaterialSlot, 1, &material);
     device->VSSetConstantBuffers(kOceanSlot, 1, &vertexOcean);
     device->PSSetConstantBuffers(kOceanSlot, 1, &pixelOcean);
+    ID3D10ShaderResourceView* distance = saved.sceneDistance.Get();
+    device->PSSetShaderResources(kWaterDistanceSlot, 1, &distance);
     device->PSSetShaderResources(water::kFirstSlot, water::kCount, saved.packViews);
     device->PSSetSamplers(water::kSamplerSlot, 1, &saved.packSampler);
     for (auto* pack : saved.packViews)

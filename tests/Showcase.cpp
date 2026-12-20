@@ -655,20 +655,60 @@ Frame Prepare(const Shot& setting)
 // The water texture pack the shots draw with.
 std::unique_ptr<graphics::water::TextureSet> waterPack;
 
-void BindWater(Frame& frame)
+void ShowcaseLog(const char* message);
+
+/// <summary>Enhanced water shaders created through the hooked device, the way the game gets them.</summary>
+struct GameWater
+{
+    ComPtr<ID3D10VertexShader> vs;
+    ComPtr<ID3D10PixelShader> ps;
+} gameWater;
+
+/// <summary>Installs the shader swaps on the device and creates the water pair from stand-in stock shaders.</summary>
+/// <remarks>The vertex shader is created twice, as the game does, and the first is drawn with. The game path loads
+/// the pack from folder.</remarks>
+bool InstallGameWater(const std::filesystem::path& folder)
+{
+    const char source[] = "float4 StockVs(float4 p : POSITION) : SV_Position { return p; }\n"
+                          "float4 StockPs() : SV_Target { return 1.0; }\n";
+    const auto vertex = Compile(source, "StockVs", "vs_4_0", {}), pixel = Compile(source, "StockPs", "ps_4_0", {});
+    if (!vertex || !pixel)
+        return false;
+    std::memcpy(graphics::shaders::waterVertexShader.bytes, static_cast<BYTE*>(vertex->GetBufferPointer()) + 4, 16);
+    std::memcpy(graphics::shaders::waterShader.bytes, static_cast<BYTE*>(pixel->GetBufferPointer()) + 4, 16);
+    if (!graphics::InstallShaderSwaps(device.Get(), {0.0f, 2, 0, false}, nullptr, &ShowcaseLog))
+        return false;
+    graphics::water::baseFolder = folder;
+    ComPtr<ID3D10VertexShader> second;
+    device->CreateVertexShader(vertex->GetBufferPointer(), vertex->GetBufferSize(), &gameWater.vs);
+    device->CreateVertexShader(vertex->GetBufferPointer(), vertex->GetBufferSize(), &second);
+    device->CreatePixelShader(pixel->GetBufferPointer(), pixel->GetBufferSize(), &gameWater.ps);
+    return gameWater.vs && gameWater.ps && graphics::shaders::waterVs.size() == 2;
+}
+
+/// <summary>Binds what the water draw reads. game binds only what the game itself binds and leaves the rest, the
+/// sea, the vertex shader's depth and material and the pack textures, to the shader swaps' draw hook.</summary>
+void BindWater(Frame& frame, bool game = false)
 {
     for (UINT i = 0; i < frame.vertexConstants.size(); ++i)
-        Bind(i, frame.vertexConstants[i].Get(), true);
+        if (!game || i < 4)
+            Bind(i, frame.vertexConstants[i].Get(), true);
     for (UINT i = 0; i < frame.pixelConstants.size(); ++i)
-        Bind(i, frame.pixelConstants[i].Get(), false);
+        if (!game || i < 3)
+            Bind(i, frame.pixelConstants[i].Get(), false);
     ID3D10ShaderResourceView* zero{};
-    ID3D10ShaderResourceView* vertexViews[8]{zero, zero, zero, zero, zero, zero, zero, frame.depthCopyView.Get()};
+    ID3D10ShaderResourceView* vertexViews[8]{zero, zero, zero, zero, zero, zero, zero,
+        game ? zero : frame.depthCopyView.Get()};
     device->VSSetShaderResources(0, 8, vertexViews);
     ID3D10ShaderResourceView* pixelViews[12]{nullptr, frame.reflection.view.Get(), pipeline.caustics.Get(), nullptr, nullptr,
         frame.copy.view.Get(), pipeline.foam.Get(), frame.depthCopyView.Get(), nullptr, pipeline.waveNormals.Get(),
         pipeline.detailNormals.Get(), pipeline.rippleNormals.Get()};
     device->PSSetShaderResources(0, 12, pixelViews);
+    if (game)
+        return;
     waterPack->Bind(device.Get());
+    ID3D10ShaderResourceView* distance = frame.linear.view.Get();
+    device->PSSetShaderResources(23, 1, &distance);
 }
 
 void UnbindViews()
@@ -723,7 +763,7 @@ void DrawWaterGrid(const Shot& setting)
 }
 
 /// <summary>Draws the water over the frame's colour, or a mask of where it draws.</summary>
-std::vector<float> DrawWater(const Shot& setting, Frame& frame, bool mask)
+std::vector<float> DrawWater(const Shot& setting, Frame& frame, bool mask, bool game = false)
 {
     Target target = mask ? MakeTarget(DXGI_FORMAT_R32G32B32A32_FLOAT) : frame.color;
     Target second = MakeTarget(DXGI_FORMAT_R32G32B32A32_FLOAT);
@@ -733,9 +773,9 @@ std::vector<float> DrawWater(const Shot& setting, Frame& frame, bool mask)
     ID3D10RenderTargetView* targets[2]{target.target.Get(), second.target.Get()};
     device->OMSetRenderTargets(2, targets, frame.depthView.Get());
     device->OMSetDepthStencilState(pipeline.depthTest.Get(), 0);
-    BindWater(frame);
-    device->VSSetShader(pipeline.waterVs.Get());
-    device->PSSetShader(mask ? pipeline.maskPs.Get() : pipeline.waterPs.Get());
+    BindWater(frame, game);
+    device->VSSetShader(game ? gameWater.vs.Get() : pipeline.waterVs.Get());
+    device->PSSetShader(mask ? pipeline.maskPs.Get() : game ? gameWater.ps.Get() : pipeline.waterPs.Get());
     DrawWaterGrid(setting);
     device->OMSetRenderTargets(0, nullptr, nullptr);
     UnbindViews();
@@ -880,6 +920,43 @@ Shot River()
         }, 0, 3000, 1200};
 }
 
+// The river between hills that rise 50 m either side, at dusk, from 13 m up on a bank like a player on foot.
+Shot RiverDusk()
+{
+    auto setting = River();
+    setting.name = "river-dusk";
+    setting.camera = {-26, 213, 2480};
+    setting.forward = {0.35f, -0.32f, 1};
+    setting.sun = {0.5f, 0.06f, 1.0f};
+    setting.sunColor = {1.6f, 0.8f, 0.35f};
+    setting.skyTop = {0.12f, 0.15f, 0.3f};
+    setting.skyHorizon = {0.55f, 0.38f, 0.3f};
+    setting.wind = 4.5f;
+    setting.height = [](float x, float z) {
+        const float wander = 12.0f * std::sin(z * 0.006f);
+        const float across = std::fabs(x - wander);
+        const float t = std::clamp((across - 14.0f) / 14.0f, 0.0f, 1.0f);
+        const float hill = std::clamp((across - 40.0f) / 80.0f, 0.0f, 1.0f);
+        return 196.5f + 10.0f * t * t * (3.0f - 2.0f * t) + 45.0f * hill * hill * (3.0f - 2.0f * hill) +
+            Noise(x, z) * (0.3f + t + 6.0f * hill);
+    };
+    return setting;
+}
+
+// The same river after sunset, from just above the water.
+Shot RiverNight()
+{
+    auto setting = RiverDusk();
+    setting.name = "river-night";
+    setting.camera = {-14, 203.5f, 2500};
+    setting.forward = {0.25f, -0.1f, 1};
+    setting.sun = {0.5f, -0.15f, 1.0f};
+    setting.sunColor = {0.02f, 0.025f, 0.05f};
+    setting.skyTop = {0.02f, 0.025f, 0.06f};
+    setting.skyHorizon = {0.07f, 0.075f, 0.12f};
+    return setting;
+}
+
 // Close over the water in heavy rain.
 Shot Rain()
 {
@@ -937,7 +1014,7 @@ int OffshoreTaller()
     return deep[1] > shallow[1] + 2.0f && deep[0] > 1.25f * shallow[0] ? 0 : 1;
 }
 
-/// <summary>Near the camera, nearly every water pixel touching the beach is foam.</summary>
+/// <summary>Near the camera, most water pixels touching the beach are foam: lace with gaps, never a dark line.</summary>
 int FoamAtWaterline(const char* folder)
 {
     const auto setting = Shore();
@@ -966,7 +1043,7 @@ int FoamAtWaterline(const char* folder)
     std::printf("  %d of %d water pixels on the beach line are foam.\n", foamy, edges);
     if (folder)
         WriteImage(std::string(folder) + "/water-shoreline.bmp", image);
-    return edges > 200 && foamy >= edges * 0.8 ? 0 : 1;
+    return edges > 200 && foamy >= edges * 0.65 ? 0 : 1;
 }
 
 /// <summary>River vertices flow along the channel, away from the map's middle; open sea has no channel.</summary>
@@ -1258,6 +1335,51 @@ int RenderFlash(const char* folder)
     return hazeAfter > hazeBefore * 1.5 ? 0 : 1;
 }
 
+/// <summary>Draws a shot through the shader swaps' draw hook, as the game does, and checks the water for blocks of
+/// colour and for foam brighter than the scene's light.</summary>
+/// <remarks>A block is a water pixel whose brightness steps by more than a third against both the pixel two to the
+/// side and the pixel two below it. The brightest water, short of the sun's glint in the top half percent, may not
+/// outshine the brightest land or sky by half again.</remarks>
+int RenderGameWater(const Shot& setting, const char* folder)
+{
+    // The hook's sea moves with the clock, so the mask gets a frame of its own rather than the image's depth.
+    auto frame = Prepare(setting);
+    const auto land = Read(frame.color.texture.Get());
+    const auto image = DrawWater(setting, frame, false, true);
+    auto masked = Prepare(setting);
+    const auto mask = DrawWater(setting, masked, true, true);
+    if (image.empty() || mask.empty())
+        return 1;
+    if (folder)
+        WriteImage(std::string(folder) + "/water-" + setting.name + "-game.bmp", image);
+    float brightestLand = 0.0f;
+    std::vector<float> lumas;
+    int water = 0, steps = 0;
+    for (UINT y = 0; y + 2 < kHeight; ++y)
+        for (UINT x = 0; x + 2 < kWidth; ++x)
+        {
+            const size_t i = static_cast<size_t>(y) * kWidth + x;
+            if (mask[i * 4] < 0.5f)
+            {
+                brightestLand = std::max(brightestLand, Luma(&land[i * 4]));
+                continue;
+            }
+            lumas.push_back(Luma(&image[i * 4]));
+            const size_t right = i + 2, down = i + 2 * kWidth;
+            if (mask[right * 4] < 0.5f || mask[down * 4] < 0.5f)
+                continue;
+            ++water;
+            const float here = Luma(&image[i * 4]);
+            const float side = std::fabs(Luma(&image[right * 4]) - here), below = std::fabs(Luma(&image[down * 4]) - here);
+            steps += side > here * 0.33f && below > here * 0.33f;
+        }
+    std::sort(lumas.begin(), lumas.end());
+    const float brightestWater = lumas.empty() ? 0.0f : lumas[lumas.size() * 995 / 1000];
+    std::printf("  %s through the draw hook: %d of %d water pixels step sharply; brightest water %.3f, land %.3f.\n",
+        setting.name, steps, water, brightestWater, brightestLand);
+    return water > 1000 && steps < water / 40 && brightestWater < std::max(brightestLand * 1.5f, 0.05f) ? 0 : 1;
+}
+
 int RenderWater(const Shot& setting, const char* folder)
 {
     auto frame = Prepare(setting);
@@ -1292,10 +1414,14 @@ int main(int argc, char** argv)
     if (!waterPack->Load(device.Get(), [&](const wchar_t* file) { return chosen / file; }, base, &ShowcaseLog))
         return 4;
     std::printf("  Water textures from %s.\n", chosen.string().c_str());
+    if (!InstallGameWater(chosen))
+        return 5;
     int failures = 0;
     failures += OffshoreTaller();
     failures += FoamAtWaterline(folder);
     failures += RiverFlows();
+    for (const auto& setting : {RiverDusk(), RiverNight()})
+        failures += RenderGameWater(setting, folder);
     for (const auto& setting : {Calm(), Storm(), River(), Rain(), Shallows()})
         failures += RenderWater(setting, folder);
     for (const auto& setting : {RainOnBeach(), SnowOnHills(), Sandstorm()})

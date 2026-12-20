@@ -2,6 +2,8 @@
 
 // Waves per wave set. The water shaders compile with the same count.
 #define GRAPHICS_OCEAN_WAVES 16
+// Seconds after which the shader clock wraps. The water shaders compile with the same period.
+#define GRAPHICS_CLOCK_PERIOD 256
 
 namespace graphics
 {
@@ -41,7 +43,7 @@ struct Constants
 };
 
 /// <summary>Seconds after which the shader clock wraps. Every clock rate in the shaders turns a whole number of times.</summary>
-constexpr double kClockPeriod = 256.0;
+constexpr double kClockPeriod = GRAPHICS_CLOCK_PERIOD;
 
 /// <summary>Returns the significant wave height in metres the sea builds to at a wind speed.</summary>
 float SignificantHeight(float windSpeed);
