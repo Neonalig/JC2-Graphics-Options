@@ -693,6 +693,54 @@ float4 ParticlePixel(Particle input) : SV_Target
     return float4(color, alpha);
 }
 
+// Rain-soaked ground. Upward surfaces within 200 m darken and mirror the scene and the sky with Schlick's Fresnel, more
+// as the rain goes on; particleBox.w is the wetness, 0 to 1. Normals come from the scene depth. Reflections march the
+// scene depth in 16 growing steps and fall back to the horizon sky.
+float4 WetMain(float4 position : SV_Position) : SV_Target
+{
+    float2 uv = position.xy / sizes.xy;
+    float depth = DepthAt(uv);
+    if (IsSky(depth) || depth > 200.0)
+        discard;
+    float3 here = ViewOffset(uv, depth);
+    float2 texel = 1.0 / sizes.zw;
+    float3 across = ViewOffset(uv + float2(texel.x, 0.0), DepthAt(uv + float2(texel.x, 0.0))) - here;
+    float3 down = ViewOffset(uv + float2(0.0, texel.y), DepthAt(uv + float2(0.0, texel.y))) - here;
+    float3 normal = normalize(cross(across, down));
+    normal *= normal.y < 0.0 ? -1.0 : 1.0;
+    float2 ground = cameraOrigin.xz + here.xz;
+    float puddle = smoothstep(0.45, 0.7, Fbm(float3(ground * 0.35, 0.0), 2));
+    // The sea keeps its own surface: wetting fades in from 0.1 to 0.8 m above sea level.
+    float wet = particleBox.w * smoothstep(0.7, 0.95, normal.y) * (1.0 - smoothstep(120.0, 200.0, depth)) *
+        lerp(0.6, 1.0, puddle) * smoothstep(0.1, 0.8, cameraOrigin.y + here.y - fogTerms.z);
+    if (wet <= 0.01)
+        discard;
+    float3 view = normalize(here);
+    float3 reflected = reflect(view, normal);
+    float fresnel = 0.02 + 0.98 * pow(1.0 - saturate(dot(-view, normal)), 5.0);
+    float3 reflection = HazeColor() * 1.1;
+    float travel = 0.3;
+    [loop]
+    for (int i = 0; i < 16; ++i)
+    {
+        float3 probe = here + reflected * travel;
+        float4 clip = ToClip(cameraOrigin.xyz + probe);
+        float2 at = clip.xy / clip.w * float2(0.5, -0.5) + 0.5;
+        if (clip.w <= 0.3 || any(at < 0.0) || any(at > 1.0))
+            break;
+        float behind = clip.w - DepthAt(at);
+        if (behind > 0.05 && behind < travel * 0.5 + 0.3)
+        {
+            float edge = saturate(min(min(at.x, 1.0 - at.x), min(at.y, 1.0 - at.y)) * 10.0);
+            reflection = lerp(reflection, image.SampleLevel(linearClamp, at, 0).rgb, edge);
+            break;
+        }
+        travel *= 1.35;
+    }
+    float3 base = image.Load(int3(position.xy, 0)).rgb;
+    return float4(base * lerp(1.0, 0.65, wet) + reflection * fresnel * wet * lerp(0.5, 1.0, puddle), 1.0);
+}
+
 // Rain beyond the particles: streak sheets on three cylinders around the camera, snow as falling dots, and blowing
 // dust as wisps that drift with the wind. particleBox holds rain, snow and dust intensity, particleMotion the wind.
 float4 SheetMain(float4 position : SV_Position) : SV_Target
@@ -775,7 +823,7 @@ struct Resources
     ComPtr<ID3D10VertexShader> vertex;
     ComPtr<ID3D10VertexShader> particleVertex;
     ComPtr<ID3D10PixelShader> fxaa, sharpen, sky, history, fog, shaftMask, shaftBlur, shaftComposite, cloud,
-        cloudComposite, bounceGather, bounce, particle, sheet;
+        cloudComposite, bounceGather, bounce, particle, sheet, wet;
     ComPtr<ID3D10RasterizerState> raster;
     ComPtr<ID3D10SamplerState> sampler;
     ComPtr<ID3D10BlendState> blend, add, over;
@@ -924,6 +972,7 @@ bool Initialize(Resources& next, ID3D10Device* device)
                  &next.particleVertex)) ||
              !CreatePixel(device, "ParticlePixel", macros, &next.particle) ||
              !CreatePixel(device, "SheetMain", macros, &next.sheet) ||
+             !CreatePixel(device, "WetMain", macros, &next.wet) ||
              FAILED(device->CreateBuffer(&particleConstants, nullptr, &next.precipitation)))) ||
         (filters.Atmosphere() && FAILED(device->CreateBuffer(&constants, nullptr, &next.constants))) ||
         FAILED(device->CreateRasterizerState(&raster, &next.raster)) ||
@@ -1113,6 +1162,7 @@ struct PrecipitationState
 {
     double drift[std::size(kKinds)][3]{};
     double sheets[3]{};
+    float wetness{};
     ULONGLONG tick{};
     float origin[3]{};
     ULONGLONG nextLog{};
@@ -1162,11 +1212,12 @@ void DrawPrecipitation(Resources& current, const View& view, ID3D10RenderTargetV
     state.sheets[0] = Wrapped(state.sheets[0] - kKinds[0].fall * seconds, kSheetPeriod);
     state.sheets[1] = Wrapped(state.sheets[1] - kKinds[1].fall * seconds, kSheetPeriod);
     state.sheets[2] = Wrapped(state.sheets[2] + weather.windSpeed * seconds, kSheetPeriod);
+    // Ground soaks through over about 45 s of heavy rain and dries over 3 minutes.
+    state.wetness = std::clamp(state.wetness + seconds * (rain > 0.05f ? rain / 45.0f : -1.0f / 180.0f), 0.0f, 1.0f);
     if (total <= 0.0f)
-    {
         state.started = false;
+    if (total <= 0.0f && state.wetness <= 0.0f)
         return;
-    }
     auto* device = current.device.Get();
     const float pixelsPerMetre = view.projection[5] * static_cast<float>(backDesc.Height) * 0.5f;
     UINT counts[std::size(kKinds)]{};
@@ -1176,13 +1227,13 @@ void DrawPrecipitation(Resources& current, const View& view, ID3D10RenderTargetV
         const float volume = kind.halfWidth > 0.0f ? 4.0f * kind.halfWidth * kind.halfWidth * kind.height : 1.0f;
         counts[k] = static_cast<UINT>(std::ceil(intensity[k] * kind.density * volume));
     }
-    if (!state.started || now >= state.nextLog)
+    if (total > 0.0f && (!state.started || now >= state.nextLog))
     {
-        char line[256];
-        std::snprintf(line, sizeof(line), "%s: rain %.2f, snow %.2f, dust %.2f, wind %.1f m/s; %u rain drops, %u snowflakes, "
-            "%u dust motes, %u dust streaks, %u splash spots.", state.started ? "Drawing precipitation" :
-            "Started drawing the enhanced precipitation", rain, snow, dust, weather.windSpeed, counts[0], counts[1],
-            counts[2], counts[3], counts[4]);
+        char line[288];
+        std::snprintf(line, sizeof(line), "%s: rain %.2f, snow %.2f, dust %.2f, wind %.1f m/s, wet ground %.2f; %u rain drops, "
+            "%u snowflakes, %u dust motes, %u dust streaks, %u splash spots.", state.started ? "Drawing precipitation" :
+            "Started drawing the enhanced precipitation", rain, snow, dust, weather.windSpeed, state.wetness, counts[0],
+            counts[1], counts[2], counts[3], counts[4]);
         Write(line);
         state.started = true;
         state.nextLog = now + kPrecipitationLogInterval;
@@ -1199,10 +1250,17 @@ void DrawPrecipitation(Resources& current, const View& view, ID3D10RenderTargetV
     ID3D10Buffer* const buffers[] = {current.constants.Get(), current.precipitation.Get()};
     device->VSSetConstantBuffers(0, 2, buffers);
     device->PSSetConstantBuffers(0, 2, buffers);
-    PrecipitationConstants sheet{{rain, snow, dust, 0.0f}, {0.0f, 0.0f, 0.0f, clock}, {wind[0], wind[1], 0.0f, 0.0f}, {},
+    PrecipitationConstants sheet{{rain, snow, dust, state.wetness}, {0.0f, 0.0f, 0.0f, clock}, {wind[0], wind[1], 0.0f, 0.0f}, {},
         {kKinds[2].albedo[0], kKinds[2].albedo[1], kKinds[2].albedo[2], 0.0f},
         {0.0f, static_cast<float>(state.sheets[0]), static_cast<float>(state.sheets[1]), static_cast<float>(state.sheets[2])}};
     set(sheet);
+    if (state.wetness > 0.0f)
+    {
+        Pass(device, current.wet.Get(), back, backDesc.Width, backDesc.Height, nullptr,
+            {current.view.Get(), view.depth, horizon});
+        if (total <= 0.0f)
+            return;
+    }
     Pass(device, current.sheet.Get(), back, backDesc.Width, backDesc.Height, current.blend.Get(),
         {nullptr, view.depth, horizon});
     ID3D10ShaderResourceView* const inputs[] = {current.view.Get(), view.depth, horizon};

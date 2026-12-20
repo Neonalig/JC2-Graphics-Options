@@ -1004,6 +1004,8 @@ std::vector<float> DrawPrecipitation(const Shot& setting, Frame& frame)
     filters = {};
     filters.precipitation = 1;
     precipitationState = {};
+    // Rain has been falling long enough to soak the ground.
+    precipitationState.wetness = setting.rain > 0.0f ? 1.0f : 0.0f;
     const bool drawn = Draw(device.Get(), frame.color.texture.Get(), &view);
     graphics::SetAtmosphereOverride(nullptr);
     delete resources;
