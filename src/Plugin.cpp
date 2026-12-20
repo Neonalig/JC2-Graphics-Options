@@ -165,7 +165,7 @@ extern "C" __declspec(dllexport) void __cdecl InitializeASI()
     display.peakBrightness = static_cast<float>(options.hdrPeak);
     display.log = &Log;
     if (!jc2::ConfigureDisplay(display))
-        Log("Could not set the display output. Render Scale and HDR need Asset Composition 0.15.0 or later.");
+        Log("Could not set the display output. Render Scale and HDR need Asset Composition 0.16.0 or later.");
     if (options.shadowResolution == 2)
     {
         char line[96];
