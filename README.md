@@ -31,8 +31,12 @@ if (set)
 | `fogColor`, `fogColorWeight` | Haze colour, linear RGB 0 to 1, and how much of it to use, 0 to 1. At weight 1 the Height Fog and its horizon blend use `fogColor` instead of the sky's horizon colour, the enhanced sky dome takes its hue at the dome's own brightness (fully at the horizon, 80% overhead), and the volumetric cloud ambient takes a quarter of the weight. Lower weights blend towards the stock colours. | weight 0 |
 | `cloudCoverage` | Volumetric cloud base coverage, 0 to 1, before the Volumetric Clouds setting scales it. 0 is a clear sky and 0.5 covers about half of it at Default. Negative follows the game's rain. | -1 |
 | `haze` | Multiplies the haze of the Enhanced and Physical Sky, 0 to 10. | 1 |
+| `precipitation` | V3 only. Rain, snow or dust intensity, 0 to 1. Roughens the Enhanced water and draws rain rings. Negative follows the game. | -1 |
+| `snowShare`, `dustShare` | V3 only. Share of `precipitation` falling as snow and as blowing sand, 0 to 1; the rest is rain. | 0 |
+| `windSpeed` | V3 only. Wind at 10 m in m/s, 0 to 40. Sets the Enhanced water's wave height and whitecaps: 5 is a light breeze, 15 a storm. Negative derives it from the rain. | -1 |
+| `windDirection` | V3 only. Direction the wind blows towards, world x and z. The sea turns to it over about 20 s. | 0.8, 0.6 |
 
-`set(nullptr)` restores the stock values. `GraphicsOptionsAtmosphereV1` without `fogHeight` stays accepted. The call is thread safe and returns 0 when `size` is neither version's. Values only change features the player has turned on.
+`set(nullptr)` restores the stock values. `GraphicsOptionsAtmosphereV1` and `V2` stay accepted; V3 needs 0.12.0. The call is thread safe and returns 0 when `size` matches no version. Values only change features the player has turned on.
 
 ## Tools
 

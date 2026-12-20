@@ -945,7 +945,7 @@
       "default": "0",
       "group": "Atmosphere",
       "apply": "restart",
-      "description": "Clearer shallows that tint with depth, foam along shores, sharper sun glints and stronger reflections at grazing angles.",
+      "description": "Rolling waves that follow the wind, calm near shore and rough in storms, with clear shallows, shoreline surf, flowing rivers and rain rings.",
       "choices": [
         {
           "value": "0",
@@ -957,7 +957,7 @@
           "value": "1",
           "label": "Enhanced",
           "chip": "Recommended",
-          "description": "Depth colour, shore foam and sharper glints."
+          "description": "Wind-driven waves, depth colour, surf, river flow and rain on the water."
         },
         {
           "value": "2",
