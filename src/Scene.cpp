@@ -1,6 +1,7 @@
 #include "Scene.h"
 #include "JC2Display.h"
 #include "Shaders.h"
+#include "WaterMap.h"
 #include <d3dcompiler.h>
 #include <wrl/client.h>
 #include <algorithm>
@@ -37,6 +38,8 @@ struct alignas(16) PrecipitationConstants
 // Post-Process" (GPU Gems 3). Clouds ray march a layer of fractal value noise at half resolution, lit by the sun
 // with Henyey-Greenstein scattering and one shadow sample, after Schneider's "The Real-Time Volumetric Cloudscapes of
 // Horizon Zero Dawn" (SIGGRAPH 2015) in a much cheaper form.
+#define SCENE_STRING(x) #x
+#define SCENE_STRINGIFY(x) SCENE_STRING(x)
 constexpr char kShaders[] = R"(
 float4 VertexMain(uint id : SV_VertexID) : SV_Position
 {
@@ -952,6 +955,134 @@ float4 SheetMain(float4 position : SV_Position) : SV_Target
     }
     return float4(alpha > 0.0 ? sum / alpha : light, alpha);
 }
+
+// Under the sea. Light loses red first, then green, over its path through the water, and the water in front scatters
+// back the colour the sea shows from above: turquoise over sand, teal to navy with depth, lit by the sun and the sky.
+// The surface above shows the world inside Snell's window and mirrors the sea outside it. Daylight draws shafts down
+// from the surface and caustics on the bed. The game's image is gamma 2, so light adds in its square.
+Texture2D<float4> worldWater : register(t)" SCENE_STRINGIFY(GRAPHICS_WATER_MAP_SLOT) R"();
+
+float3 SeaMap(float2 position)
+{
+    uint width, height;
+    worldWater.GetDimensions(width, height);
+    if (width == 0)
+        return float3(-1000.0, 10000.0, 0.0);
+    float2 texel = (position + width * )" SCENE_STRINGIFY(GRAPHICS_WATER_MAP_TEXEL) R"(.0 * 0.5) / )" SCENE_STRINGIFY(GRAPHICS_WATER_MAP_TEXEL) R"(.0 - 0.5;
+    float2 base = floor(texel), along = texel - base;
+    int2 i = int2(clamp(base, 0.0, width - 2.0));
+    float3 a = worldWater.Load(int3(i, 0)).xyz, b = worldWater.Load(int3(i + int2(1, 0), 0)).xyz;
+    float3 c = worldWater.Load(int3(i + int2(0, 1), 0)).xyz, d = worldWater.Load(int3(i + int2(1, 1), 0)).xyz;
+    return lerp(lerp(a, b, along.x), lerp(c, d, along.x), along.y);
+}
+
+// A net of bright lines from two drifting layers of warped sines, 0 to about 1.
+float Caustic(float2 p, float time)
+{
+    float light = 1.0;
+    [unroll]
+    for (int i = 0; i < 2; ++i)
+    {
+        float2 q = p * (i ? 0.53 : 0.37) + float2(0.11, -0.07) * time * (i ? -1.0 : 1.0);
+        q += 0.7 * float2(sin(q.y * 1.7 + time * 0.9), sin(q.x * 1.3 - time * 0.7));
+        float net = abs(sin(q.x * 2.0) + sin(q.y * 2.0) + sin((q.x + q.y) * 1.4)) / 3.0;
+        light *= 0.35 + pow(saturate(1.0 - net), 6.0) * 1.6;
+    }
+    return light;
+}
+
+float4 UnderwaterMain(float4 position : SV_Position) : SV_Target
+{
+    float2 uv = position.xy / sizes.xy;
+    float3 color = image.Load(int3(position.xy, 0)).rgb;
+    float depth = DepthAt(uv);
+    float3 ray = ViewRay(uv);
+    float sceneDistance = IsSky(depth) ? 1e6 : length(ViewOffset(uv, depth));
+    float3 eye = cameraOrigin.xyz;
+    float sea = fogTerms.z;
+    float below = max(sea - eye.y, 0.0);
+    float time = cloudTerms.w / 6.0;
+    float3 map = SeaMap(eye.xz);
+    float bed = max(sea - map.x, below);
+    float shallow = 1.0 - smoothstep(3.0, 40.0, bed);
+    // Extinction per metre: pure water's absorption plus scattering by plankton and silt, clearer over sand.
+    float3 extinction = lerp(float3(0.3, 0.065, 0.045), float3(0.25, 0.045, 0.035), shallow);
+    // Sunlight reaches the camera's depth through the surface; the sky lights the water from all round.
+    float sunUp = saturate(sunDirection.y) * sunDirection.w * (1.0 - 0.75 * weatherTerms.w);
+    float3 sky = HazeColor();
+    float3 light = (sunColor.rgb * sunUp * 2.0 + sky * sky * 0.8) * exp(-extinction * below * 0.5);
+    float3 albedo = lerp(float3(0.02, 0.1, 0.2), float3(0.12, 0.55, 0.6), shallow);
+    float3 scatter = albedo * light;
+
+    float exit = ray.y > 1e-4 ? below / ray.y : 1e9;
+    float path = min(sceneDistance, exit);
+    float3 radiance = color * color;
+    if (sceneDistance >= exit - 0.5)
+    {
+        // The surface from below, tilted by the waves. Past the critical angle it mirrors the water under it, brightest
+        // at the window's rim where the reflection turns total.
+        float2 at = eye.xz + ray.xz * exit;
+        float2 tilt = (float2(Noise(float3(at * 0.6, time * 0.5)), Noise(float3(at.yx * 0.6 + 7.3, time * 0.5))) - 0.5) * 0.25;
+        float facing = dot(normalize(float3(tilt.x, 1.0, tilt.y)), ray);
+        float window = smoothstep(0.63, 0.69, facing);
+        // The mirror shows what lies below: the bed where the mirrored ray lands on screen, the water's colour elsewhere.
+        float3 mirrored = float3(ray.x, -ray.y, ray.z);
+        float3 mirror = scatter * scatter * lerp(0.7, 0.9, shallow);
+        float reflected = 30.0;
+        [unroll]
+        for (int k = 0; k < 2; ++k)
+        {
+            float4 clip = ToClip(eye + ray * exit + mirrored * reflected);
+            float2 back = clip.xy / max(clip.w, 1e-3) * float2(0.5, -0.5) + 0.5;
+            if (clip.w < 0.3 || any(back < 0.0) || any(back > 1.0))
+                break;
+            float behind = DepthAt(back);
+            reflected = IsSky(behind) ? 200.0 : max(length(ViewOffset(back, behind)) - exit, 1.0);
+            if (k == 1)
+            {
+                float3 bedColor = image.SampleLevel(linearClamp, back, 0).rgb;
+                float3 kept = exp(-extinction * (exit + reflected));
+                mirror = bedColor * bedColor * kept + mirror * (1.0 - kept);
+            }
+        }
+        float rim = exp(-pow((facing - 0.66) / 0.025, 2.0)) * 0.5;
+        radiance = lerp(mirror, radiance, window) + scatter * scatter * rim;
+    }
+    else if (!IsSky(depth))
+    {
+        // Caustics on the bed, focused by the waves above it and fading out by 15 m down.
+        float3 here = ViewOffset(uv, depth);
+        float2 texel = 2.0 / sizes.zw;
+        float3 across = ViewOffset(uv + float2(texel.x, 0.0), DepthAt(uv + float2(texel.x, 0.0))) - here;
+        float3 down = ViewOffset(uv + float2(0.0, texel.y), DepthAt(uv + float2(0.0, texel.y))) - here;
+        float3 normal = normalize(cross(across, down));
+        normal *= normal.y < 0.0 ? -1.0 : 1.0;
+        float3 spot = eye + here;
+        float overhead = max(sea - spot.y, 0.0);
+        float2 lit = spot.xz + sunDirection.xz / max(sunDirection.y, 0.2) * overhead;
+        float focus = Caustic(lit, time) * saturate(normal.y) * exp(-overhead / 6.0) * sunUp;
+        radiance *= 1.0 + focus * 2.5;
+    }
+    // Shafts: sunlight let through the surface in columns that sway with the waves, seen along the first 40 m.
+    float3 shafts = 0;
+    float reach = min(path, 40.0), step = reach / 12.0;
+    [unroll]
+    for (int i = 0; i < 12; ++i)
+    {
+        float t = (i + 0.5) * step;
+        float3 p = eye + ray * t;
+        float overhead = max(sea - p.y, 0.0);
+        float2 lit = p.xz + sunDirection.xz / max(sunDirection.y, 0.2) * overhead;
+        float column = Noise(float3(lit * 0.35, time * 0.3));
+        // Columns only form a few metres down, where the waves' focus has spread into a beam.
+        shafts += pow(column, 4.0) * exp(-extinction * (t + overhead)) * saturate(overhead / 4.0) * step;
+    }
+    float forward = 0.5 + 1.5 * pow(saturate(dot(ray, sunDirection.xyz)), 4.0);
+    shafts *= sunColor.rgb * sunUp * forward * 0.09;
+    float3 through = exp(-extinction * path);
+    radiance = radiance * through + scatter * scatter * (1.0 - through) + shafts;
+    return float4(sqrt(max(radiance, 0.0)), 1.0);
+}
 )";
 
 struct Target
@@ -967,7 +1098,7 @@ struct Resources
     ComPtr<ID3D10VertexShader> vertex;
     ComPtr<ID3D10VertexShader> particleVertex;
     ComPtr<ID3D10PixelShader> fxaa, sharpen, sky, history, fog, shaftMask, shaftBlur, shaftComposite, cloud,
-        cloudComposite, bounceGather, bounce, particle, sheet, wet, shade, groundGather, grade;
+        cloudComposite, bounceGather, bounce, particle, sheet, wet, shade, groundGather, grade, underwater;
     ComPtr<ID3D10RasterizerState> raster;
     ComPtr<ID3D10SamplerState> sampler;
     ComPtr<ID3D10BlendState> blend, add, over, multiply;
@@ -994,6 +1125,7 @@ bool loggedDepth{};
 // Reasons the atmosphere skipped a frame, each logged once: bit 0 to 5 for ViewStatus values, bit 6 for no scene depth.
 unsigned loggedWaits{};
 bool loggedView{};
+bool wasSubmerged{};
 ULONGLONG nextSkyLog{};
 ULONGLONG nextLookLog{};
 
@@ -1128,6 +1260,7 @@ bool Initialize(Resources& next, ID3D10Device* device)
              !CreatePixel(device, "SheetMain", macros, &next.sheet) ||
              !CreatePixel(device, "WetMain", macros, &next.wet) ||
              FAILED(device->CreateBuffer(&particleConstants, nullptr, &next.precipitation)))) ||
+        (filters.underwater && !CreatePixel(device, "UnderwaterMain", macros, &next.underwater)) ||
         (filters.Atmosphere() && FAILED(device->CreateBuffer(&constants, nullptr, &next.constants))) ||
         FAILED(device->CreateRasterizerState(&raster, &next.raster)) ||
         FAILED(device->CreateSamplerState(&sampler, &next.sampler)) || FAILED(D3D10StateBlockMaskEnableAll(&mask)) ||
@@ -1590,6 +1723,23 @@ void DrawAtmosphere(Resources& current, const View& view, ID3D10RenderTargetView
     if (current.particle && view.origin[1] > kSeaLevel)
         DrawPrecipitation(current, view, back, backTexture, backDesc,
             current.horizon[current.historyIndex].view.Get());
+    const bool submerged = current.underwater && view.origin[1] < kSeaLevel;
+    if (submerged)
+    {
+        CopyBack(current, backTexture, backDesc);
+        SetConstants(current, constants);
+        watermap::Bind(device);
+        Pass(device, current.underwater.Get(), back, backDesc.Width, backDesc.Height, nullptr,
+            {image, view.depth, current.horizon[current.historyIndex].view.Get()});
+    }
+    if (submerged != wasSubmerged)
+    {
+        char line[128];
+        std::snprintf(line, sizeof(line), submerged ? "Drawing the enhanced underwater view from %.1f m below the sea." :
+            "Stopped drawing the enhanced underwater view at %.1f m above the sea.", std::fabs(kSeaLevel - view.origin[1]));
+        Write(line);
+        wasSubmerged = submerged;
+    }
     D3D10_VIEWPORT viewport{0, 0, backDesc.Width, backDesc.Height, 0.0f, 1.0f};
     device->OMSetRenderTargets(1, &back, nullptr);
     device->OMSetBlendState(nullptr, nullptr, ~0u);

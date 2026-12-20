@@ -1678,6 +1678,36 @@ std::vector<float> Trail(Float3 head, Float3 heading, float speed, float halfWid
     return wake;
 }
 
+/// <summary>Draws a shot from under the sea with the enhanced underwater view and returns its mean colour.</summary>
+/// <remarks>The horizon sky is gathered from just above the surface first, as the game shows it before a dive.
+/// Writes the image.</remarks>
+int UnderwaterMean(const Shot& setting, const char* folder, float (&mean)[3])
+{
+    graphics::SceneFilters chosen{};
+    chosen.fog = 1;
+    chosen.underwater = true;
+    auto above = setting;
+    above.camera.y = 205.0f;
+    auto primed = Prepare(above);
+    DrawScene(above, primed, chosen, true);
+    auto frame = Prepare(setting);
+    const auto image = DrawScene(setting, frame, chosen, true);
+    delete graphics::scene::resources;
+    graphics::scene::resources = nullptr;
+    if (image.empty())
+        return 1;
+    if (folder)
+        WriteImage(std::string(folder) + "/underwater-" + setting.name + ".bmp", image);
+    double sum[3]{};
+    for (size_t i = 0; i < image.size() / 4; ++i)
+        for (int c = 0; c < 3; ++c)
+            sum[c] += image[i * 4 + c];
+    for (int c = 0; c < 3; ++c)
+        mean[c] = static_cast<float>(sum[c] / (image.size() / 4));
+    std::printf("  %s under water: mean %.4f %.4f %.4f.\n", setting.name, mean[0], mean[1], mean[2]);
+    return 0;
+}
+
 /// <summary>Draws the shot's water and returns its mean colour and the mean of its chroma over luma.</summary>
 int WaterMean(const Shot& setting, const char* folder, float (&mean)[3], float& chroma)
 {
@@ -1764,6 +1794,37 @@ int RenderPanau(const char* folder)
     const Float3 offshore{island.x - 900, 206, island.z - 700};
     float mean[3], chroma;
     failures += WaterMean(Panau("away", offshore, offshore + Float3{-40, -10, -50}, "midday"), folder, mean, chroma);
+    // Under the sea: over sand a few metres down, in deep water, and just under the surface looking along it, by day
+    // and at night. Red is the first light the water takes, and the night is dark.
+    {
+        // Sand about 6 m down off the beach, and a bed past 35 m out from the island.
+        float back = -40;
+        while (back > -800 && PanauHeight(OnShore(beach.x, beach.z, back, 0).x, OnShore(beach.x, beach.z, back, 0).z) > 194.0f)
+            back -= 20;
+        const Float3 sand = OnShore(beach.x, beach.z, back, 0), seaward = OnShore(beach.x, beach.z, back - 40, 0);
+        Float3 deep{island.x - 900, 185, island.z - 700};
+        while (deep.x > island.x - 6000 && PanauHeight(deep.x, deep.z) > 165.0f)
+            deep.x -= 100;
+        const Float3 skim{deep.x, 199.6f, deep.z};
+        std::printf("  Under the sea: sand bed at %.1f m, deep bed at %.1f m.\n", PanauHeight(sand.x, sand.z),
+            PanauHeight(deep.x, deep.z));
+        float lit[3][3]{};
+        for (const char* light : {"midday", "night"})
+        {
+            const Shot shots[3]{Panau("under-sand", sand + Float3{0, -2.0f, 0}, seaward + Float3{0, -7, 0}, light),
+                Panau("under-deep", deep, deep + Float3{40, 8, 50}, light),
+                Panau("under-surface", skim, skim + Float3{50, 1, 40}, light)};
+            for (int s = 0; s < 3; ++s)
+            {
+                float under[3];
+                failures += UnderwaterMean(shots[s], folder, under);
+                if (light[0] == 'm')
+                    std::copy(under, under + 3, lit[s]), failures += under[0] < 0.75f * under[1] ? 0 : 1;
+                else
+                    failures += Luma(under) < 0.15f * Luma(lit[s]) ? 0 : 1;
+            }
+        }
+    }
     // The beach's waterline from 700 m out at sea, by day and at night.
     for (const char* light : {"midday", "night"})
         failures += WaterMean(Panau("far-shore", OnShore(beach.x, beach.z, -700, 6),

@@ -281,14 +281,14 @@ extern "C" __declspec(dllexport) void __cdecl InitializeASI()
     }
     const graphics::SceneFilters filters{options.antiAliasing, options.sharpening / 100.0f, options.fog, options.sunShafts,
         options.clouds, options.bounce, options.precipitation, options.cloudShadows > 0 && options.clouds > 0,
-        options.skyAmbient > 0, options.weatherGrade > 0};
+        options.skyAmbient > 0, options.weatherGrade > 0, options.water > 0};
     if (filters.antiAliasing > 0 || filters.sharpening > 0.0f || filters.Atmosphere())
     {
         char line[256];
         sprintf_s(line, "Scene filters: anti-aliasing %d, sharpening %d%%, height fog %d, sun shafts %d, clouds %d, bounce light %d, "
-            "precipitation %d, cloud shadows %d, sky ambient %d, weather grade %d.", options.antiAliasing, options.sharpening,
-            options.fog, options.sunShafts, options.clouds, options.bounce, options.precipitation, filters.cloudShadows ? 1 : 0,
-            options.skyAmbient, options.weatherGrade);
+            "precipitation %d, cloud shadows %d, sky ambient %d, weather grade %d, underwater %d.", options.antiAliasing,
+            options.sharpening, options.fog, options.sunShafts, options.clouds, options.bounce, options.precipitation,
+            filters.cloudShadows ? 1 : 0, options.skyAmbient, options.weatherGrade, filters.underwater ? 1 : 0);
         Log(line);
         if (!graphics::InstallSceneFilters(image, filters, &Log))
             Log("Could not hook the HUD pass. Scene filters are off.");

@@ -24,11 +24,12 @@ struct SceneFilters
     bool cloudShadows{}; // Shadows of the volumetric clouds on the ground and the sea. Needs clouds.
     bool skyAmbient{};   // Shaded areas take the colour of the sky.
     bool weatherGrade{}; // A colour grade that follows the weather and the ground in view.
+    bool underwater{};   // The enhanced underwater view. Comes with the enhanced water.
 
     bool Atmosphere() const
     {
         return fog > 0 || sunShafts > 0 || clouds > 0 || bounce > 0 || precipitation > 0 || cloudShadows || skyAmbient ||
-            weatherGrade;
+            weatherGrade || underwater;
     }
 };
 
