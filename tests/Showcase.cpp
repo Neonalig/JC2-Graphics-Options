@@ -160,6 +160,13 @@ ComPtr<ID3D10Buffer> Constants(const void* data, size_t bytes)
     return buffer;
 }
 
+/// <summary>Wake constants for every source from trails laid end to end, the sources without a trail empty.</summary>
+std::vector<float> WakeSet(std::vector<float> trails)
+{
+    trails.resize(sizeof(graphics::wake::Set) / 4);
+    return trails;
+}
+
 ComPtr<ID3D10Buffer> Constants(const std::vector<float>& values)
 {
     return Constants(values.data(), values.size() * 4);
@@ -684,7 +691,7 @@ Frame Prepare(const Shot& setting)
     frame.vertexConstants = {Constants(vertexGlobals), Constants(mirror), Constants(vertexWaves), Constants(world),
         materialBuffer, Constants(std::vector<float>(4)), oceanBuffer};
     frame.pixelConstants = {Constants(globals), materialBuffer, Constants(pixelWaves), nullptr, nullptr,
-        Constants(setting.wake.empty() ? std::vector<float>(68) : setting.wake), oceanBuffer};
+        Constants(WakeSet(setting.wake)), oceanBuffer};
     return frame;
 }
 
@@ -1835,6 +1842,14 @@ int RenderPanau(const char* folder)
     {
         auto shot = Panau(name, head + Float3{-back, up, 0}, head + Float3{back * 0.5f, 0, 0}, "midday");
         shot.wake = Trail(head, {1, 0, 0}, speed, halfWidth);
+        // Two other boats crossing ahead, as the nearest of the game's boats leave wakes too.
+        if (halfWidth > 1.0f)
+            for (const float offset : {25.0f, -30.0f})
+            {
+                const auto other = Trail(head + Float3{back * 1.5f, 0, offset}, {0.3f, 0, offset > 0 ? -1.0f : 1.0f}, 10.0f,
+                    halfWidth);
+                shot.wake.insert(shot.wake.end(), other.begin(), other.end());
+            }
         failures += WaterMean(shot, folder, mean, chroma);
     }
     return failures;

@@ -138,6 +138,16 @@ ComPtr<ID3D10Buffer> savedSkySlot;
 bool skyBound{};
 ComPtr<ID3D10Buffer> wakeConstants;
 wake::Trail wakeTrail;
+/// <summary>A boat other than Rico's that leaves a wake, and its trail.</summary>
+struct BoatTrail
+{
+    const void* id{};
+    wake::Trail trail;
+    double seen{};
+};
+// Twice the boats drawn, so a boat that drops out of the nearest few keeps its trail ageing out.
+BoatTrail boatTrails[(wake::kSources - 1) * 2];
+int loggedBoats{-1};
 // The wake source last logged, and when. Changes are logged at most once per kWakeLogGap.
 constexpr ULONGLONG kWakeLogGap = 2000;
 wake::Source loggedWakeSource{};
@@ -305,7 +315,7 @@ void BindWake(ID3D10Device* device)
 {
     if (!wakeConstants)
     {
-        const D3D10_BUFFER_DESC desc{sizeof(wake::Constants), D3D10_USAGE_DYNAMIC, D3D10_BIND_CONSTANT_BUFFER,
+        const D3D10_BUFFER_DESC desc{sizeof(wake::Set), D3D10_USAGE_DYNAMIC, D3D10_BIND_CONSTANT_BUFFER,
             D3D10_CPU_ACCESS_WRITE, 0};
         if (FAILED(device->CreateBuffer(&desc, nullptr, &wakeConstants)))
         {
@@ -330,8 +340,65 @@ void BindWake(ID3D10Device* device)
             WakeName(reading.source), reading.position[0], reading.position[1], reading.position[2]);
         Write(line);
     }
-    wake::Constants constants;
-    wakeTrail.Fill(time, constants);
+    // Other boats near Rico: each keeps its trail by id, a free slot taking a new boat once its old trail has aged out.
+    constexpr int kTracked = static_cast<int>(std::size(boatTrails));
+    wake::Reading boats[kTracked];
+    const int found = wake::ReadBoats(gameImage, reading.position[0], reading.position[2], wake::kBoatRange, boats, kTracked);
+    const double lifetime = wake::kSamples * wake::kInterval;
+    bool seen[kTracked]{};
+    for (int i = 0; i < found; ++i)
+    {
+        if (boats[i].id == reading.id)
+            continue;
+        int slot = -1, stale = -1;
+        for (int j = 0; j < kTracked; ++j)
+        {
+            if (boatTrails[j].id == boats[i].id)
+                slot = j;
+            else if (!seen[j] && (stale < 0 || boatTrails[j].seen < boatTrails[stale].seen))
+                stale = j;
+        }
+        if (slot < 0 && stale >= 0 && time - boatTrails[stale].seen > lifetime)
+            boatTrails[slot = stale] = {boats[i].id, {}, time};
+        if (slot < 0)
+            continue;
+        seen[slot] = true;
+        boatTrails[slot].seen = time;
+        boatTrails[slot].trail.Update(time, true, boats[i].position[0], boats[i].position[2], wake::HalfWidth(wake::Source::Boat));
+    }
+    for (int j = 0; j < kTracked; ++j)
+        if (!seen[j])
+            boatTrails[j].trail.Update(time, false, 0.0f, 0.0f, 0.0f);
+    wake::Set constants;
+    wakeTrail.Fill(time, constants.sources[0]);
+    // The nearest live trails take the remaining sources.
+    wake::Constants filled[kTracked];
+    float range[kTracked];
+    for (int j = 0; j < kTracked; ++j)
+    {
+        boatTrails[j].trail.Fill(time, filled[j]);
+        range[j] = filled[j].terms[0] >= 2.0f ? std::hypot(filled[j].trail[0][0] - reading.position[0],
+            filled[j].trail[0][1] - reading.position[2]) : 1e9f;
+    }
+    int drawn = 0;
+    for (int s = 1; s < wake::kSources; ++s)
+    {
+        const auto nearest = std::min_element(range, range + kTracked) - range;
+        if (range[nearest] >= 1e9f)
+            break;
+        constants.sources[s] = filled[nearest];
+        range[nearest] = 1e9f;
+        ++drawn;
+    }
+    if (drawn != loggedBoats && now - wakeLogTime >= kWakeLogGap)
+    {
+        loggedBoats = drawn;
+        wakeLogTime = now;
+        char line[128];
+        std::snprintf(line, sizeof(line), "Wake tracking %d other boats within %.0f m, %d in the water nearby.", drawn,
+            wake::kBoatRange, found);
+        Write(line);
+    }
     void* data{};
     if (SUCCEEDED(wakeConstants->Map(D3D10_MAP_WRITE_DISCARD, 0, &data)))
     {

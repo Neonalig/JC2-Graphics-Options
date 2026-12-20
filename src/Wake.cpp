@@ -26,6 +26,9 @@ constexpr DWORD kBoatTable = 0xAC00DC, kSeaTable = 0xABFC7C;
 constexpr float kBoatBelow = 3.0f, kBoatAbove = 1.5f;
 constexpr float kVehicleBelow = 3.0f, kVehicleAbove = 0.2f;
 constexpr float kSwimmerBelow = 1.8f, kSwimmerAbove = 0.6f;
+// The spawn manager owns the list of live vehicles, a vector of pointers at +0x274.
+constexpr DWORD kSpawnManager = 0xD91918;
+constexpr DWORD kVehicleList = 0x274;
 // A jump further than this, plus the distance a fast boat covers, is a teleport and restarts the trail.
 constexpr float kTeleport = 60.0f;
 // Kelvin wake arms spread at about 19.5 degrees.
@@ -92,6 +95,58 @@ float Distance(float x0, float z0, float x1, float z1)
 {
     return std::hypot(x1 - x0, z1 - z0);
 }
+
+int ReadBoatsGuarded(const BYTE* image, float x, float z, float range, Reading* boats, int capacity)
+{
+    int found = 0;
+    __try
+    {
+        const auto* manager = At<const BYTE*>(image, kSpawnManager);
+        if (!manager)
+            return 0;
+        const auto* begin = At<const BYTE* const*>(manager, kVehicleList);
+        const auto* end = At<const BYTE* const*>(manager, kVehicleList + 4);
+        if (!begin || end < begin || end - begin > 4096)
+            return 0;
+        for (auto* slot = begin; slot < end; ++slot)
+        {
+            const BYTE* vehicle = *slot;
+            if (!vehicle)
+                continue;
+            const auto* table = At<const BYTE*>(vehicle, 0);
+            if (table != image + kBoatTable && table != image + kSeaTable)
+                continue;
+            Reading boat{Source::Boat, vehicle, {}};
+            std::memcpy(boat.position, vehicle + kVehiclePosition, sizeof(boat.position));
+            if (!std::isfinite(boat.position[0]) || !std::isfinite(boat.position[2]) ||
+                !Within(boat.position[1], kBoatBelow, kBoatAbove))
+                continue;
+            const float d = Distance(x, z, boat.position[0], boat.position[2]);
+            if (d > range)
+                continue;
+            // Insertion keeps the nearest capacity boats in order.
+            int at = found < capacity ? found++ : capacity;
+            while (at > 0 && Distance(x, z, boats[at - 1].position[0], boats[at - 1].position[2]) > d)
+            {
+                if (at < capacity)
+                    boats[at] = boats[at - 1];
+                --at;
+            }
+            if (at < capacity)
+                boats[at] = boat;
+        }
+        return found;
+    }
+    __except (GetExceptionCode() == EXCEPTION_ACCESS_VIOLATION ? EXCEPTION_EXECUTE_HANDLER : EXCEPTION_CONTINUE_SEARCH)
+    {
+        return 0;
+    }
+}
+}
+
+int ReadBoats(const BYTE* image, float x, float z, float range, Reading* boats, int capacity) noexcept
+{
+    return image && capacity > 0 ? ReadBoatsGuarded(image, x, z, range, boats, capacity) : 0;
 }
 
 Reading ReadSource(const BYTE* image) noexcept

@@ -6,6 +6,7 @@
 #include "../src/Ocean.cpp"
 #include "../src/WaterMap.cpp"
 #include "../src/WaterTextures.cpp"
+#include "../src/Wake.h"
 #include <Windows.h>
 #include <d3d10_1.h>
 #include <d3dcompiler.h>
@@ -619,6 +620,13 @@ bool AddPack(std::vector<std::pair<UINT, ComPtr<ID3D10ShaderResourceView>>>& tex
 
 // A boat moving along x at 8 m/s leaves foam on its centreline and along a Kelvin arm behind it, and none well to the
 // side or ahead. A stationary one changes nothing.
+/// <summary>Wake constants for every source from trails laid end to end, the sources without a trail empty.</summary>
+std::vector<float> WakeSet(std::vector<float> trails)
+{
+    trails.resize(sizeof(graphics::wake::Set) / 4);
+    return trails;
+}
+
 int WaterWake(const std::vector<float>& globals, const std::vector<float>& material, const std::vector<float>& waves)
 {
     const auto water = Compile(graphics::sources::kWater, "main", "ps_4_0", {{"WATER", "1"}});
@@ -645,10 +653,10 @@ int WaterWake(const std::vector<float>& globals, const std::vector<float>& mater
             wake.insert(wake.end(), {-2.0f * i * (speed > 0.0f ? 1.0f : 0.0f), 0.0f, 0.25f * i, speed});
         wake.insert(wake.end(), {16, 1.6f, 60, 4});
         return Shade(water.Get(), kWaterAttributes, inputs,
-            {{0, Constants(globals)}, {1, Constants(material)}, {2, Constants(waves)}, {5, Constants(wake)}, {6, sea}}, textures);
+            {{0, Constants(globals)}, {1, Constants(material)}, {2, Constants(waves)}, {5, Constants(WakeSet(wake))}, {6, sea}}, textures);
     };
     const auto none = Shade(water.Get(), kWaterAttributes, inputs,
-        {{0, Constants(globals)}, {1, Constants(material)}, {2, Constants(waves)}, {5, Constants(std::vector<float>(68))},
+        {{0, Constants(globals)}, {1, Constants(material)}, {2, Constants(waves)}, {5, Constants(WakeSet({}))},
          {6, sea}}, textures);
     const auto moving = shade(8.0f), still = shade(0.0f);
     if (none.size() < 16 || moving.size() < 16 || still.size() < 16)

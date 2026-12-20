@@ -10,6 +10,10 @@ namespace wake
 constexpr int kSamples = 16;
 /// <summary>Seconds between stored trail samples. The trail spans kSamples times this.</summary>
 constexpr double kInterval = 0.25;
+/// <summary>Wake sources the water shader draws: Rico or his vehicle, then the nearest other boats.</summary>
+constexpr int kSources = 4;
+/// <summary>Distance in metres from Rico within which other boats leave wakes.</summary>
+constexpr float kBoatRange = 400.0f;
 
 /// <summary>The water shader's wake constants, bound at b5.</summary>
 /// <remarks>
@@ -41,8 +45,19 @@ struct Reading
     float position[3]{};
 };
 
+/// <summary>The water shader's constants for every source, bound at b5.</summary>
+/// <remarks>sources[0] is Rico or his vehicle. A source with count 0 draws nothing.</remarks>
+struct Set
+{
+    Constants sources[kSources]{};
+};
+
 /// <summary>Reads Rico, or the vehicle he is in, when it sits in the sea. Source None otherwise.</summary>
 Reading ReadSource(const BYTE* image) noexcept;
+
+/// <summary>Reads the boats sitting in the sea within range metres of x and z, nearest first.</summary>
+/// <returns>How many were written to boats, at most capacity.</returns>
+int ReadBoats(const BYTE* image, float x, float z, float range, Reading* boats, int capacity) noexcept;
 
 /// <summary>Returns the hull half-width in metres for a source.</summary>
 float HalfWidth(Source source);

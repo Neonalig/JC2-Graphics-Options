@@ -341,9 +341,12 @@ float LinearDepth(float raw)
 }
 
 #if WATER >= 1
-// Wake trail, newest first: world x and z, age in seconds, speed in m/s. terms: sample count, hull half-width, reach
-// from the newest sample, lifetime in seconds.
-cbuffer Wake : register(b5) { float4 wakeTrail[16]; float4 wakeTerms; };
+// Wake trails, one per source, each 16 samples newest first: world x and z, age in seconds, speed in m/s. Then its
+// terms: sample count, hull half-width, reach from the newest sample, lifetime in seconds.
+static const int kWakeSources = 4;
+cbuffer Wake : register(b5) { float4 wakeData[kWakeSources * 17]; };
+#define wakeTrail(i) wakeData[base + (i)]
+#define wakeTerms wakeData[base + 16]
 
 float Square(float value)
 {
@@ -353,11 +356,11 @@ float Square(float value)
 // Returns the wake's foam at a point on the water and adds its ripple slope. Behind the source a turbulent stripe as
 // wide as the hull and two Kelvin arms spread at about 19.5 degrees, fading with age; ahead of it a bow wave that grows
 // with speed.
-float Wake(float2 position, inout float2 slope)
+float WakeOf(int base, float2 position, inout float2 slope)
 {
     float count = wakeTerms.x;
     [branch]
-    if (count < 2.0 || distance(position, wakeTrail[0].xy) > wakeTerms.z)
+    if (count < 2.0 || distance(position, wakeTrail(0).xy) > wakeTerms.z)
         return 0.0;
     float width = wakeTerms.y;
     // The trail segment closest to the point.
@@ -369,7 +372,7 @@ float Wake(float2 position, inout float2 slope)
     {
         if (i + 1 >= count)
             break;
-        float4 a = wakeTrail[i], b = wakeTrail[i + 1];
+        float4 a = wakeTrail(i), b = wakeTrail(i + 1);
         float2 step = b.xy - a.xy;
         float length2 = dot(step, step);
         float t = length2 > 1e-4 ? saturate(dot(position - a.xy, step) / length2) : 0.0;
@@ -393,8 +396,8 @@ float Wake(float2 position, inout float2 slope)
     float arm = exp(-Square((lateral - spread) / armWidth));
     // Ahead of the newest sample the trail fades out over a hull width, so its end is rounded rather than cut; the bow
     // wave covers the water there.
-    float2 heading = -normalize(wakeTrail[1].xy - wakeTrail[0].xy + float2(1e-5, 0));
-    float2 fromHead = position - wakeTrail[0].xy;
+    float2 heading = -normalize(wakeTrail(1).xy - wakeTrail(0).xy + float2(1e-5, 0));
+    float2 fromHead = position - wakeTrail(0).xy;
     float ahead = max(dot(fromHead, heading), 0.0);
     float trail = (centre * 0.9 + arm * 0.7) * moving * life * exp(-Square(ahead / max(width, 0.1)));
     // Ripples running out across the arms.
@@ -403,12 +406,24 @@ float Wake(float2 position, inout float2 slope)
     float phase = (lateral - spread) * 5.0;
     slope -= side * (0.06 * 5.0 * cos(phase) * rippleEnvelope) * waves[0].x;
     // Bow wave: a ring around the front of the hull, stronger with speed.
-    float headSpeed = wakeTrail[0].w;
+    float headSpeed = wakeTrail(0).w;
     float ring = exp(-Square((length(fromHead) - width * 1.2) / (width * 0.5)));
     float front = saturate(dot(fromHead, heading) / max(width, 0.1) + 0.6);
     float bow = ring * front * saturate((headSpeed - 1.0) / 8.0);
     slope -= normalize(fromHead + 1e-5) * (0.4 * bow * cos(length(fromHead) * 4.0)) * waves[0].x;
     return saturate(max(trail, bow));
+}
+#undef wakeTrail
+#undef wakeTerms
+
+// The foam of every wake source at a point, adding their ripple slopes.
+float Wake(float2 position, inout float2 slope)
+{
+    float foam = 0.0;
+    [loop]
+    for (int s = 0; s < kWakeSources; ++s)
+        foam = max(foam, WakeOf(s * 17, position, slope));
+    return foam;
 }
 
 float Hash(float2 p)
