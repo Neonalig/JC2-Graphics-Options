@@ -22,10 +22,6 @@ constexpr DWORD kWeather = 0x4CC;         // Weather object, created by the Weat
 constexpr DWORD kPrecipitation = 0x204;
 constexpr DWORD kPrecipitationIntensity = 0x48;
 constexpr DWORD kPrecipitationMix = 0x50;
-// CRenderEngine slot 9 (0x92CA30) creates depth_buffer_copy, an R32_FLOAT render texture the COPY_DEPTHBUFFER pass
-// fills after water. The render texture wrapper keeps its shader resource view at +8.
-constexpr DWORD kDepthCopy = 0x15C;
-constexpr DWORD kRenderTextureView = 8;
 
 bool Finite(const float* values, int count)
 {
@@ -43,15 +39,13 @@ T At(const BYTE* base, DWORD offset)
     return value;
 }
 
-bool ReadGuarded(const BYTE* image, const BYTE* engine, View& view)
+bool ReadGuarded(const BYTE* image, View& view)
 {
     __try
     {
         const auto* cameras = At<const BYTE*>(image, kCameraWorld);
         const auto* camera = cameras ? At<const BYTE*>(cameras, kCamera) : nullptr;
-        const auto* depthCopy = engine ? At<const BYTE*>(engine, kDepthCopy) : nullptr;
-        view.depth = depthCopy ? At<ID3D10ShaderResourceView*>(depthCopy, kRenderTextureView) : nullptr;
-        if (!camera || !view.depth)
+        if (!camera)
             return false;
         float transform[16];
         std::memcpy(transform, camera + kCameraTransform, sizeof(transform));
@@ -124,9 +118,9 @@ bool ReadSun(const BYTE* image, float (&sun)[3]) noexcept
     }
 }
 
-bool ReadView(const BYTE* image, const void* engine, View& view) noexcept
+bool ReadView(const BYTE* image, View& view) noexcept
 {
     view = {};
-    return image && ReadGuarded(image, static_cast<const BYTE*>(engine), view);
+    return image && ReadGuarded(image, view);
 }
 }

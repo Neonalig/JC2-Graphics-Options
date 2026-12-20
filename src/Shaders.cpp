@@ -127,7 +127,7 @@ void CaptureDepth(ID3D10Device* device, ID3D10RenderTargetView* target)
         depthHeight = size.Height;
     }
     char line[128];
-    std::snprintf(line, sizeof(line), "Soft light glow reads %ux%u scene depth from 0x%p: 0x%08lX.", size.Width,
+    std::snprintf(line, sizeof(line), "Captured %ux%u scene depth from 0x%p: 0x%08lX.", size.Width,
         size.Height, static_cast<void*>(resource.Get()), static_cast<unsigned long>(result));
     Write(line);
 }
@@ -437,11 +437,12 @@ bool Install(ID3D10Device* device, const ShaderOptions& options, const BYTE* ima
         Write("The device table changed while shader swaps were installed.");
         return false;
     }
-    char line[192];
+    char line[224];
     std::snprintf(line, sizeof(line),
         "Shader swaps installed: soft light glow fades over %.0f%% of each glow's radius, water %d, sky %d, flat cloud "
-        "layers %s.",
-        options.glowEdge * 100.0f, options.water, options.sky, options.hideClouds ? "hidden" : "kept");
+        "layers %s, scene depth %s.",
+        options.glowEdge * 100.0f, options.water, options.sky, options.hideClouds ? "hidden" : "kept",
+        options.sceneDepth ? "kept" : "unused");
     Write(line);
     return true;
 }
@@ -450,5 +451,10 @@ bool Install(ID3D10Device* device, const ShaderOptions& options, const BYTE* ima
 bool InstallShaderSwaps(ID3D10Device* device, const ShaderOptions& options, const BYTE* image, ShaderLog logger)
 {
     return shaders::Install(device, options, image, logger);
+}
+
+ID3D10ShaderResourceView* SceneDepth()
+{
+    return shaders::depthView.Get();
 }
 }

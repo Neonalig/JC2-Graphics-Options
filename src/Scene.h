@@ -47,12 +47,13 @@ AtmosphereOverride CurrentAtmosphereOverride();
 
 /// <summary>Shader constants for the atmosphere passes, laid out as the Atmosphere constant buffer.</summary>
 /// <remarks>
-/// projection holds P[0], P[5], P[8] and P[9] of the camera projection, depth holds P[10], P[11], P[14] and P[15].
+/// origin.w is the scene depth in metres from which a pixel counts as sky. projection holds P[0], P[5], P[8] and P[9]
+/// of the camera projection, depth holds P[10], P[11], P[14] and P[15].
 /// sun.w is the sun's visibility above the horizon and sunColor.w the shaft strength. sunScreen holds the sun's
 /// texture coordinates, its on-screen weight and the back buffer aspect ratio. fog holds the density at sea level per
 /// metre, the inverse scale height, sea level and the sun glow strength. Rain thickens the fog. clouds holds the cloud
 /// layer's base and top heights, its coverage from 0 to 1 and the wind drift in metres. size holds the back buffer and
-/// depth copy sizes in pixels. pass holds per-pass values: blur span, decay and the target size. tint holds the override
+/// scene depth sizes in pixels. pass holds per-pass values: blur span, decay and the target size. tint holds the override
 /// fog colour and its weight.
 /// </remarks>
 struct alignas(16) AtmosphereConstants
@@ -94,7 +95,7 @@ namespace scene
 {
 /// <summary>Draws the configured filters over the finished 3D image.</summary>
 /// <remarks>
-/// view supplies the camera, sun and depth for fog and sun shafts. Without a view only anti-aliasing and sharpening
+/// view supplies the camera, sun and linear scene depth for the atmosphere. Without a view only anti-aliasing and sharpening
 /// draw. Restores the device state it changes. Returns false after a failure, which turns the filters off.
 /// </remarks>
 bool Draw(ID3D10Device* device, ID3D10Texture2D* back, const View* view);

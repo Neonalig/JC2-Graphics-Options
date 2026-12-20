@@ -4,6 +4,7 @@
 #include "../src/World.cpp"
 #include "../src/Shaders.cpp"
 #include <cmath>
+#include <cstdio>
 #include <fstream>
 #include <string>
 #include <vector>
@@ -171,7 +172,8 @@ std::uint32_t Pack(float r, float g, float b)
 void TestScene(const graphics::View& view, int width, int height, Image& pixels, std::vector<float>& depth)
 {
     pixels.assign(static_cast<size_t>(width) * height, 0);
-    depth.assign(static_cast<size_t>(width) * height, 1.0f);
+    // Linear depth as the game writes it: the distance along the camera axis, the far plane for the sky.
+    depth.assign(static_cast<size_t>(width) * height, std::fabs(graphics::ViewDepth(view.projection, 1.0f)));
     const auto& p = view.projection;
     for (int y = 0; y < height; ++y)
         for (int x = 0; x < width; ++x)
@@ -189,8 +191,7 @@ void TestScene(const graphics::View& view, int width, int height, Image& pixels,
             if (tower || ground < 15000.0f)
             {
                 const float distance = tower ? 3000.0f : ground;
-                const float viewZ = ray[2] * distance;
-                depth[i] = (viewZ * p[10] + p[14]) / (viewZ * p[11] + p[15]);
+                depth[i] = -ray[2] * distance;
                 const bool check = (static_cast<int>(x / 8) + static_cast<int>(y / 8)) % 2 == 0;
                 pixels[i] = tower ? Pack(0.1f, 0.1f, 0.12f) : Pack(0.22f, check ? 0.36f : 0.32f, 0.18f);
                 continue;
@@ -279,6 +280,68 @@ int AtmosphereOnWarp(const char* dump)
         changed += at(clouded, x, 20) != at(plain, x, 20);
     if (changed < width / 32 || changed > width / 4 - width / 32 || at(clouded, 20, height - 2) != at(plain, 20, height - 2))
         return 36;
+    return 0;
+}
+
+/// <summary>Returns the share of an upward view that the clouds visibly change at a weather coverage and level.</summary>
+float CloudShare(int level, float coverage, float seconds, const char* dump)
+{
+    constexpr int width = 160, height = 90;
+    auto view = TestView(width, height);
+    // Pitched 35 degrees up from 100 m above the sea.
+    const float pitch = 0.61f, c = std::cos(pitch), s = std::sin(pitch);
+    view.up[1] = c;
+    view.up[2] = s;
+    view.back[1] = -s;
+    view.back[2] = c;
+    view.origin[1] = graphics::kSeaLevel + 100.0f;
+    Image pixels(static_cast<size_t>(width) * height, Pack(0.3f, 0.5f, 0.85f)), result;
+    std::vector<float> depth(pixels.size(), std::fabs(graphics::ViewDepth(view.projection, 1.0f)));
+    graphics::SceneFilters filters{};
+    filters.clouds = level;
+    graphics::AtmosphereOverride weather;
+    weather.cloudCoverage = coverage;
+    graphics::SetAtmosphereOverride(&weather);
+    graphics::SetCloudClock(seconds);
+    const int failure = RenderOnWarp(filters, width, height, pixels, &depth, &view, result);
+    graphics::SetAtmosphereOverride(nullptr);
+    if (failure)
+        return -1.0f;
+    if (dump)
+        WriteBitmap(std::string(dump) + "/clouds-" + std::to_string(level) + "-" + std::to_string(static_cast<int>(coverage * 100)) +
+            ".bmp", width, height, result);
+    int changed = 0;
+    for (size_t i = 0; i < pixels.size(); ++i)
+    {
+        int difference = 0;
+        for (int channel = 0; channel < 3; ++channel)
+            difference += std::abs(Channel(result[i], channel) - Channel(pixels[i], channel));
+        changed += difference > 60;
+    }
+    return static_cast<float>(changed) / pixels.size();
+}
+
+// Every cloud level shows clearly visible clouds at the weather interface's middle coverage, more with each level and
+// with more coverage, and a clear sky at none.
+int CloudCoverageOnWarp(const char* dump)
+{
+    float share[4][3]{};
+    const float coverages[3] = {0.2f, 0.5f, 0.9f};
+    for (int level = 1; level <= 3; ++level)
+        for (int i = 0; i < 3; ++i)
+        {
+            share[level][i] = 0.0f;
+            for (float seconds : {0.0f, 400.0f, 900.0f})
+                share[level][i] += CloudShare(level, coverages[i], seconds, seconds == 0.0f ? dump : nullptr) / 3.0f;
+            std::printf("Clouds level %d at coverage %.1f cover %.0f%% of an upward view.\n", level, coverages[i],
+                share[level][i] * 100.0f);
+        }
+    const float none = CloudShare(3, 0.0f, 0.0f, nullptr);
+    for (int level = 1; level <= 3; ++level)
+        if (share[level][1] < 0.2f || share[level][0] >= share[level][1] || share[level][1] >= share[level][2])
+            return 44;
+    if (share[1][1] >= share[2][1] || share[2][1] >= share[3][1] || share[2][2] < 0.6f || none > 0.02f)
+        return 45;
     return 0;
 }
 
@@ -726,6 +789,8 @@ int main(int argc, char** argv)
     if (const int result = SoftGlowOnWarp())
         return result;
     if (const int result = SceneTextureOnWarp())
+        return result;
+    if (const int result = CloudCoverageOnWarp(argc > 1 ? argv[1] : nullptr))
         return result;
     return AtmosphereOnWarp(argc > 1 ? argv[1] : nullptr);
 }

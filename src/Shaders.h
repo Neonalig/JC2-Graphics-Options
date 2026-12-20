@@ -10,7 +10,8 @@ using ShaderLog = void (*)(const char* message);
 /// <summary>Which stock shaders to replace.</summary>
 /// <remarks>
 /// glowEdge is the depth fade width of light glow sprites as a fraction of each sprite's radius, 0 for stock. water and
-/// sky are the Water and Sky setting levels, 0 for stock. hideClouds discards the flat cloud layers.
+/// sky are the Water and Sky setting levels, 0 for stock. hideClouds discards the flat cloud layers. sceneDepth keeps
+/// the game's linear depth for SceneDepth.
 /// </remarks>
 struct ShaderOptions
 {
@@ -18,8 +19,9 @@ struct ShaderOptions
     int water{};
     int sky{};
     bool hideClouds{};
+    bool sceneDepth{};
 
-    bool Any() const { return glowEdge > 0.0f || water > 0 || sky > 0 || hideClouds; }
+    bool Any() const { return glowEdge > 0.0f || water > 0 || sky > 0 || hideClouds || sceneDepth; }
 };
 
 /// <summary>Replaces stock shaders with extended versions as the game creates them.</summary>
@@ -30,4 +32,11 @@ struct ShaderOptions
 /// shader does not compile or the hooks could not be placed.
 /// </remarks>
 bool InstallShaderSwaps(ID3D10Device* device, const ShaderOptions& options, const BYTE* image, ShaderLog logger);
+
+/// <summary>Returns the game's linear depth target, or null before the game first draws it.</summary>
+/// <remarks>
+/// Render thread only. R32_FLOAT distances along the camera axis in metres at the render size, filled during each 3D
+/// frame. The view is owned by the shader swaps and stays valid until the game replaces the target.
+/// </remarks>
+ID3D10ShaderResourceView* SceneDepth();
 }

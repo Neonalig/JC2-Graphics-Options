@@ -1,5 +1,6 @@
 #include "Scene.h"
 #include "JC2Display.h"
+#include "Shaders.h"
 #include <d3dcompiler.h>
 #include <wrl/client.h>
 #include <algorithm>
@@ -206,7 +207,7 @@ float DepthAt(float2 uv)
 
 bool IsSky(float depth)
 {
-    return depth >= 0.9999999;
+    return depth >= cameraOrigin.w;
 }
 
 float2 Ndc(float2 uv)
@@ -223,13 +224,13 @@ float3 ViewRay(float2 uv)
     return normalize(x * cameraRight.xyz + y * cameraUp.xyz + z * cameraBack.xyz);
 }
 
-float3 ViewOffset(float2 uv, float depth)
+// The depth target holds clip w, the distance along the camera axis.
+float3 ViewOffset(float2 uv, float distance)
 {
     float2 ndc = Ndc(uv);
-    float z = (depthTerms.z - depth * depthTerms.w) / (depth * depthTerms.y - depthTerms.x);
-    float w = z * depthTerms.y + depthTerms.w;
-    float x = (ndc.x * w - z * projection.z) / projection.x;
-    float y = (ndc.y * w - z * projection.w) / projection.y;
+    float z = (distance - depthTerms.w) / depthTerms.y;
+    float x = (ndc.x * distance - z * projection.z) / projection.x;
+    float y = (ndc.y * distance - z * projection.w) / projection.y;
     return x * cameraRight.xyz + y * cameraUp.xyz + z * cameraBack.xyz;
 }
 
@@ -345,7 +346,7 @@ float CloudDensity(float3 world, int octaves)
         p = p * 2.03 + float3(17.1, 3.7, 9.2);
         amplitude *= 0.5;
     }
-    return saturate((value / total * shape - (0.72 - 0.4 * cloudTerms.z)) * 2.5);
+    return saturate((value / total * shape - (0.82 - 0.6 * cloudTerms.z)) * 2.5);
 }
 
 float Phase(float cosine, float g)
@@ -447,8 +448,9 @@ BYTE* gameImage{};
 std::atomic<bool> failed{};
 std::atomic<bool> sceneRendered{};
 std::atomic<unsigned> frames{};
-std::atomic<void*> engine{};
 bool loggedDepth{};
+// Why the atmosphere last skipped a frame, logged once per reason: 1 no camera, 2 no scene depth.
+int loggedWait{};
 ULONGLONG nextSkyLog{};
 
 using RenderFn = void(__thiscall*)(void* self);
@@ -661,14 +663,14 @@ void Pass(ID3D10Device* device, ID3D10PixelShader* shader, ID3D10RenderTargetVie
     device->PSSetShaderResources(0, static_cast<UINT>(std::size(none)), none);
 }
 
-void LogDepth(ID3D10Device* device, const View& view)
+void LogDepth(ID3D10Device* device, const View& view, const AtmosphereConstants& constants)
 {
     ComPtr<ID3D10Resource> resource;
     ComPtr<ID3D10Texture2D> texture, staging;
     view.depth->GetResource(&resource);
     if (!resource || FAILED(resource.As(&texture)))
     {
-        Write("The depth copy is not a 2D texture.");
+        Write("The scene depth is not a 2D texture.");
         return;
     }
     D3D10_TEXTURE2D_DESC desc{};
@@ -694,11 +696,11 @@ void LogDepth(ID3D10Device* device, const View& view)
     }
     char line[320];
     std::snprintf(line, sizeof(line),
-        "Depth copy %ux%u, format %d, %u samples. Projection near %.2f m, far %.0f m. Depth %.7f at the screen "
-        "centre, %.1f m away. Camera at %.1f, %.1f, %.1f.",
-        desc.Width, desc.Height, static_cast<int>(desc.Format), desc.SampleDesc.Count,
-        std::fabs(ViewDepth(view.projection, 0.0f)), std::fabs(ViewDepth(view.projection, 1.0f)), centre,
-        std::fabs(ViewDepth(view.projection, centre)), view.origin[0], view.origin[1], view.origin[2]);
+        "Drawing the atmosphere. Scene depth %ux%u, format %d. Projection near %.2f m, far %.0f m, sky from %.0f m. "
+        "%.1f m at the screen centre. Camera at %.1f, %.1f, %.1f.",
+        desc.Width, desc.Height, static_cast<int>(desc.Format), std::fabs(ViewDepth(view.projection, 0.0f)),
+        std::fabs(ViewDepth(view.projection, 1.0f)), constants.origin[3], centre, view.origin[0], view.origin[1],
+        view.origin[2]);
     Write(line);
 }
 
@@ -733,7 +735,7 @@ void DrawAtmosphere(Resources& current, const View& view, ID3D10RenderTargetView
     if (!loggedDepth)
     {
         loggedDepth = true;
-        LogDepth(device, view);
+        LogDepth(device, view, constants);
     }
     const ULONGLONG now = GetTickCount64();
     if (now >= nextSkyLog)
@@ -861,7 +863,7 @@ AtmosphereConstants MakeAtmosphere(const View& view, const SceneFilters& filters
     constexpr float kShaftStrength[] = {0.0f, 0.25f, 0.4f, 0.6f};
     // Coverage of the layer between 1,500 and 2,700 m above the sea follows the weather: broken in dry weather and
     // overcast in heavy rain. The setting scales it.
-    constexpr float kCloudAmount[] = {0.0f, 0.6f, 1.0f, 1.4f};
+    constexpr float kCloudAmount[] = {0.0f, 0.75f, 1.0f, 1.25f};
     constexpr float kDryCoverage = 0.5f, kRainCoverage = 0.9f;
     constexpr float kCloudBase = 1500.0f, kCloudTop = 2700.0f, kWind = 6.0f;
     AtmosphereConstants constants{};
@@ -891,6 +893,9 @@ AtmosphereConstants MakeAtmosphere(const View& view, const SceneFilters& filters
     constants.fog[2] = kSeaLevel;
     constants.fog[3] = 0.5f;
     constants.sunColor[3] = kShaftStrength[shafts];
+    // Linear depth at the far plane marks the sky. An infinite far plane writes infinity there.
+    const float farPlane = std::fabs(ViewDepth(p, 1.0f));
+    constants.origin[3] = std::isfinite(farPlane) ? std::min(0.95f * farPlane, 1e6f) : 1e6f;
     constants.clouds[0] = kSeaLevel + kCloudBase;
     constants.clouds[1] = kSeaLevel + kCloudTop;
     const float coverage = weather.cloudCoverage >= 0.0f ? weather.cloudCoverage :
@@ -993,7 +998,6 @@ namespace scene
 {
 void __fastcall ScenePasses(void* renderEngine, void*)
 {
-    engine.store(renderEngine, std::memory_order_relaxed);
     scenePasses(renderEngine);
     sceneRendered.store(true, std::memory_order_relaxed);
 }
@@ -1003,7 +1007,18 @@ void __cdecl BeforeHud(ID3D10Device* device, ID3D10Texture2D* sceneImage)
     if (!sceneRendered.exchange(false, std::memory_order_relaxed))
         return;
     View view;
-    const bool hasView = filters.Atmosphere() && ReadView(gameImage, engine.load(std::memory_order_relaxed), view);
+    bool hasView = false;
+    if (filters.Atmosphere())
+    {
+        const bool camera = ReadView(gameImage, view);
+        view.depth = SceneDepth();
+        hasView = camera && view.depth;
+        const int wait = hasView ? 0 : camera ? 2 : 1;
+        if (wait && wait != loggedWait)
+            Write(wait == 1 ? "The atmosphere waits for an active camera." :
+                              "The atmosphere waits for the game's scene depth.");
+        loggedWait = wait;
+    }
     Draw(device, sceneImage, hasView ? &view : nullptr);
 }
 
