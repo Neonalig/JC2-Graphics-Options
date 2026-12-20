@@ -29,7 +29,8 @@ void Log(const char* message)
     jc2::logging::Write(logPath, message);
 }
 
-constexpr float kSoftGlowMetres[]{0.0f, 1.0f, 3.0f};
+// Fade width as a fraction of each glow's radius.
+constexpr float kSoftGlowEdge[]{0.0f, 0.5f, 1.0f};
 float softGlow{};
 
 void DeviceCreated(ID3D10Device* device)
@@ -193,7 +194,7 @@ extern "C" __declspec(dllexport) void __cdecl InitializeASI()
         sprintf_s(line, "Texture mip bias +%.2f.", options.mipBias / 100.0);
         Log(line);
     }
-    softGlow = kSoftGlowMetres[options.softGlow];
+    softGlow = kSoftGlowEdge[options.softGlow];
     if ((options.mipBias > 0 || softGlow > 0.0f) &&
         !graphics::WatchDevice(image, options.mipBias / 100.0f, softGlow > 0.0f ? &DeviceCreated : nullptr, &Log))
         Log("Could not watch device creation. Mip bias and soft light glow are off.");

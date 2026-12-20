@@ -602,12 +602,12 @@
           "value": "1",
           "label": "Soft",
           "chip": "Recommended",
-          "description": "Glow fades over 1 m in front of a surface."
+          "description": "Narrow fade where the glow meets a surface."
         },
         {
           "value": "2",
           "label": "Softer",
-          "description": "Glow fades over 3 m in front of a surface."
+          "description": "Wide fade where the glow meets a surface."
         }
       ]
     },

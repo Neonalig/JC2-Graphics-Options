@@ -282,92 +282,134 @@ int AtmosphereOnWarp(const char* dump)
     return 0;
 }
 
-// A glow sprite at view depth 10 fades to half over a surface 0.5 m behind it and stays whole 10 m in front of one.
-// Stand-in stock shaders take the checksums of the game's glow and linear depth shaders.
+// A glow quad of radius 2 m, 4 m from the camera, keeps full brightness where a wall sits 5 cm behind it and fades to
+// half where a ledge stands 1.5 m in front of it. Stand-in stock shaders take the checksums of the game's glow and
+// linear depth shaders.
 int SoftGlowOnWarp()
 {
     using Microsoft::WRL::ComPtr;
-    constexpr UINT width = 64, height = 16;
+    constexpr UINT width = 64, height = 64;
     ComPtr<ID3D10Device1> device;
     if (FAILED(D3D10CreateDevice1(nullptr, D3D10_DRIVER_TYPE_WARP, nullptr, 0, D3D10_FEATURE_LEVEL_10_0,
             D3D10_1_SDK_VERSION, &device)))
         return 60;
     const char source[] = R"(
 struct Vertex { float4 position : SV_Position; float3 texcoord : TEXCOORD0; float4 color : COLOR0; };
-Vertex VsMain(uint id : SV_VertexID)
+Vertex GlowVsMain(float3 position : POSITION, float4 texcoord : TEXCOORD0, float4 color : COLOR0)
 {
-    float2 xy = float2(id == 1 ? 3.0 : -1.0, id == 2 ? -3.0 : 1.0);
     Vertex v;
-    v.position = float4(xy * 10.0, 5.0, 10.0);
-    v.texcoord = 0.0;
-    v.color = 1.0;
+    v.position = float4(position, 1.0);
+    v.texcoord = texcoord.xyz;
+    v.color = color;
     return v;
 }
+float4 FullMain(uint id : SV_VertexID) : SV_Position
+{
+    return float4(id == 1 ? 3.0 : -1.0, id == 2 ? -3.0 : 1.0, 0.5, 1.0);
+}
 float4 GlowMain(Vertex v) : SV_Target { return v.color; }
-float DepthMain(float4 position : SV_Position) : SV_Target { return position.x < 32.0 ? 10.5 : 20.0; }
+float DepthMain(float4 position : SV_Position) : SV_Target { return position.x < 32.0 ? 4.05 : 2.5; }
 )";
     const auto compile = [&](const char* entry, const char* profile) {
         ComPtr<ID3DBlob> code;
         D3DCompile(source, sizeof(source) - 1, "SoftGlowTest", nullptr, nullptr, entry, profile, 0, 0, &code, nullptr);
         return code;
     };
-    const auto vsCode = compile("VsMain", "vs_4_0"), glowCode = compile("GlowMain", "ps_4_0"),
-        depthCode = compile("DepthMain", "ps_4_0");
-    if (!vsCode || !glowCode || !depthCode)
+    const auto glowVsCode = compile("GlowVsMain", "vs_4_0"), fullCode = compile("FullMain", "vs_4_0"),
+        glowCode = compile("GlowMain", "ps_4_0"), depthCode = compile("DepthMain", "ps_4_0");
+    if (!glowVsCode || !fullCode || !glowCode || !depthCode)
         return 61;
     std::memcpy(graphics::shaders::glowShader.bytes, static_cast<BYTE*>(glowCode->GetBufferPointer()) + 4, 16);
+    std::memcpy(graphics::shaders::glowVertexShader.bytes, static_cast<BYTE*>(glowVsCode->GetBufferPointer()) + 4, 16);
     std::memcpy(graphics::shaders::linearDepthShader.bytes, static_cast<BYTE*>(depthCode->GetBufferPointer()) + 4, 16);
-    if (!graphics::InstallShaderSwaps(device.Get(), 1.0f, [](const char* line) { std::printf("  %s\n", line); }))
+    if (!graphics::InstallShaderSwaps(device.Get(), 0.5f, [](const char* line) { std::printf("  %s\n", line); }))
         return 62;
-    ComPtr<ID3D10VertexShader> vs;
+    ComPtr<ID3D10VertexShader> full, glowVs;
     ComPtr<ID3D10PixelShader> glow, depth;
-    device->CreateVertexShader(vsCode->GetBufferPointer(), vsCode->GetBufferSize(), &vs);
+    device->CreateVertexShader(fullCode->GetBufferPointer(), fullCode->GetBufferSize(), &full);
+    device->CreateVertexShader(glowVsCode->GetBufferPointer(), glowVsCode->GetBufferSize(), &glowVs);
     device->CreatePixelShader(depthCode->GetBufferPointer(), depthCode->GetBufferSize(), &depth);
     device->CreatePixelShader(glowCode->GetBufferPointer(), glowCode->GetBufferSize(), &glow);
-    if (!vs || !depth || !glow || glow.Get() != graphics::shaders::glowPs || depth.Get() != graphics::shaders::depthPs)
+    if (!full || !glowVs || !depth || !glow || glow.Get() != graphics::shaders::glowPs ||
+        glowVs.Get() != graphics::shaders::glowVs || depth.Get() != graphics::shaders::depthPs)
         return 63;
 
-    const auto target = [&](DXGI_FORMAT format, ComPtr<ID3D10Texture2D>& texture, ComPtr<ID3D10RenderTargetView>& view) {
-        D3D10_TEXTURE2D_DESC desc{width, height, 1, 1, format, {1, 0}, D3D10_USAGE_DEFAULT,
+    const auto target = [&](UINT w, UINT h, DXGI_FORMAT format, ComPtr<ID3D10Texture2D>& texture,
+                            ComPtr<ID3D10RenderTargetView>& view) {
+        D3D10_TEXTURE2D_DESC desc{w, h, 1, 1, format, {1, 0}, D3D10_USAGE_DEFAULT,
             D3D10_BIND_RENDER_TARGET | D3D10_BIND_SHADER_RESOURCE, 0, 0};
         return SUCCEEDED(device->CreateTexture2D(&desc, nullptr, &texture)) &&
             SUCCEEDED(device->CreateRenderTargetView(texture.Get(), nullptr, &view));
     };
-    ComPtr<ID3D10Texture2D> depthTexture, colourTexture, white;
-    ComPtr<ID3D10RenderTargetView> depthTarget, colourTarget;
-    if (!target(DXGI_FORMAT_R32_FLOAT, depthTexture, depthTarget) ||
-        !target(DXGI_FORMAT_R8G8B8A8_UNORM, colourTexture, colourTarget))
+    ComPtr<ID3D10Texture2D> depthTexture, halfTexture, colourTexture, white;
+    ComPtr<ID3D10RenderTargetView> depthTarget, halfTarget, colourTarget;
+    if (!target(width, height, DXGI_FORMAT_R32_FLOAT, depthTexture, depthTarget) ||
+        !target(width / 2, height / 2, DXGI_FORMAT_R32_FLOAT, halfTexture, halfTarget) ||
+        !target(width, height, DXGI_FORMAT_R8G8B8A8_UNORM, colourTexture, colourTarget))
         return 64;
     const UINT whitePixel = 0xFFFFFFFF;
     const D3D10_TEXTURE2D_DESC whiteDesc{1, 1, 1, 1, DXGI_FORMAT_R8G8B8A8_UNORM, {1, 0}, D3D10_USAGE_DEFAULT,
         D3D10_BIND_SHADER_RESOURCE, 0, 0};
     const D3D10_SUBRESOURCE_DATA whiteData{&whitePixel, 4, 4};
     ComPtr<ID3D10ShaderResourceView> whiteView;
-    D3D10_BUFFER_DESC globalsDesc{14 * 16, D3D10_USAGE_DEFAULT, D3D10_BIND_CONSTANT_BUFFER, 0, 0};
-    const float zeros[56]{};
-    const D3D10_SUBRESOURCE_DATA globalsData{zeros, 0, 0};
-    ComPtr<ID3D10Buffer> globals;
+    // Camera at the origin looking down +z with a 90 degree view, near 0.5 m and far 1,000 m.
+    const float a = 1000.0f / 999.5f, b = -0.5f * 1000.0f / 999.5f;
+    float vertexGlobals[56]{};
+    vertexGlobals[0] = vertexGlobals[5] = 1.0f;
+    vertexGlobals[10] = a;
+    vertexGlobals[11] = 1.0f;
+    vertexGlobals[14] = b;
+    const float instance[20]{1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 4, 1, 1, 1, 1, 1};
+    const float billboard[8]{1, 0, 0, 0, 0, 1, 0, 0};
+    const float pixelGlobals[56]{};
+    ComPtr<ID3D10Buffer> buffers[4], vertices;
+    const auto constants = [&](const float* data, UINT bytes, ComPtr<ID3D10Buffer>& buffer) {
+        const D3D10_BUFFER_DESC desc{bytes, D3D10_USAGE_DEFAULT, D3D10_BIND_CONSTANT_BUFFER, 0, 0};
+        const D3D10_SUBRESOURCE_DATA init{data, 0, 0};
+        return SUCCEEDED(device->CreateBuffer(&desc, &init, &buffer));
+    };
+    // Six corners of a quad at the instance origin: position, texcoord with the size in z, colour.
+    float quad[6 * 11]{};
+    const float corners[6][2]{{0, 0}, {1, 0}, {0, 1}, {0, 1}, {1, 0}, {1, 1}};
+    for (int i = 0; i < 6; ++i)
+    {
+        float* v = quad + i * 11;
+        v[3] = corners[i][0];
+        v[4] = corners[i][1];
+        v[5] = 4.0f / 32.0f;
+        v[7] = v[8] = v[9] = v[10] = 1.0f;
+    }
+    const D3D10_BUFFER_DESC quadDesc{sizeof(quad), D3D10_USAGE_DEFAULT, D3D10_BIND_VERTEX_BUFFER, 0, 0};
+    const D3D10_SUBRESOURCE_DATA quadData{quad, 0, 0};
+    const D3D10_INPUT_ELEMENT_DESC elements[]{
+        {"POSITION", 0, DXGI_FORMAT_R32G32B32_FLOAT, 0, 0, D3D10_INPUT_PER_VERTEX_DATA, 0},
+        {"TEXCOORD", 0, DXGI_FORMAT_R32G32B32A32_FLOAT, 0, 12, D3D10_INPUT_PER_VERTEX_DATA, 0},
+        {"COLOR", 0, DXGI_FORMAT_R32G32B32A32_FLOAT, 0, 28, D3D10_INPUT_PER_VERTEX_DATA, 0}};
+    ComPtr<ID3D10InputLayout> layout;
+    D3D10_RASTERIZER_DESC rasterDesc{};
+    rasterDesc.FillMode = D3D10_FILL_SOLID;
+    rasterDesc.CullMode = D3D10_CULL_NONE;
+    rasterDesc.DepthClipEnable = TRUE;
+    ComPtr<ID3D10RasterizerState> raster;
     if (FAILED(device->CreateTexture2D(&whiteDesc, &whiteData, &white)) ||
         FAILED(device->CreateShaderResourceView(white.Get(), nullptr, &whiteView)) ||
-        FAILED(device->CreateBuffer(&globalsDesc, &globalsData, &globals)))
+        !constants(vertexGlobals, sizeof(vertexGlobals), buffers[0]) || !constants(instance, sizeof(instance), buffers[1]) ||
+        !constants(billboard, sizeof(billboard), buffers[2]) || !constants(pixelGlobals, sizeof(pixelGlobals), buffers[3]) ||
+        FAILED(device->CreateBuffer(&quadDesc, &quadData, &vertices)) ||
+        FAILED(device->CreateInputLayout(elements, 3, glowVsCode->GetBufferPointer(), glowVsCode->GetBufferSize(), &layout)) ||
+        FAILED(device->CreateRasterizerState(&rasterDesc, &raster)))
         return 65;
 
     const D3D10_VIEWPORT viewport{0, 0, width, height, 0.0f, 1.0f};
     device->RSSetViewports(1, &viewport);
+    device->RSSetState(raster.Get());
     device->IASetPrimitiveTopology(D3D10_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
-    device->VSSetShader(vs.Get());
+    device->VSSetShader(full.Get());
     device->PSSetShader(depth.Get());
     ID3D10RenderTargetView* view = depthTarget.Get();
     device->OMSetRenderTargets(1, &view, nullptr);
     device->Draw(3, 0);
     // The game's next pass binds a half size R32_FLOAT target before setting its own shader.
-    ComPtr<ID3D10Texture2D> halfTexture;
-    ComPtr<ID3D10RenderTargetView> halfTarget;
-    D3D10_TEXTURE2D_DESC halfDesc{width / 2, height / 2, 1, 1, DXGI_FORMAT_R32_FLOAT, {1, 0}, D3D10_USAGE_DEFAULT,
-        D3D10_BIND_RENDER_TARGET | D3D10_BIND_SHADER_RESOURCE, 0, 0};
-    if (FAILED(device->CreateTexture2D(&halfDesc, nullptr, &halfTexture)) ||
-        FAILED(device->CreateRenderTargetView(halfTexture.Get(), nullptr, &halfTarget)))
-        return 64;
     view = halfTarget.Get();
     device->OMSetRenderTargets(1, &view, nullptr);
     device->PSSetShader(nullptr);
@@ -378,10 +420,17 @@ float DepthMain(float4 position : SV_Position) : SV_Target { return position.x <
     device->ClearRenderTargetView(colourTarget.Get(), black);
     ID3D10ShaderResourceView* image = whiteView.Get();
     device->PSSetShaderResources(0, 1, &image);
-    ID3D10Buffer* buffer = globals.Get();
-    device->PSSetConstantBuffers(0, 1, &buffer);
+    ID3D10Buffer* vertexBuffers[3]{buffers[0].Get(), buffers[1].Get(), buffers[2].Get()};
+    device->VSSetConstantBuffers(0, 3, vertexBuffers);
+    ID3D10Buffer* pixelBuffer = buffers[3].Get();
+    device->PSSetConstantBuffers(0, 1, &pixelBuffer);
+    const UINT stride = 44, offset = 0;
+    ID3D10Buffer* vertexBuffer = vertices.Get();
+    device->IASetVertexBuffers(0, 1, &vertexBuffer, &stride, &offset);
+    device->IASetInputLayout(layout.Get());
+    device->VSSetShader(glowVs.Get());
     device->PSSetShader(glow.Get());
-    device->Draw(3, 0);
+    device->Draw(6, 0);
 
     D3D10_TEXTURE2D_DESC staging{};
     colourTexture->GetDesc(&staging);
@@ -395,11 +444,11 @@ float DepthMain(float4 position : SV_Position) : SV_Target { return position.x <
     device->CopyResource(readback.Get(), colourTexture.Get());
     if (FAILED(readback->Map(0, D3D10_MAP_READ, 0, &mapped)))
         return 66;
-    const auto* row = static_cast<const BYTE*>(mapped.pData) + 8 * mapped.RowPitch;
-    const int nearRed = row[10 * 4], farRed = row[50 * 4], farAlpha = row[50 * 4 + 3];
+    const auto* row = static_cast<const BYTE*>(mapped.pData) + 32 * mapped.RowPitch;
+    const int wallRed = row[24 * 4], wallAlpha = row[24 * 4 + 3], ledgeRed = row[40 * 4], outside = row[4 * 4];
     readback->Unmap(0);
-    std::printf("  Soft glow: near %d, far %d, alpha %d.\n", nearRed, farRed, farAlpha);
-    if (std::abs(nearRed - 128) > 3 || farRed < 252 || std::abs(farAlpha - 64) > 2)
+    std::printf("  Soft glow: wall %d, alpha %d, ledge %d, outside %d.\n", wallRed, wallAlpha, ledgeRed, outside);
+    if (wallRed < 252 || std::abs(wallAlpha - 64) > 2 || std::abs(ledgeRed - 128) > 4 || outside != 0)
         return 67;
     return 0;
 }
