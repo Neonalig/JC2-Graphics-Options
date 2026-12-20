@@ -390,6 +390,21 @@ SamplerState depthSampler : register(s7);
 SamplerState waveSampler : register(s9);
 SamplerState detailSampler : register(s10);
 SamplerState rippleSampler : register(s11);
+#if WATER >= 1
+// The water texture pack, tiled in world metres.
+Texture2D packDetailA : register(t12);
+Texture2D packDetailB : register(t13);
+Texture2D packFoam : register(t14);
+Texture2D packShore : register(t15);
+Texture2D packCaustics : register(t16);
+Texture2D packNoise : register(t17);
+Texture2D packRipples : register(t18);
+Texture2D packFoamBody : register(t19);
+Texture2D packShoreWave : register(t20);
+Texture2D packFoamDetail : register(t21);
+Texture2D packRays : register(t22);
+SamplerState packSampler : register(s15);
+#endif
 
 static const float3 kLuma = float3(0.2125, 0.7154, 0.0721);
 
@@ -497,23 +512,46 @@ float Hash(float2 p)
     return frac((p.x + p.y) * p.x);
 }
 
-// Height slope of rain rings. Each cell of two offset grids catches one drop a second, at a random time, and each
-// cell is wet with the rain's share. Rings spread and fade within the cell.
-float2 RainRings(float2 position, float rain, float clock)
+// Slope of a pack normal map texel: XY stored as n * 0.5 + 0.5, X along +U and Y along +V.
+float2 PackSlope(float2 texel)
+{
+    float2 n = texel * 2.0 - 1.0;
+    return n / sqrt(max(1.0 - dot(n, n), 0.04));
+}
+
+// One detail layer: a pack normal map at a scale in tiles per metre, turned by angle and carried downwind at the
+// speed of deep-water waves its size. Returns the world slope.
+float2 DetailLayer(Texture2D map, float2 position, float scale, float angle, float2 wind, float clock)
+{
+    float2 axisU = float2(cos(angle), sin(angle)), axisV = float2(-axisU.y, axisU.x);
+    float speed = sqrt(9.81 / (6.2832 * scale));
+    float2 p = position - wind * speed * clock;
+    float2 uv = float2(dot(p, axisU), dot(p, axisV)) * scale;
+    float2 slope = PackSlope(map.Sample(packSampler, uv).xy);
+    return slope.x * axisU + slope.y * axisV;
+}
+
+// A noise map's value scaled by its own average, so packs with dark or bright noise give the same spread around 0.5.
+float PackNoise(float2 uv)
+{
+    float average = packNoise.SampleLevel(packSampler, 0.5, 16.0).x;
+    return saturate(packNoise.Sample(packSampler, uv).x * 0.5 / max(average, 0.02));
+}
+
+// Rain drops from the pack's drop atlas: RG ring direction from the drop centre, B time offset, A falloff. Two layers
+// of drops at unrelated scales, sampled at mip 0.
+float2 RainDrops(float2 position, float rain, float clock)
 {
     float2 slope = 0;
     [unroll]
     for (int layer = 0; layer < 2; ++layer)
     {
-        float2 p = position * 2.5 + layer * float2(0.37, 0.71);
-        float2 cell = floor(p) + layer * 57.0;
-        float2 local = frac(p) - (0.3 + 0.4 * float2(Hash(cell), Hash(cell + 7.1)));
-        float age = frac(clock + Hash(cell + 3.7));
-        float wet = step(Hash(cell + 11.3), rain);
-        float radius = length(local);
-        float x = (radius - age * 0.4) * 30.0;
-        float amount = (1.0 - age) * (1.0 - age) * wet * exp(-x * x * 0.25);
-        slope += local / max(radius, 1e-3) * (cos(x) * amount * 0.6);
+        float4 drop = packRipples.SampleLevel(packSampler, position * (layer ? 1.37 : 2.1) + layer * 0.37, 0.0);
+        float age = frac(drop.b + clock * (layer ? 0.83 : 1.0));
+        float lifetime = age - 1.0 + drop.a;
+        float fade = saturate(0.2 + rain * 0.8 - age);
+        float wave = drop.a * fade * sin(clamp(lifetime * 9.0, 0.0, 3.0) * 3.14159);
+        slope += (drop.rg * 2.0 - 1.0) * wave * 0.8;
     }
     return slope;
 }
@@ -617,7 +655,7 @@ Output main(Surface input)
     static const float2x2 kTurn = float2x2(0.8253, -0.5646, 0.5646, 0.8253);
     float2 turnedUv = mul(kTurn, input.uv) * 1.37 + 0.31;
     float2 turned = mul(Detail(turnedUv * (waveWeight > 0.0 ? 1.0 : 0.0), turnedUv * waves[0].y, waveWeight), kTurn);
-    float mask = foam.Sample(foamSampler, input.foamUv.xy * 0.0071 + 0.17).y;
+    float mask = PackNoise(input.foamUv.xy * 0.0071 + 0.17);
     float2 detail = lerp(Detail(waveUv, input.uv * waves[0].y, waveWeight), turned, smoothstep(0.25, 0.75, mask));
     // Rivers carry the same ripples along the channel, two phases half a cycle apart so the stretch never shows.
     [branch]
@@ -631,11 +669,21 @@ Output main(Surface input)
             Detail(waveUv - shiftB, (input.uv - shiftB) * waves[0].y, waveWeight), abs(1.0 - 2.0 * cycle));
         detail = lerp(detail, flowing, channel);
     }
-    detail *= lerp(0.7, 1.4, storm);
+    detail *= lerp(0.7, 1.4, storm) * 0.4;
+    // Pack detail at four unrelated scales and directions, with a slow noise swelling and calming patches of it.
+    float2 wind = oceanWind.xy * (1.0 - channel) + flow * channel;
+    float baseAngle = atan2(wind.y, wind.x);
+    float patchy = lerp(0.55, 1.35, PackNoise(input.foamUv.xy * 0.013 + 0.51));
+    float2 packDetail = DetailLayer(packDetailA, input.foamUv.xy, 1.0, baseAngle + 0.3, wind, clock) * 0.10 +
+        DetailLayer(packDetailA, input.foamUv.xy, 0.37, baseAngle - 0.45, wind, clock) * 0.12 +
+        DetailLayer(packDetailB, input.foamUv.xy, 0.137, baseAngle + 0.8, wind, clock) * 0.14 +
+        DetailLayer(packDetailB, input.foamUv.xy, 0.051, baseAngle - 0.2, wind, clock) * 0.12;
+    packDetail *= patchy * lerp(0.6, 1.5, storm) * lerp(1.0, 0.5, still * (1.0 - channel));
     float2 wakeSlope = 0;
     float wakeFoam = Wake(input.foamUv.xy, wakeSlope);
     gradient -= (detail + wakeSlope) / waves[0].x;
-    gradient += RainRings(input.foamUv.xy, rain, clock) * saturate(1.5 - footprint * 10.0);
+    gradient -= packDetail;
+    gradient += RainDrops(input.foamUv.xy, rain, clock) * step(0.01, rain) * saturate(1.5 - footprint * 10.0);
     float3 normal = normalize(float3(-gradient, max(sea.lift, 0.2)));
 
     // Roughness from the wind, the rain and the slopes too fine for the pixel: the waves the pixel lost and the spread
@@ -664,10 +712,13 @@ Output main(Surface input)
     float4 bed = rawBed * material[5] + (ndc.y * material[4] + ndc.x * material[3]) + material[6];
     bed.xyz /= bed.w;
     float2 causticUv = -bed.y * 0.25 + bed.xz;
-    float pattern = caustics.Sample(causticSampler, causticUv * 0.3).w * 0.5 + caustics.Sample(causticSampler, causticUv * 0.08).w;
+    float pattern = packCaustics.Sample(packSampler, causticUv * 0.3).x * 0.5 +
+        packCaustics.Sample(packSampler, causticUv * 0.11 + 0.37).x;
     pattern += pattern;
     float bedBelow = max(thickness, 0.0) * max(toEye.z, 0.5) / max(surfaceDepth, 1e-3);
-    float clearShallows = exp(-bedBelow / 1.2) * (1.0 - 0.85 * max(channel, still));
+    // Caustics focus a little below the surface and fade out by 5 to 8 m.
+    float clearShallows = saturate(bedBelow * 3.0) * (1.0 - smoothstep(5.0, 8.0, bedBelow)) * 0.5 *
+        (1.0 - 0.85 * max(channel, still));
     bedColor *= saturate(saturate(200.0 - bed.y) * (1.0 - input.foamUv.z)) * (pattern * pattern * pattern) * 0.35 * clearShallows + 1.0;
     float toSurface = max(surfaceDepth, 1e-3);
     float path = max(bedDistance - surfaceDepth, 0.0) * distance / toSurface;
@@ -686,6 +737,9 @@ Output main(Surface input)
     // Storms stir the water grey-green.
     scatter = lerp(scatter, dot(scatter, kLuma) * float3(0.85, 1.0, 1.0), 0.4 * storm);
     float3 under = bedColor * transmit + scatter * (1.0 - transmit);
+    // Shafts of sunlight in the water body, drifting slowly.
+    float rays = packRays.Sample(packSampler, (input.foamUv.xy - sun.xy * min(below, 10.0)) * 0.04 + clock * 0.01).x;
+    under += scatter * (1.0 - transmit) * rays * 0.35 * saturate(sun.z * 4.0) * (1.0 - inland);
     // Sun through the thin tops of crests, strongest looking towards the sun.
     float3 sunLight = material[0].xyz * 0.25;
     float crest = saturate(input.rest.z * 0.5 + 0.5);
@@ -717,31 +771,46 @@ Output main(Surface input)
     float3 glint = material[0].xyz * min(a2 / (3.14159 * spread * spread) * visibility * sunFresnel * nl, 8.0) * clear;
 
     // Foam: clumped whitecaps, lace that washes in to the waterline, river bank streaks and wakes.
-    float breakup = foam.Sample(foamSampler, input.foamUv.xy * 0.21).y * 0.6 + foam.Sample(foamSampler, input.foamUv.xy * 0.067 + 0.3).y * 0.6;
+    float breakup = packFoam.Sample(packSampler, input.foamUv.xy * 0.21).x * 0.6 +
+        packFoam.Sample(packSampler, input.foamUv.xy * 0.067 + 0.3).x * 0.6;
     // Whitecaps: clumps drawn out along the wind that cover more of the sea offshore and as the wind rises, on the
     // upper half of the waves, with a ragged texture that thins out where the cover is light.
     float2 downwind = oceanWind.xy, crosswind = float2(-oceanWind.y, oceanWind.x);
     float2 windUv = float2(dot(input.foamUv.xy, downwind), dot(input.foamUv.xy, crosswind));
-    float clumps = foam.Sample(foamSampler, windUv * float2(0.006, 0.016) + 0.61).y * 0.7 +
-        foam.Sample(foamSampler, windUv * float2(0.017, 0.041) + 0.23).y * 0.5;
+    float clumps = packFoamBody.Sample(packSampler, windUv * float2(0.006, 0.016) + 0.61).x *
+        (PackNoise(windUv * float2(0.004, 0.009) + 0.29) * 0.6 + 0.4) * 1.1;
     float offshore = saturate(waterDepth / 12.0) * (1.0 - channel);
     float cover = saturate(storm * 1.2 - 0.1) * offshore * 0.9;
     float crestZone = smoothstep(0.45, 0.8, input.rest.z * 0.5 + 0.5) * (0.6 + 0.4 * saturate(input.rest.w * 2.0));
     float whitecap = smoothstep(1.0 - cover, 1.0 - cover + 0.25, clumps * crestZone);
-    whitecap *= smoothstep(1.0 - whitecap, 1.0 - whitecap + 0.35, breakup);
+    whitecap *= smoothstep(1.1 - whitecap, 1.5 - whitecap, breakup);
     // Shore foam: fronts that run up the shelving bed to the waterline, torn into lace by the foam texture, thinning
     // where the cover is light. The fronts and the waterline share one depth term, so the foam never parts from the edge.
-    float lace = foam.Sample(foamSampler, input.foamUv.xy * 0.37 + 0.13).y * 0.55 + breakup * 0.5;
-    float front = 0.5 + 0.5 * sin(below * lerp(6.0, 3.5, storm) + clock * 1.1);
+    // The shore textures run along the shore and from open water to the wave front: along comes from the direction in
+    // which the depth changes, across from the phase of the front running in.
+    float2x2 toScreen = float2x2(ddx(input.foamUv.xy), ddy(input.foamUv.xy));
+    float2 depthStep = float2(ddx(below), ddy(below));
+    float determinant = toScreen[0].x * toScreen[1].y - toScreen[0].y * toScreen[1].x;
+    float2 seaward = float2(toScreen[1].y * depthStep.x - toScreen[0].y * depthStep.y,
+        -toScreen[1].x * depthStep.x + toScreen[0].x * depthStep.y) / (abs(determinant) > 1e-8 ? determinant : 1e-8);
+    seaward = dot(seaward, seaward) > 1e-8 ? normalize(seaward) : float2(0.0, 1.0);
+    float along = dot(input.foamUv.xy, float2(-seaward.y, seaward.x));
+    float phase = below * lerp(6.0, 3.5, storm) + clock * 1.1;
+    float across = 1.0 - frac(phase / 6.2832);
+    float wave = packShoreWave.Sample(packSampler, float2(along * 0.06, across)).x;
+    float lace = packShore.Sample(packSampler, float2(along * 0.11, across)).x * 0.6 +
+        packFoam.Sample(packSampler, input.foamUv.xy * 0.37 + 0.13).x * 0.35 + breakup * 0.3;
     float shoreBand = exp(-below / lerp(0.8, 1.6, storm));
-    float shoreCover = shoreBand * shoreBand * (0.3 + 0.7 * front * front) + saturate(1.0 - below / 0.5);
+    float shoreCover = shoreBand * (0.4 + 0.8 * wave) + saturate(1.0 - below / 0.5);
     float shoreFoam = smoothstep(1.0 - shoreCover, 1.45 - shoreCover, lace);
-    float2 across = float2(-flow.y, flow.x);
-    float streak = foam.Sample(foamSampler, float2(dot(input.foamUv.xy, flow) * 0.05 - frac(clock * 0.0625) * 2.0,
-        dot(input.foamUv.xy, across) * 0.2)).y;
+    float2 bank = float2(-flow.y, flow.x);
+    float streak = packFoam.Sample(packSampler, float2(dot(input.foamUv.xy, flow) * 0.05 - frac(clock * 0.0625) * 2.0,
+        dot(input.foamUv.xy, bank) * 0.2)).x;
     float riverFoam = channel * smoothstep(0.6, 1.0, streak) * exp(-below / 0.8) * 0.7;
     float foamAmount = saturate(max(max(whitecap, shoreFoam), riverFoam));
     foamAmount = max(foamAmount, wakeFoam * smoothstep(0.1, 0.7, wakeFoam * (0.6 + breakup * 0.5)));
+    // Bubbles thin the foam from inside.
+    foamAmount *= lerp(0.7, 1.0, packFoamDetail.Sample(packSampler, input.foamUv.xy * 0.9).x);
     // Foam is lit by the sun and by the whole sky above it.
     float3 skyLight = reflection.SampleLevel(reflectionSampler, input.projected.xy / input.projected.z, 8.0).rgb;
     float3 foamColor = globals[3].xyz * saturate(-globals[4].y) * (0.3 + 0.4 * nl) + max(globals[10].xyz, skyLight * 0.95);

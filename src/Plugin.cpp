@@ -7,6 +7,8 @@
 #include "Options.h"
 #include "Scene.h"
 #include "Shaders.h"
+#include "WaterTextures.h"
+#include "JC2Window.h"
 #include "../include/GraphicsOptionsAtmosphere.h"
 #include <atomic>
 #include <cstring>
@@ -268,6 +270,13 @@ extern "C" __declspec(dllexport) void __cdecl InitializeASI()
     if ((options.mipBias > 0 || shaderOptions.Any()) &&
         !graphics::WatchDevice(image, options.mipBias / 100.0f, shaderOptions.Any() ? &DeviceCreated : nullptr, &Log))
         Log("Could not watch device creation. Mip bias and shader swaps are off.");
+    if (options.water > 0)
+    {
+        static std::filesystem::path packRoot;
+        packRoot = root;
+        if (!jc2::ScheduleStartup("GraphicsOptions::WaterTextures", [] { return graphics::water::RegisterPacks(packRoot, &Log); }))
+            Log("Could not queue the water texture packs. Install Asset Composition 0.23.0 or later.");
+    }
     const graphics::SceneFilters filters{options.antiAliasing, options.sharpening / 100.0f, options.fog, options.sunShafts,
         options.clouds, options.bounce, options.precipitation, options.cloudShadows > 0 && options.clouds > 0,
         options.skyAmbient > 0, options.weatherGrade > 0};

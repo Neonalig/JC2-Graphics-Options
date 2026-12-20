@@ -8,6 +8,7 @@
 #include "../src/Wake.cpp"
 #include "../src/Ocean.cpp"
 #include "../src/Shaders.cpp"
+#include "../src/WaterTextures.cpp"
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
@@ -651,6 +652,9 @@ Frame Prepare(const Shot& setting)
     return frame;
 }
 
+// The water texture pack the shots draw with.
+std::unique_ptr<graphics::water::TextureSet> waterPack;
+
 void BindWater(Frame& frame)
 {
     for (UINT i = 0; i < frame.vertexConstants.size(); ++i)
@@ -664,13 +668,14 @@ void BindWater(Frame& frame)
         frame.copy.view.Get(), pipeline.foam.Get(), frame.depthCopyView.Get(), nullptr, pipeline.waveNormals.Get(),
         pipeline.detailNormals.Get(), pipeline.rippleNormals.Get()};
     device->PSSetShaderResources(0, 12, pixelViews);
+    waterPack->Bind(device.Get());
 }
 
 void UnbindViews()
 {
-    ID3D10ShaderResourceView* none[12]{};
+    ID3D10ShaderResourceView* none[24]{};
     device->VSSetShaderResources(0, 12, none);
-    device->PSSetShaderResources(0, 12, none);
+    device->PSSetShaderResources(0, 24, none);
 }
 
 /// <summary>Grid of water vertices around the camera, dense near it and reaching kReach metres.</summary>
@@ -1224,6 +1229,13 @@ int main(int argc, char** argv)
     device->CreateSamplerState(&sampler, &clamp);
     if (!CreatePipeline())
         return 3;
+    // The Base pack the build generates, or the pack folder given after the output folder.
+    const std::filesystem::path base = WATER_TEXTURES_BASE;
+    const std::filesystem::path chosen = argc > 2 ? std::filesystem::path(argv[2]) : base;
+    waterPack = std::make_unique<graphics::water::TextureSet>();
+    if (!waterPack->Load(device.Get(), [&](const wchar_t* file) { return chosen / file; }, base, &ShowcaseLog))
+        return 4;
+    std::printf("  Water textures from %s.\n", chosen.string().c_str());
     int failures = 0;
     failures += OffshoreTaller();
     failures += FoamAtWaterline(folder);
@@ -1235,5 +1247,6 @@ int main(int argc, char** argv)
     for (const auto& setting : {StormHills(), Dusk(), Desert(), DesertSandstorm(), JungleNoon()})
         failures += RenderLook(setting, folder);
     std::printf(failures ? "Showcase failed.\n" : "Water and precipitation behave.\n");
+    waterPack.reset();
     return failures ? 1 : 0;
 }

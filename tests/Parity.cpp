@@ -4,6 +4,7 @@
 // of random inputs and the outputs are compared. The stock bytecode is read from the installed game's shader bundle.
 #include "../src/ShaderSources.h"
 #include "../src/Ocean.cpp"
+#include "../src/WaterTextures.cpp"
 #include <Windows.h>
 #include <d3d10_1.h>
 #include <d3dcompiler.h>
@@ -596,6 +597,25 @@ int WaterDepthColour(const std::vector<float>& globals, const std::vector<float>
     return greener && deep[2] > deep[0] ? 0 : 1;
 }
 
+/// <summary>Adds the Base water texture pack to a shader's textures.</summary>
+bool AddPack(std::vector<std::pair<UINT, ComPtr<ID3D10ShaderResourceView>>>& textures)
+{
+    for (UINT i = 0; i < graphics::water::kCount; ++i)
+    {
+        std::string error;
+        ComPtr<ID3D10ShaderResourceView> view;
+        view.Attach(graphics::water::LoadDds(device.Get(),
+            std::filesystem::path(WATER_TEXTURES_BASE) / graphics::water::kFiles[i], error));
+        if (!view)
+        {
+            std::printf("  %s.\n", error.c_str());
+            return false;
+        }
+        textures.push_back({graphics::water::kFirstSlot + i, view});
+    }
+    return true;
+}
+
 // A boat moving along x at 8 m/s leaves foam on its centreline and along a Kelvin arm behind it, and none well to the
 // side or ahead. A stationary one changes nothing.
 int WaterWake(const std::vector<float>& globals, const std::vector<float>& material, const std::vector<float>& waves)
@@ -607,6 +627,8 @@ int WaterWake(const std::vector<float>& globals, const std::vector<float>& mater
         {6u, ConstantTexture(0.5f, 0.5f, 0.5f)}, {7u, ConstantTexture(raw, raw, raw)},
         {9u, ConstantTexture(0.0f, 0.0f, 0.0f)}, {10u, ConstantTexture(0.0f, 0.0f, 0.0f)},
         {11u, ConstantTexture(0.0f, 0.0f, 0.0f)}};
+    if (!AddPack(textures))
+        return 1;
     // Centreline, Kelvin arm 1.25 s back, far to the side, ahead.
     const float points[][2]{{-10.0f, 0.0f}, {-10.0f, 5.1f}, {-10.0f, 30.0f}, {12.0f, 0.0f}};
     std::vector<float> inputs;
@@ -645,7 +667,7 @@ int WaterWake(const std::vector<float>& globals, const std::vector<float>& mater
         stillChange < 1e-4f ? 0 : 1;
 }
 
-// Rain roughens the sea: rings break up the surface, so neighbouring points vary more in brightness.
+// Rain drops break up the sea's surface in rings, so the change rain makes differs between neighbouring points.
 int WaterRain(const std::vector<float>& globals, const std::vector<float>& material, const std::vector<float>& waves)
 {
     const auto water = Compile(graphics::sources::kWater, "main", "ps_4_0", {{"WATER", "1"}});
@@ -655,24 +677,34 @@ int WaterRain(const std::vector<float>& globals, const std::vector<float>& mater
         {6u, ConstantTexture(0.0f, 0.0f, 0.0f)}, {7u, ConstantTexture(raw, raw, raw)},
         {9u, ConstantTexture(0.0f, 0.0f, 0.0f)}, {10u, ConstantTexture(0.0f, 0.0f, 0.0f)},
         {11u, ConstantTexture(0.0f, 0.0f, 0.0f)}};
+    if (!AddPack(textures))
+        return 1;
     std::vector<float> inputs;
     for (int i = 0; i < 1024; ++i)
     {
         const auto values = WaterPoint(-2.0f + (i % 32) * 0.125f, (i / 32) * 0.125f, 30.0f);
         inputs.insert(inputs.end(), values.begin(), values.end());
     }
-    const auto spread = [&](float rain) {
-        const auto out = Shade(water.Get(), kWaterAttributes, inputs,
+    const auto shade = [&](float rain) {
+        return Shade(water.Get(), kWaterAttributes, inputs,
             {{0, Constants(globals)}, {1, Constants(material)}, {2, Constants(waves)}, {6, Constants(SeaConstants(4.0f, rain))}},
             textures);
-        double change = 0.0;
-        for (size_t i = 1; i < out.size() / 4; ++i)
-            change += std::fabs((out[i * 4 + 1] - out[(i - 1) * 4 + 1]));
-        return change / std::max<size_t>(out.size() / 4, 1);
     };
-    const double dry = spread(0.0f), wet = spread(1.0f);
-    std::printf("  Mean brightness step between points 12.5 cm apart: dry %.4f, heavy rain %.4f.\n", dry, wet);
-    return wet > dry * 1.5 ? 0 : 1;
+    // Drops land in some places and not others, so the change rain makes varies from point to point.
+    const auto dry = shade(0.0f), wet = shade(1.0f);
+    if (dry.size() != wet.size() || dry.size() < 8)
+        return 1;
+    double change = 0.0, step = 0.0;
+    for (size_t i = 1; i < dry.size() / 4; ++i)
+    {
+        const double here = wet[i * 4 + 1] - dry[i * 4 + 1], before = wet[(i - 1) * 4 + 1] - dry[(i - 1) * 4 + 1];
+        change += std::fabs(here);
+        step += std::fabs(here - before);
+    }
+    const size_t count = dry.size() / 4;
+    std::printf("  Rain changes the sea's brightness by %.4f on average, by %.4f more or less between points 12.5 cm apart.\n",
+        change / count, step / count);
+    return step / count > 0.005 ? 0 : 1;
 }
 }
 

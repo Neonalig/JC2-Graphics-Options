@@ -3,6 +3,7 @@
 #include "Scene.h"
 #include "ShaderSources.h"
 #include "Wake.h"
+#include "WaterTextures.h"
 #include "World.h"
 #include <d3dcompiler.h>
 #include <wrl/client.h>
@@ -385,6 +386,8 @@ struct WaterSlots
 {
     ComPtr<ID3D10ShaderResourceView> vertexDepth;
     ComPtr<ID3D10Buffer> vertexMaterial, vertexOcean, pixelOcean;
+    ID3D10ShaderResourceView* packViews[water::kCount]{};
+    ID3D10SamplerState* packSampler{};
 };
 
 /// <summary>Gives the enhanced water vertex shader the depth copy and depth terms the pixel shader reads, and both the sea.</summary>
@@ -405,6 +408,9 @@ void BindWater(ID3D10Device* device, WaterSlots& saved)
     device->VSSetConstantBuffers(kVertexMaterialSlot, 1, &terms);
     device->VSSetConstantBuffers(kOceanSlot, 1, &constants);
     device->PSSetConstantBuffers(kOceanSlot, 1, &constants);
+    device->PSGetShaderResources(water::kFirstSlot, water::kCount, saved.packViews);
+    device->PSGetSamplers(water::kSamplerSlot, 1, &saved.packSampler);
+    water::Bind(device);
 }
 
 void RestoreWater(ID3D10Device* device, const WaterSlots& saved)
@@ -417,6 +423,13 @@ void RestoreWater(ID3D10Device* device, const WaterSlots& saved)
     device->VSSetConstantBuffers(kVertexMaterialSlot, 1, &material);
     device->VSSetConstantBuffers(kOceanSlot, 1, &vertexOcean);
     device->PSSetConstantBuffers(kOceanSlot, 1, &pixelOcean);
+    device->PSSetShaderResources(water::kFirstSlot, water::kCount, saved.packViews);
+    device->PSSetSamplers(water::kSamplerSlot, 1, &saved.packSampler);
+    for (auto* pack : saved.packViews)
+        if (pack)
+            pack->Release();
+    if (saved.packSampler)
+        saved.packSampler->Release();
 }
 
 void STDMETHODCALLTYPE DrawIndexed(ID3D10Device* device, UINT count, UINT start, INT base)
