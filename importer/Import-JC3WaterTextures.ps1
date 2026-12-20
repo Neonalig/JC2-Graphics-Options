@@ -47,8 +47,18 @@ try {
             Write-Progress -Activity 'Converting water textures' -Status "$done/$total" -PercentComplete (100 * $done / $total)
         })
     } finally { Write-Progress -Activity 'Converting water textures' -Completed }
+    Add-Type -AssemblyName System.Drawing.Common
+    $size = [WaterTextures]::PreviewSize
+    $swatch = [Drawing.Bitmap]::new($size, $size, [Drawing.Imaging.PixelFormat]::Format32bppArgb)
+    try {
+        $bits = $swatch.LockBits([Drawing.Rectangle]::new(0, 0, $size, $size), 'WriteOnly', $swatch.PixelFormat)
+        [Runtime.InteropServices.Marshal]::Copy([WaterTextures]::Preview, 0, $bits.Scan0, $size * $size * 4)
+        $swatch.UnlockBits($bits)
+        $image = Write-PackImage $target @($swatch)
+    } finally { $swatch.Dispose() }
     Write-PackInfo $target 'Just Cause 3' $modInfo.version 'Avalanche Studios' "Imported from the user's Just Cause 3 install" `
-        'Personal use only. Do not redistribute.' 
+        'Personal use only. Do not redistribute.' '' `
+        'Water normals, caustics, foam, shore waves, underwater rays and rain ripples from Just Cause 3.' $image
     Write-PackFomod $package "$($modInfo.name) - JC3 Water Textures" $modInfo.author $modInfo.version `
         "Water normals, caustics, foam, shore waves, underwater rays and rain ripples from Just Cause 3. Requires $($modInfo.name) $($modInfo.version) or later." `
         $modInfo.category $modInfo.name $modInfo.version @($packFolder) (Join-Path $PSScriptRoot 'cover.png')

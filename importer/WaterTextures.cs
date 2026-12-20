@@ -46,6 +46,7 @@ public static class WaterTextures
     /// <param name="progress">Receives the number of files written so far and <see cref="FileCount"/>.</param>
     public static void Build(string game, string output, Action<string> log, Action<int, int> progress)
     {
+        Preview = null;
         written = 0;
         report = progress;
         var archive = new Archive(game);
@@ -55,6 +56,7 @@ public static class WaterTextures
         var foam = Levels(Load(archive, FoamMerge, log), false);
         Write(Path.Combine(output, "foam.dds"), DxgiBc4, foam, new[] { 1 }, log);
         Write(Path.Combine(output, "foam_body.dds"), DxgiBc4, foam, new[] { 0 }, log);
+        Preview = Swatch(Levels(bump, false), foam);
         Write(Path.Combine(output, "foam_shore.dds"), DxgiBc4, Levels(Load(archive, WaveDif, log), true), new[] { 0 }, log);
         Write(Path.Combine(output, "noise.dds"), DxgiBc4, Levels(Load(archive, NoisePerlin, log), true), new[] { 0 }, log);
         Write(Path.Combine(output, "shore_wave_mask.dds"), DxgiBc4, Levels(Load(archive, WaveMask, log), true), new[] { 0 }, log);
@@ -145,6 +147,34 @@ public static class WaterTextures
     static int FullChainLength(int width, int height) => 1 + (int)Math.Log2(Math.Max(width, height));
 
     // Returns the source's own mips when it has a full chain, otherwise box-filtered mips of level 0.
+    /// <summary>Size of <see cref="Preview"/> in pixels on each side.</summary>
+    public const int PreviewSize = 256;
+
+    /// <summary>The last build's swatch: foam and caustics over deep water, <see cref="PreviewSize"/> square,
+    /// 32-bit BGRA rows top to bottom.</summary>
+    public static byte[] Preview { get; private set; }
+
+    static byte[] Swatch(List<Image> bump, List<Image> foam)
+    {
+        var caustics = bump.Find(level => level.Width == PreviewSize);
+        var cover = foam.Find(level => level.Width == PreviewSize);
+        var pixels = new byte[PreviewSize * PreviewSize * 4];
+        for (int y = 0; y < PreviewSize; ++y)
+        {
+            for (int x = 0; x < PreviewSize; ++x)
+            {
+                int i = y * PreviewSize + x;
+                float light = caustics.Pixels[(y % caustics.Height * caustics.Width + x) * 4 + 3] * 0.5f;
+                float white = cover.Pixels[(y % cover.Height * cover.Width + x) * 4 + 1];
+                float[] water = { 0.05f + light * 0.6f, 0.27f + light * 0.8f, 0.36f + light * 0.8f };
+                for (int c = 0; c < 3; ++c)
+                    pixels[i * 4 + 2 - c] = ToByte(water[c] + (1f - water[c]) * white);
+                pixels[i * 4 + 3] = 255;
+            }
+        }
+        return pixels;
+    }
+
     static List<Image> Levels(Avtx avtx, bool linearize)
     {
         List<Image> levels;
