@@ -296,7 +296,8 @@ int PixelParity(const char* name, const std::vector<std::uint8_t>& stock, ID3DBl
 int VertexParity(const char* name, const std::vector<std::uint8_t>& stock, ID3DBlob* ours,
                  const std::vector<D3D10_INPUT_ELEMENT_DESC>& elements, const std::vector<Range>& ranges,
                  const std::vector<D3D10_SO_DECLARATION_ENTRY>& outputs, UINT outputStride,
-                 const std::vector<std::pair<UINT, ComPtr<ID3D10Buffer>>>& constants)
+                 const std::vector<std::pair<UINT, ComPtr<ID3D10Buffer>>>& constants,
+                 const std::vector<std::pair<UINT, ComPtr<ID3D10ShaderResourceView>>>& textures = {})
 {
     if (stock.empty() || !ours)
     {
@@ -349,6 +350,11 @@ int VertexParity(const char* name, const std::vector<std::uint8_t>& stock, ID3DB
         {
             ID3D10Buffer* b = buffer.Get();
             device->VSSetConstantBuffers(slot, 1, &b);
+        }
+        for (const auto& [slot, srv] : textures)
+        {
+            ID3D10ShaderResourceView* v = srv.Get();
+            device->VSSetShaderResources(slot, 1, &v);
         }
         device->Draw(kPoints, 0);
         ID3D10Buffer* none{};
@@ -647,6 +653,7 @@ int main(int argc, char** argv)
     for (auto& s : samplers)
         s = sampler.Get();
     device->PSSetSamplers(0, 16, samplers);
+    device->VSSetSamplers(0, 16, samplers);
     D3D10_RASTERIZER_DESC rasterDesc{};
     rasterDesc.FillMode = D3D10_FILL_SOLID;
     rasterDesc.CullMode = D3D10_CULL_NONE;
@@ -686,6 +693,30 @@ int main(int argc, char** argv)
              {"TEXCOORD", 4, {-1, -1, -1, 0.5f}, {1, 1, 1, 3000}},
              {"TEXCOORD", 5, {0.1f, 0.1f, 1, 0}, {500, 500, 600, 0}}},
             2, {{0, Constants(Jitter(globals))}, {1, Constants(Jitter(material))}, {2, Constants(Jitter(waves))}}, textures);
+        failures += enhanced ? differ == 0 : differ;
+    }
+    // The water grid in the vertex shader's frame, with captured-like constants: camera near the origin, waves fading
+    // out by 100 m. Enhanced water adds the swell, so it must differ.
+    for (const char* level : {"0", "1"})
+    {
+        const bool enhanced = level[0] == '1';
+        const auto waterVertex = Compile(graphics::sources::kWater, "VertexMain", "vs_4_0", {{"WATER", level}, {"VERTEX", "1"}});
+        std::vector<float> vertexGlobals(56);
+        for (auto& value : vertexGlobals)
+            value = Uniform(-1.0f, 1.0f);
+        const int differ = VertexParity(enhanced ? "Water vertices with swell against stock" : "Water vertices",
+            Stock("3ca05b32b98a8d7be6779fb44f37f577"), waterVertex.Get(),
+            {{"POSITION", 0, DXGI_FORMAT_R32G32B32A32_FLOAT, 0, 0, D3D10_INPUT_PER_VERTEX_DATA, 0}},
+            {{-300, 300}, {-300, 300}, {-2, 2}, {1, 1}},
+            {{"SV_Position", 0, 0, 4, 0}, {"TEXCOORD", 0, 0, 2, 0}, {"TEXCOORD", 1, 0, 3, 0}, {"TEXCOORD", 2, 0, 4, 0},
+             {"TEXCOORD", 3, 0, 4, 0}, {"TEXCOORD", 4, 0, 4, 0}, {"TEXCOORD", 5, 0, 3, 0}},
+            96,
+            {{0, Constants(vertexGlobals)},
+             {1, Constants({0.3f, 0.6f, 0.7f, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0.1f, 0.2f, 0.3f, 1})},
+             {2, Constants({Uniform(-20, 20), Uniform(-20, 20), 230, 0.01f, 0.3f, 0.5f, Uniform(0, 1), Uniform(0, 1),
+                 -0.01f, 1.0f, 0.02f, 0.5f, 0.25f, 0, 0, 0})},
+             {3, Constants({1, 0, 0, 0, 0, 0, 1, 0, 0, 1, 0, 200})}},
+            {{0u, RandomTexture(-1.0f, 1.0f)}, {1u, RandomTexture(-1.0f, 1.0f)}, {2u, RandomTexture(0.0f, 1.0f)}});
         failures += enhanced ? differ == 0 : differ;
     }
     const auto sky = Compile(graphics::sources::kSky, "PixelMain", "ps_4_0", {{"SKY", "0"}});

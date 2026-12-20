@@ -39,6 +39,8 @@ Checksum linearDepthShader{
 Checksum waterShader{{0xd0, 0xd4, 0xa9, 0x89, 0x12, 0x22, 0x69, 0xd0, 0xfa, 0xc1, 0x1f, 0x5c, 0xf8, 0x03, 0xd3, 0xc6}};
 // Sky dome gradient, skygradientshader.
 Checksum skyShader{{0x06, 0x10, 0xee, 0x5b, 0xd8, 0xc0, 0xe3, 0xe2, 0xad, 0xc2, 0x7a, 0xdd, 0xc2, 0xa2, 0xdc, 0x20}};
+Checksum waterVertexShader{
+    {0x3c, 0xa0, 0x5b, 0x32, 0xb9, 0x8a, 0x8d, 0x7b, 0xe6, 0x77, 0x9f, 0xb4, 0x4f, 0x37, 0xf5, 0x77}};
 // NVIDIA HBAO vertical blur and composite, embedded in the executable.
 Checksum occlusionShader{
     {0x26, 0x02, 0xbd, 0x1c, 0xd5, 0xcf, 0x5b, 0xb5, 0x63, 0xd9, 0x5e, 0x8e, 0xd8, 0xae, 0x41, 0xcf}};
@@ -515,7 +517,8 @@ bool Compile(const ShaderOptions& options)
         compiled &= Add("soft light glow", glowShader, false, sources::kGlow, "PixelMain", {{"SOFT", "1"}, {"EDGE", edge}}) &&
             Add("soft light glow vertex", glowVertexShader, true, sources::kGlow, "VertexMain", {{"SOFT", "1"}, {"EDGE", edge}});
     if (options.water > 0)
-        compiled &= Add("water", waterShader, false, sources::kWater, "main", {{"WATER", water}});
+        compiled &= Add("water", waterShader, false, sources::kWater, "main", {{"WATER", water}}) &&
+            Add("water vertex", waterVertexShader, true, sources::kWater, "VertexMain", {{"WATER", water}, {"VERTEX", "1"}});
     if (options.sky > 0)
         compiled &= Add("sky", skyShader, false, sources::kSky, "PixelMain", {{"SKY", sky}}) &&
             Add("sky vertex", skyVertexShader, true, sources::kSky, "VertexMain", {{"SKY", sky}, {"VERTEX", "1"}});

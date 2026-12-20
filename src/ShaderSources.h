@@ -71,12 +71,123 @@ float4 PixelMain(Glow glow) : SV_Target
 }
 )";
 
-// NVIDIA water surface, nvwatershader_lod0. WATER 0 compiles the stock shader; 1 adds depth absorption, swell and
+#define JC2_WATER_SWELL R"(
+#if WATER >= 1
+// Four Gerstner waves of swell, in metres in the water's frame: x and y across, z up. Rows hold the direction, the
+// wavelength and the height. The ripple scroll advances with time; each wave turns a whole number of times per unit
+// of scroll, so its phase stays continuous where the scroll wraps.
+static const float4 kSwell[4] = {float4(0.83, 0.56, 64.0, 0.35), float4(0.39, 0.92, 41.0, 0.22),
+                                 float4(0.97, -0.24, 27.0, 0.14), float4(0.62, 0.78, 97.0, 0.45)};
+static const float kTurns[4] = {3.0, 4.0, 5.0, 2.0};
+
+// Returns the swell's displacement and, in gradient, its height slope at a point.
+float3 Swell(float2 position, float scroll, out float2 gradient)
+{
+    float3 offset = 0;
+    gradient = 0;
+    [unroll]
+    for (int i = 0; i < 4; ++i)
+    {
+        float k = 6.2831853 / kSwell[i].z;
+        float phase = k * dot(kSwell[i].xy, position) - 6.2831853 * kTurns[i] * scroll;
+        float s, c;
+        sincos(phase, s, c);
+        offset.xy += kSwell[i].xy * (kSwell[i].w * 0.6 * c);
+        offset.z += kSwell[i].w * s;
+        gradient += kSwell[i].xy * (kSwell[i].w * k * c);
+    }
+    return offset;
+}
+#endif
+)"
+
+// NVIDIA water surface, nvwatershader_lod0, pixel shader by default and vertex shader with VERTEX 1. WATER 0 compiles
+// the stock pair; 1 lifts the surface by Gerstner swell that carries to the horizon and adds depth absorption, swell and
 // roughness that last into the distance, Schlick fresnel, a sharper sun glint with a glitter path and wider shore foam;
 // 2 also traces screen-space reflections through the scene copy.
 // Textures: t1 planar sky reflection, t2 caustics in alpha, t5 scene copy, t6 foam, t7 hardware depth copy, t9 and t10
 // wave normals, t11 ripple normals.
 constexpr char kWater[] = R"(
+#if VERTEX
+cbuffer Globals : register(b0) { float4 globals[14]; };
+cbuffer Reflection : register(b1) { float4 mirror[5]; };
+cbuffer Waves : register(b2) { float4 waves[4]; };
+cbuffer World : register(b3) { float4 world[3]; };
+Texture2D displacement : register(t0);
+Texture2D detailDisplacement : register(t1);
+Texture2D rippleHeights : register(t2);
+SamplerState displacementSampler : register(s0);
+SamplerState detailSampler : register(s1);
+SamplerState rippleSampler : register(s2);
+)" JC2_WATER_SWELL R"(
+struct Surface
+{
+    float4 position : SV_Position;
+    float2 uv : TEXCOORD0;
+    float3 view : TEXCOORD1;
+    float4 foamUv : TEXCOORD2;
+    float4 blend : TEXCOORD3;
+    float4 halfway : TEXCOORD4;
+    float3 projected : TEXCOORD5;
+};
+
+Surface VertexMain(float4 vertex : POSITION)
+{
+    Surface output;
+    float3 p;
+    p.x = dot(vertex, world[0]);
+    p.y = dot(vertex, world[1]);
+    float2 fromCamera = p.xy - waves[0].xy;
+    float weight = saturate(waves[2].x * sqrt(dot(fromCamera, fromCamera)) + waves[2].y);
+    float2 uv = p.xy * waves[0].w + waves[1].x;
+    float2 waveUv = uv * (0.0 < weight ? 1.0 : 0.0);
+    float3 lift = displacement.SampleLevel(displacementSampler, waveUv, 0).xyz;
+    lift = detailDisplacement.SampleLevel(detailSampler, waveUv * waves[2].w + waves[3].x, 0).xyz + lift;
+    float2 rippleUv = uv * waves[1].y;
+    output.uv = uv;
+    float ripple = rippleHeights.SampleLevel(rippleSampler, rippleUv * 0.59 + waves[1].zw, 0).x * 11.085;
+    ripple = rippleHeights.SampleLevel(rippleSampler, rippleUv * 1.12 + waves[1].zw, 0).x * 9.2371 + ripple;
+    ripple = rippleHeights.SampleLevel(rippleSampler, rippleUv * 0.23 + waves[1].zw, 0).x * 15.043 + ripple;
+    ripple *= waves[2].z;
+    float3 offset = weight * (lift - float3(0.0, 0.0, ripple)) + float3(0.0, 0.0, ripple);
+    p.z = dot(vertex, world[2]);
+    p += offset;
+    output.blend.y = offset.z;
+#if WATER >= 1
+    // The swell fades to half height over 2 to 6 km, where the grid is too coarse to carry it.
+    float2 gradient;
+    float far = length(globals[4].xz - p.xy);
+    p += Swell(p.xy, waves[1].z, gradient) * lerp(1.0, 0.5, saturate((far - 2000.0) / 4000.0));
+#endif
+    float4 clip = p.z * globals[1];
+    clip = p.x * globals[0] + clip;
+    clip = p.y * globals[2] + clip;
+    clip += globals[3];
+    output.position = clip;
+    float depth = clip.w - clip.z;
+    output.view = waves[0].xyz - p;
+    float height = 1.0 - min(p.z * globals[13].z - globals[13].x, globals[13].y);
+    float fade = saturate(depth * globals[13].w);
+    output.foamUv.w = depth * globals[12].z + (fade * height - globals[12].x);
+    output.halfway.w = depth;
+    output.foamUv.xy = p.xy;
+    float3 toEye = globals[4].xzy - p;
+    float squared = dot(toEye, toEye);
+    float inverse = rsqrt(squared);
+    float distance = squared * inverse;
+    float3 halfway = toEye * inverse + mirror[0].xzy;
+    float near = 1.0 / (distance * 0.045 + 1.0);
+    output.blend.x = near * near;
+    output.foamUv.z = saturate((distance - 30.0) * 0.012);
+    output.blend.zw = 0;
+    output.halfway.xyz = normalize(halfway);
+    output.projected = p.z * mirror[2].xyw;
+    output.projected = p.x * mirror[1].xyw + output.projected;
+    output.projected = p.y * mirror[3].xyw + output.projected;
+    output.projected += mirror[4].xyw;
+    return output;
+}
+#else
 cbuffer Globals : register(b0) { float4 globals[15]; };
 cbuffer Material : register(b1) { float4 material[7]; };
 cbuffer Waves : register(b2) { float4 waves[3]; };
@@ -96,7 +207,7 @@ SamplerState depthSampler : register(s7);
 SamplerState waveSampler : register(s9);
 SamplerState detailSampler : register(s10);
 SamplerState rippleSampler : register(s11);
-
+)" JC2_WATER_SWELL R"(
 static const float3 kLuma = float3(0.2125, 0.7154, 0.0721);
 
 struct Surface
@@ -204,6 +315,10 @@ Output main(Surface input)
     slope += swell * (1.0 - waveWeight / 0.8) * lerp(0.4, 1.0, saturate(distance / 1500.0));
     // Steeper near waves so the surface reads as moving water, easing off with distance to avoid shimmer.
     slope *= lerp(1.4, 1.0, saturate(distance / 400.0));
+    // The swell the vertex shader lifts the surface by also tilts the shading normal.
+    float2 swellGradient;
+    Swell(input.foamUv.xy, waves[0].z, swellGradient);
+    slope -= swellGradient * waves[0].x * lerp(1.0, 0.5, saturate(distance / 6000.0));
     float roughness = saturate(distance / 2000.0) * 0.6;
 #endif
     float3 normal = normalize(float3(slope, waves[0].x));
@@ -316,6 +431,7 @@ Output main(Surface input)
     output.copy = float4(result, edge);
     return output;
 }
+#endif
 )";
 
 // Sky dome, the stock "skygradientshader" pair. The gradient texture holds two time-of-day columns that cb1[0].x
