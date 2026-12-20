@@ -6,5 +6,14 @@
   "description": "Borderless window, render scale, HDR, frame rate limit, field of view, anisotropic filtering, texture shimmer reduction, sharpening, FXAA, height fog, sun shafts, volumetric clouds, texture mips, quality presets, input smoothing, ambient occlusion and other display options from the in-game Mods menu.",
   "build": {
     "kind": "cmake"
+  },
+  "cover": {
+    "source": "https://shared.akamai.steamstatic.com/store_item_assets/steam/apps/8190/ss_99b24792c4e2da969651e1c18563b11f3ebc603c.1920x1080.jpg?t=1796387795",
+    "sha256": "04BB334CFE0CC63D32063E0851DDEDA7F38903850CAA52A35CCB7087F469BE20",
+    "options": {
+      "Top": "GRAPHICS",
+      "Bottom": "OPTIONS",
+      "Caption": "Borderless, frame limit and more"
+    }
   }
 }
