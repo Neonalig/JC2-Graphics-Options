@@ -1167,6 +1167,38 @@
       ]
     },
     {
+      "key": "DistantGrass",
+      "label": "Distant Grass",
+      "default": "0",
+      "group": "Distance",
+      "apply": "restart",
+      "description": "Grass tufts past the game's own 48 m grass, thinning with distance as in Just Cause 3. They take the ground's colour and grow only on grassy, gentle ground.",
+      "choices": [
+        {
+          "value": "0",
+          "label": "Off",
+          "chip": "Vanilla",
+          "description": "Grass ends at 48 m."
+        },
+        {
+          "value": "1",
+          "label": "Near",
+          "description": "Grass to 200 m."
+        },
+        {
+          "value": "2",
+          "label": "Far",
+          "description": "Grass to 400 m."
+        },
+        {
+          "value": "3",
+          "label": "Horizon",
+          "chip": "Experimental",
+          "description": "Grass to 800 m."
+        }
+      ]
+    },
+    {
       "key": "Logging",
       "label": "Diagnostic Logging",
       "description": "Record diagnostic information in the mod log.",

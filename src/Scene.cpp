@@ -24,6 +24,19 @@ constexpr DWORD kEngineScenePasses = 0xB22BB0;
 constexpr UINT kSkyWidth = 64, kSkyHeight = 32, kSkyLastMip = 6;
 constexpr ULONGLONG kSkyLogInterval = 10000, kPrecipitationLogInterval = 30000;
 
+/// <summary>Constants for one band of distant grass, laid out as the Grass constant buffer.</summary>
+struct alignas(16) GrassConstants
+{
+    float grid[4], band[4], look[4], base[4];
+};
+
+// Distant grass: tufts 1 m apart out to the first band's 48 m edge, then a band per doubling of distance, a quarter as
+// dense each time. Bands per setting: to 192, 384 and 768 m.
+constexpr float kGrassSpacing = 1.0f, kGrassFirstBand = 48.0f, kGrassHeight = 0.7f;
+constexpr float kGrassFadeIn[2] = {30.0f, 45.0f};
+constexpr int kGrassBands[] = {0, 3, 4, 5};
+constexpr ULONGLONG kGrassLogInterval = 30000;
+
 /// <summary>Constants for one precipitation draw, laid out as the Precipitation constant buffer.</summary>
 struct alignas(16) PrecipitationConstants
 {
@@ -1125,6 +1138,198 @@ float4 UnderwaterMain(float4 position : SV_Position) : SV_Target
     radiance += specks * (light * forward * 1.5 + scatter * 2.0);
     return float4(sqrt(max(radiance, 0.0)), 1.0);
 }
+
+// Distant grass, after the far vegetation layers of Just Cause 3: past the game's own grass, tufts of blades stand on a
+// world-fixed grid that thins by a quarter with each doubling of distance, while the tufts grow to keep their cover. A
+// tuft that leaves its band shrinks into the ground, so density falls off with no line. Each tuft finds the ground under
+// it in the scene depth, takes the ground's lit colour there and grows only where that colour reads as grass on gentle
+// slopes. Blades narrower than a pixel merge into their mean cover.
+cbuffer Grass : register(b1)
+{
+    float4 grassGrid; // band spacing in metres, first cell x and z in band cells, cells per side
+    float4 grassBand; // inner and outer radius in metres, band index, last band index
+    float4 grassLook; // blade height in metres, fade-in start and end in metres, clock in seconds
+    float4 grassBase; // base spacing in metres, radius of the first band in metres
+};
+
+struct Tuft
+{
+    float4 base : POSITION0; // world position of the root, height in metres (0 hides the tuft)
+    float4 color : COLOR0;   // ground colour, seed
+    float4 size : TEXCOORD0; // width in metres, opacity
+};
+
+struct GrassFragment
+{
+    float4 position : SV_Position;
+    float4 color : COLOR0;    // ground colour, opacity
+    float4 shape : TEXCOORD0; // across the tuft and above its root in metres, tuft height, seed
+    float4 extra : TEXCOORD1; // view depth, tuft width
+};
+
+uint TrailingZeros(int value)
+{
+    uint bits = (uint)abs(value);
+    return value == 0 ? 31u : (uint)round(log2((float)(bits & (0u - bits))));
+}
+
+// Share of a colour that reads as living or dry grass: yellow-green to green hues with some saturation.
+float Grassiness(float3 color)
+{
+    float high = max(color.r, max(color.g, color.b)), low = min(color.r, min(color.g, color.b));
+    float chroma = high - low;
+    if (chroma <= 1e-4)
+        return 0.0;
+    float hue = high == color.r ? (color.g - color.b) / chroma : high == color.g ? 2.0 + (color.b - color.r) / chroma :
+        4.0 + (color.r - color.g) / chroma;
+    hue = hue < 0.0 ? hue + 6.0 : hue;
+    float green = smoothstep(0.72, 1.1, hue) * (1.0 - smoothstep(2.5, 3.0, hue));
+    return green * smoothstep(0.06, 0.2, chroma / max(high, 1e-4));
+}
+
+Tuft HiddenTuft()
+{
+    return (Tuft)0;
+}
+
+Tuft GrassVertex(uint id : SV_VertexID)
+{
+    uint side = (uint)grassGrid.w;
+    int2 cell = int2(grassGrid.yz) + int2(id % side, id / side);
+    uint band = (uint)grassBand.z, last = (uint)grassBand.w;
+    int2 index = cell * (1 << band);
+    uint level = min(band + min(TrailingZeros(cell.x), TrailingZeros(cell.y)), last);
+    float3 seed = Random3((uint)index.x * 73856093u ^ (uint)index.y * 19349663u, 11u);
+    float2 ground = (float2(index) + (seed.xy - 0.5) * 0.8 * exp2((float)level)) * grassBase.x;
+    float3 map = SeaMap(ground);
+    if (map.x < -999.0)
+        return HiddenTuft();
+    float3 guess = float3(ground.x, map.x, ground.y);
+    float distance = length(guess - cameraOrigin.xyz);
+    if (distance <= grassBand.x || distance > grassBand.y)
+        return HiddenTuft();
+    float4 at = ToClip(guess);
+    float2 seen = at.xy / max(at.w, 1e-3);
+    if (at.w < 1.0 || any(abs(seen) > 1.1))
+        return HiddenTuft();
+    // A tuft at its own level's last band shrinks away towards the band's edge; coarser ones carry on to the next.
+    float grow = smoothstep(grassLook.y, grassLook.z, distance);
+    if (level == band)
+        grow *= smoothstep(grassBand.y, 0.55 * grassBand.y, distance);
+    // Gentle slopes only, from the map's terrain.
+    float slope = length(float2(SeaMap(ground + float2(8.0, 0.0)).x - SeaMap(ground - float2(8.0, 0.0)).x,
+        SeaMap(ground + float2(0.0, 8.0)).x - SeaMap(ground - float2(0.0, 8.0)).x)) / 16.0;
+    grow *= 1.0 - smoothstep(0.45, 0.8, slope);
+    if (grow <= 0.02)
+        return HiddenTuft();
+    // The ground under the tuft, by bisection along the vertical: a point in front of the scene depth is in the air.
+    float low = map.x - 24.0, high = map.x + 24.0;
+    [unroll]
+    for (int step = 0; step < 12; ++step)
+    {
+        float middle = 0.5 * (low + high);
+        float4 probe = ToClip(float3(ground.x, middle, ground.y));
+        float2 uv = probe.xy / max(probe.w, 1e-3) * float2(0.5, -0.5) + 0.5;
+        bool above = probe.w < 0.3 || uv.y < 0.0 || (uv.y <= 1.0 && DepthAt(saturate(uv)) > probe.w);
+        low = above ? low : middle;
+        high = above ? middle : high;
+    }
+    float3 root = float3(ground.x, 0.5 * (low + high), ground.y);
+    float4 clip = ToClip(root);
+    float2 uv = clip.xy / max(clip.w, 1e-3) * float2(0.5, -0.5) + 0.5;
+    if (any(uv < 0.0) || any(uv > 1.0) || root.y < 200.4)
+        return HiddenTuft();
+    float depth = DepthAt(uv);
+    // Hidden behind something nearer, or the search ran off its range.
+    if (IsSky(depth) || abs(depth - clip.w) > 0.01 * clip.w + 0.25 || abs(root.y - map.x) > 20.0)
+        return HiddenTuft();
+    float3 color = image.SampleLevel(linearClamp, uv, 0).rgb;
+    // Judged under white light, so a red sunset leaves the grass standing.
+    float3 balance = sunColor.rgb / max(max(sunColor.r, max(sunColor.g, sunColor.b)), 1e-4);
+    grow *= Grassiness(color / lerp(1.0, max(balance, 0.2), 0.6));
+    if (grow <= 0.02)
+        return HiddenTuft();
+    // Tufts widen with distance in step with the thinning grid and stand a little taller to stay visible.
+    float reach = max(distance / grassBase.y, 1.0);
+    float height = grassLook.x * lerp(0.6, 1.3, seed.z) * (1.0 + 0.3 * log2(reach)) * grow;
+    float width = grassBase.x * reach * lerp(0.8, 1.2, seed.x);
+    Tuft tuft;
+    tuft.base = float4(root, height);
+    tuft.color = float4(color, seed.y);
+    tuft.size = float4(width, 1.0, 0.0, 0.0);
+    return tuft;
+}
+
+[maxvertexcount(4)]
+void GrassGeometry(point Tuft input[1], inout TriangleStream<GrassFragment> stream)
+{
+    Tuft tuft = input[0];
+    if (tuft.base.w <= 0.0)
+        return;
+    float3 root = tuft.base.xyz;
+    float height = tuft.base.w, width = tuft.size.x;
+    float2 facing = normalize(cameraOrigin.xz - root.xz + 1e-4);
+    float3 across = float3(-facing.y, 0.0, facing.x);
+    // Cards lean halfway towards the screen's up, so tufts seen from above still show as clumps rather than slivers.
+    float3 rise = normalize(float3(0.0, 1.0, 0.0) + cameraUp.xyz);
+    float4 centre = ToClip(root);
+    // Tufts under a pixel and a half tall fade rather than flicker.
+    float pixels = height * projection.y * sizes.y * 0.5 / max(centre.w, 1e-3);
+    float opacity = saturate(pixels / 1.5);
+    float sway = sin(grassLook.w * 1.3 + tuft.color.w * kTau + dot(root.xz, float2(0.11, 0.07))) * 0.12 * height;
+    static const float2 kCorners[4] = {float2(0, 0), float2(1, 0), float2(0, 1), float2(1, 1)};
+    [unroll]
+    for (int i = 0; i < 4; ++i)
+    {
+        float2 corner = kCorners[i];
+        float up = lerp(-0.15, 1.0, corner.y) * height;
+        float3 world = root + across * ((corner.x - 0.5) * width + sway * corner.y) + rise * up;
+        float4 clip = ToClip(world);
+        GrassFragment output;
+        output.position = float4(clip.xy, 0.5 * clip.w, clip.w);
+        output.color = float4(tuft.color.rgb, opacity);
+        output.shape = float4(corner.x * width, up, height, tuft.color.w);
+        output.extra = float4(clip.w, width, 0.0, 0.0);
+        stream.Append(output);
+    }
+}
+
+float4 GrassPixel(GrassFragment input) : SV_Target
+{
+    float along = input.shape.x, up = input.shape.y, height = input.shape.z, width = input.extra.y;
+    // Ten blades across the tuft, each a tapering spike with its own height and lean; the tuft's ends are shorter.
+    float blade = width / 10.0;
+    float cell = floor(along / blade);
+    float footprint = max(max(fwidth(along), fwidth(up)), 1e-4);
+    uint seed = (uint)(input.shape.w * 16777216.0);
+    float cover = 0.0;
+    [unroll]
+    for (int k = -1; k <= 1; ++k)
+    {
+        float c = cell + k;
+        float3 r = Random3(seed, (uint)(c + 64.0));
+        float edge = saturate((c + 0.5) * blade / width);
+        float tall = height * lerp(0.45, 1.0, r.x) * sqrt(saturate(sin(edge * 3.14159)));
+        float t = saturate(up / max(tall, 1e-3));
+        float centre = (c + lerp(0.25, 0.75, r.y)) * blade + (r.z - 0.5) * blade * 2.0 * t * t;
+        float halfWidth = blade * 0.5 * (1.0 - t);
+        cover = max(cover, saturate((halfWidth - abs(along - centre)) / footprint + 0.5) * (up < tall ? 1.0 : 0.0));
+    }
+    // Blades under a pixel wide merge into their mean cover, thinning towards the tips.
+    float rise = saturate(up / height);
+    float mean = 0.6 * (1.0 - rise) * saturate(sin(saturate(along / width) * 3.14159) * 2.0);
+    cover = lerp(cover, mean, saturate(footprint / blade - 0.5));
+    // Drawn only where nothing nearer stands in front, softly so the roots grow out of the ground.
+    float scene = DepthAt(input.position.xy / sizes.xy);
+    float depth = input.extra.x;
+    float visible = saturate((scene - depth) / (0.004 * depth + 0.15) + 0.5);
+    // Shaded roots and sunlit tips over the ground colour, averaging to it, with a little yellow or green and a lighter
+    // or darker shade per tuft.
+    float vary = frac(input.shape.w * 7.13);
+    float3 tint = lerp(float3(1.06, 1.0, 0.86), float3(0.94, 1.03, 1.0), vary) * lerp(0.9, 1.1, frac(input.shape.w * 3.7));
+    float3 color = input.color.rgb * tint * lerp(0.78, 1.2, rise);
+    return float4(color, cover * visible * input.color.a);
+}
 )";
 
 struct Target
@@ -1138,7 +1343,17 @@ struct Resources
 {
     ComPtr<ID3D10Device> device;
     ComPtr<ID3D10VertexShader> vertex;
-    ComPtr<ID3D10VertexShader> particleVertex;
+    ComPtr<ID3D10VertexShader> particleVertex, grassVertex;
+    ComPtr<ID3D10GeometryShader> grassGeometry;
+    ComPtr<ID3D10PixelShader> grassPixel;
+    ComPtr<ID3D10Buffer> grassConstants;
+    // Per in-flight frame: disjoint and two timestamps around the grass draw, and its pipeline statistics.
+    struct GrassTiming
+    {
+        ComPtr<ID3D10Query> disjoint, start, end, statistics;
+        bool pending{};
+    } grassTiming[4];
+    unsigned grassTimingIndex{};
     ComPtr<ID3D10PixelShader> fxaa, sharpen, sky, history, fog, shaftMask, shaftBlur, shaftComposite, cloud,
         cloudComposite, bounceGather, bounce, particle, sheet, wet, shade, groundGather, grade, underwater;
     ComPtr<ID3D10RasterizerState> raster;
@@ -1237,6 +1452,35 @@ bool CreateBlend(ID3D10Device* device, D3D10_BLEND source, D3D10_BLEND destinati
     return SUCCEEDED(device->CreateBlendState(&desc, state));
 }
 
+bool CreateGrass(Resources& next, ID3D10Device* device, const D3D_SHADER_MACRO* macros)
+{
+    ComPtr<ID3DBlob> vertexCode, geometryCode;
+    D3D10_BUFFER_DESC constants{};
+    constants.ByteWidth = sizeof(GrassConstants);
+    constants.Usage = D3D10_USAGE_DYNAMIC;
+    constants.BindFlags = D3D10_BIND_CONSTANT_BUFFER;
+    constants.CPUAccessFlags = D3D10_CPU_ACCESS_WRITE;
+    if (!Compile("GrassVertex", "vs_4_0", macros, &vertexCode) ||
+        FAILED(device->CreateVertexShader(vertexCode->GetBufferPointer(), vertexCode->GetBufferSize(), &next.grassVertex)) ||
+        !Compile("GrassGeometry", "gs_4_0", macros, &geometryCode) ||
+        FAILED(device->CreateGeometryShader(geometryCode->GetBufferPointer(), geometryCode->GetBufferSize(),
+            &next.grassGeometry)) ||
+        !CreatePixel(device, "GrassPixel", macros, &next.grassPixel) ||
+        FAILED(device->CreateBuffer(&constants, nullptr, &next.grassConstants)) ||
+        (!next.blend && !CreateBlend(device, D3D10_BLEND_SRC_ALPHA, D3D10_BLEND_INV_SRC_ALPHA, &next.blend)))
+        return false;
+    for (auto& timing : next.grassTiming)
+    {
+        const D3D10_QUERY_DESC disjoint{D3D10_QUERY_TIMESTAMP_DISJOINT, 0}, stamp{D3D10_QUERY_TIMESTAMP, 0},
+            statistics{D3D10_QUERY_PIPELINE_STATISTICS, 0};
+        device->CreateQuery(&disjoint, &timing.disjoint);
+        device->CreateQuery(&stamp, &timing.start);
+        device->CreateQuery(&stamp, &timing.end);
+        device->CreateQuery(&statistics, &timing.statistics);
+    }
+    return true;
+}
+
 bool Initialize(Resources& next, ID3D10Device* device)
 {
     char strength[16];
@@ -1303,6 +1547,7 @@ bool Initialize(Resources& next, ID3D10Device* device)
              !CreatePixel(device, "WetMain", macros, &next.wet) ||
              FAILED(device->CreateBuffer(&particleConstants, nullptr, &next.precipitation)))) ||
         (filters.underwater && !CreatePixel(device, "UnderwaterMain", macros, &next.underwater)) ||
+        (filters.distantGrass > 0 && !CreateGrass(next, device, macros)) ||
         (filters.Atmosphere() && FAILED(device->CreateBuffer(&constants, nullptr, &next.constants))) ||
         FAILED(device->CreateRasterizerState(&raster, &next.raster)) ||
         FAILED(device->CreateSamplerState(&sampler, &next.sampler)) || FAILED(D3D10StateBlockMaskEnableAll(&mask)) ||
@@ -1631,6 +1876,132 @@ void DrawPrecipitation(Resources& current, const View& view, ID3D10RenderTargetV
     device->PSSetConstantBuffers(0, 1, buffers);
 }
 
+/// <summary>GPU time and tufts of the distant grass, summed between log lines.</summary>
+struct GrassStats
+{
+    double milliseconds{};
+    unsigned long long tufts{};
+    unsigned frames{};
+    ULONGLONG nextLog{};
+};
+GrassStats grassStats;
+
+/// <summary>Adds a finished frame's grass timing to the stats and logs them every 30 s.</summary>
+void CollectGrassTiming(Resources::GrassTiming& timing)
+{
+    D3D10_QUERY_DATA_TIMESTAMP_DISJOINT disjoint{};
+    UINT64 start{}, end{};
+    D3D10_QUERY_DATA_PIPELINE_STATISTICS statistics{};
+    const UINT flags = D3D10_ASYNC_GETDATA_DONOTFLUSH;
+    if (timing.disjoint->GetData(&disjoint, sizeof(disjoint), flags) != S_OK ||
+        timing.start->GetData(&start, sizeof(start), flags) != S_OK || timing.end->GetData(&end, sizeof(end), flags) != S_OK ||
+        timing.statistics->GetData(&statistics, sizeof(statistics), flags) != S_OK)
+        return;
+    timing.pending = false;
+    if (disjoint.Disjoint || !disjoint.Frequency)
+        return;
+    auto& stats = grassStats;
+    stats.milliseconds += static_cast<double>(end - start) * 1000.0 / static_cast<double>(disjoint.Frequency);
+    // Each tuft is a strip of two triangles.
+    stats.tufts += statistics.GSPrimitives / 2;
+    ++stats.frames;
+    const ULONGLONG now = GetTickCount64();
+    if (now < stats.nextLog)
+        return;
+    char line[192];
+    std::snprintf(line, sizeof(line), "Distant grass: %.3f ms GPU and %llu tufts a frame, averaged over %u frames.",
+        stats.milliseconds / stats.frames, stats.tufts / stats.frames, stats.frames);
+    Write(line);
+    stats = {};
+    stats.nextLog = now + kGrassLogInterval;
+}
+
+/// <summary>Draws the distant grass bands over the scene, before the fog.</summary>
+/// <remarks>Needs the scene copy, the scene depth and the atmosphere constants for this frame, and the world map for the
+/// terrain under each tuft.</remarks>
+void DrawGrass(Resources& current, const View& view, ID3D10RenderTargetView* back)
+{
+    auto* device = current.device.Get();
+    const int bands = kGrassBands[std::clamp(filters.distantGrass, 0, 3)];
+    if (!bands)
+        return;
+    auto& timing = current.grassTiming[current.grassTimingIndex];
+    current.grassTimingIndex = (current.grassTimingIndex + 1) % std::size(current.grassTiming);
+    if (timing.pending)
+        CollectGrassTiming(timing);
+    const bool timed = !timing.pending && timing.disjoint && timing.start && timing.end && timing.statistics;
+    if (timed)
+    {
+        timing.disjoint->Begin();
+        timing.statistics->Begin();
+        timing.start->End();
+    }
+    watermap::Bind(device);
+    const auto set = [&](const GrassConstants& constants) {
+        void* data{};
+        if (SUCCEEDED(current.grassConstants->Map(D3D10_MAP_WRITE_DISCARD, 0, &data)))
+        {
+            std::memcpy(data, &constants, sizeof(constants));
+            current.grassConstants->Unmap();
+        }
+    };
+    ID3D10Buffer* const buffers[] = {current.constants.Get(), current.grassConstants.Get()};
+    device->VSSetConstantBuffers(0, 2, buffers);
+    device->GSSetConstantBuffers(0, 2, buffers);
+    device->PSSetConstantBuffers(0, 2, buffers);
+    ID3D10ShaderResourceView* const inputs[] = {current.view.Get(), view.depth};
+    device->VSSetShaderResources(0, 2, inputs);
+    device->PSSetShaderResources(0, 2, inputs);
+    const auto sampler = current.sampler.Get();
+    device->VSSetSamplers(0, 1, &sampler);
+    device->VSSetShader(current.grassVertex.Get());
+    device->GSSetShader(current.grassGeometry.Get());
+    device->PSSetShader(current.grassPixel.Get());
+    device->IASetPrimitiveTopology(D3D10_PRIMITIVE_TOPOLOGY_POINTLIST);
+    device->OMSetRenderTargets(1, &back, nullptr);
+    device->OMSetBlendState(current.blend.Get(), nullptr, ~0u);
+    const float clock = cloudClock >= 0.0f ? std::fmod(cloudClock, 256.0f) :
+        static_cast<float>(GetTickCount64() % 256000ull) / 1000.0f;
+    const int last = bands - 1;
+    // Tufts of the coarsest level scatter up to 0.4 of its spacing, so each band's square reaches that far past its edge.
+    const float scatter = 0.4f * kGrassSpacing * static_cast<float>(1 << last);
+    for (int band = 0; band < bands; ++band)
+    {
+        const float spacing = kGrassSpacing * static_cast<float>(1 << band);
+        const float outer = kGrassFirstBand * static_cast<float>(1 << band), inner = band ? outer * 0.5f : 0.0f;
+        const float reach = outer + scatter + spacing;
+        const float firstX = std::floor((view.origin[0] - reach) / spacing), firstZ = std::floor((view.origin[2] - reach) / spacing);
+        const float side = std::ceil(2.0f * reach / spacing) + 1.0f;
+        const GrassConstants constants{{spacing, firstX, firstZ, side}, {inner, outer, static_cast<float>(band),
+            static_cast<float>(last)}, {kGrassHeight, kGrassFadeIn[0], kGrassFadeIn[1], clock},
+            {kGrassSpacing, kGrassFirstBand, 0.0f, 0.0f}};
+        set(constants);
+        device->Draw(static_cast<UINT>(side * side), 0);
+    }
+    if (timed)
+    {
+        timing.end->End();
+        timing.statistics->End();
+        timing.disjoint->End();
+        timing.pending = true;
+    }
+    ID3D10ShaderResourceView* const none[2]{};
+    device->VSSetShaderResources(0, 2, none);
+    device->PSSetShaderResources(0, 2, none);
+    device->GSSetShader(nullptr);
+    device->VSSetShader(current.vertex.Get());
+    device->IASetPrimitiveTopology(D3D10_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+    device->PSSetConstantBuffers(0, 1, buffers);
+    if (!grassStats.nextLog)
+    {
+        char line[160];
+        std::snprintf(line, sizeof(line), "Started drawing distant grass in %d bands to %.0f m.", bands,
+            kGrassFirstBand * static_cast<float>(1 << last));
+        Write(line);
+        grassStats.nextLog = GetTickCount64() + kGrassLogInterval;
+    }
+}
+
 void DrawAtmosphere(Resources& current, const View& view, ID3D10RenderTargetView* back, ID3D10Texture2D* backTexture,
                     const D3D10_TEXTURE2D_DESC& backDesc)
 {
@@ -1661,6 +2032,12 @@ void DrawAtmosphere(Resources& current, const View& view, ID3D10RenderTargetView
     const auto buffer = current.constants.Get();
     device->PSSetConstantBuffers(0, 1, &buffer);
     const auto image = current.view.Get();
+    if (current.grassVertex && view.origin[1] > kSeaLevel)
+    {
+        SetConstants(current, constants);
+        DrawGrass(current, view, back);
+        CopyBack(current, backTexture, backDesc);
+    }
     if (current.bounce)
     {
         // Bounce strength per setting.

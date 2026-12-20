@@ -1666,6 +1666,100 @@ Shot Panau(const char* name, Float3 camera, Float3 target, const char* light)
     return setting;
 }
 
+/// <summary>Bakes the world water map from the installed game once.</summary>
+bool BakePanau()
+{
+    if (!panau.texels.empty())
+        return true;
+    std::string error;
+    if (graphics::watermap::Bake(JC2_GAME, panau, error))
+        return true;
+    std::printf("  Could not bake the water map: %s.\n", error.c_str());
+    return false;
+}
+
+/// <summary>Writes two images side by side, and a crop of both at twice the size below them.</summary>
+void WritePair(const std::string& path, const std::vector<float>& before, const std::vector<float>& after, UINT cropX,
+    UINT cropY)
+{
+    constexpr UINT kCropWidth = kWidth / 2, kCropHeight = kHeight / 4;
+    const UINT width = kWidth * 2, height = kHeight + kCropHeight * 2;
+    std::vector<float> image(static_cast<size_t>(width) * height * 4);
+    for (UINT y = 0; y < kHeight; ++y)
+    {
+        std::copy_n(&before[y * kWidth * 4], kWidth * 4, &image[y * width * 4]);
+        std::copy_n(&after[y * kWidth * 4], kWidth * 4, &image[y * width * 4 + kWidth * 4]);
+    }
+    for (UINT y = 0; y < kCropHeight * 2; ++y)
+        for (UINT x = 0; x < width; ++x)
+        {
+            const auto& source = x < kCropWidth * 2 ? before : after;
+            const UINT sx = cropX + (x % (kCropWidth * 2)) / 2, sy = cropY + y / 2;
+            std::copy_n(&source[(static_cast<size_t>(sy) * kWidth + sx) * 4], 4,
+                &image[(static_cast<size_t>(kHeight + y) * width + x) * 4]);
+        }
+    WriteImage(path, image, width);
+}
+
+/// <summary>Distant grass grows on the grassy land between the game's own grass and the setting's reach, and nowhere
+/// past it. Writes each shot without and with the grass side by side.</summary>
+/// <remarks>Shots stand on grassland in the game's world with Height Fog on in both images. The grass may change no
+/// pixel past 1 km and must change a visible share of the land between 50 and 700 m, by more than 1% of its
+/// brightness.</remarks>
+int RenderDistantGrass(const char* folder)
+{
+    if (!BakePanau())
+        return 1;
+    int failures = 0;
+    graphics::SetCloudClock(37.0f);
+    // A grassy plateau in the south east, looking west north west across 800 m of gentle land.
+    const Float3 standing{6088.0f, 0, -8888.0f};
+    const Float3 eye{standing.x, PanauHeight(standing.x, standing.z) + 1.8f, standing.z};
+    const Float3 ahead{-0.924f, 0, 0.383f};
+    const Float3 target{eye.x + ahead.x * 400.0f, PanauHeight(eye.x + ahead.x * 400.0f, eye.z + ahead.z * 400.0f), eye.z + ahead.z * 400.0f};
+    const Float3 aerial{eye.x - ahead.x * 120.0f, eye.y + 60.0f, eye.z - ahead.z * 120.0f};
+    const Shot shots[] = {Panau("grass-standing", eye, target, "midday"), Panau("grass-sunset", eye, target, "sunset"),
+        Panau("grass-aerial", aerial, target, "midday"), Panau("grass-overcast", eye, target, "overcast")};
+    for (const auto& setting : shots)
+    {
+        graphics::SceneFilters chosen{};
+        chosen.fog = 2;
+        auto plain = Prepare(setting);
+        DrawWater(setting, plain, false);
+        const auto before = DrawScene(setting, plain, chosen);
+        chosen.distantGrass = 3;
+        auto grown = Prepare(setting);
+        DrawWater(setting, grown, false);
+        const auto after = DrawScene(setting, grown, chosen);
+        if (before.empty() || after.size() != before.size())
+        {
+            ++failures;
+            continue;
+        }
+        // Distance per pixel from the linear depth of the plain frame.
+        const auto depth = Read(plain.linear.texture.Get());
+        size_t mid = 0, midChanged = 0, beyond = 0, beyondChanged = 0;
+        for (size_t i = 0; i < before.size() / 4; ++i)
+        {
+            const float d = depth[i];
+            const bool changed = std::fabs(Luma(&after[i * 4]) - Luma(&before[i * 4])) > 0.01f * Luma(&before[i * 4]) + 0.001f;
+            if (d > 50.0f && d < 700.0f)
+                ++mid, midChanged += changed;
+            else if (d > 1000.0f && d < 20000.0f)
+                ++beyond, beyondChanged += changed;
+        }
+        const float share = mid ? static_cast<float>(midChanged) / mid : 0.0f;
+        std::printf("  %s: distant grass changes %.1f%% of the land between 50 and 700 m and %zu pixels past 1 km.\n",
+            setting.name, share * 100.0f, beyondChanged);
+        failures += share > 0.05f && beyondChanged == 0 ? 0 : 1;
+        if (folder)
+            WritePair(std::string(folder) + "/" + (setting.name + 6) + ".bmp", before, after, kWidth / 4,
+                kHeight / 2);
+    }
+    graphics::SetCloudClock(-1.0f);
+    return failures;
+}
+
 /// <summary>Wake constants for a source at head moving along heading at speed in metres per second.</summary>
 /// <remarks>Sixteen samples a quarter second apart, as the wake tracker keeps them.</remarks>
 std::vector<float> Trail(Float3 head, Float3 heading, float speed, float halfWidth)
@@ -1752,12 +1846,8 @@ int WaterMean(const Shot& setting, const char* folder, float (&mean)[3], float& 
 /// is less colourful than at midday.</remarks>
 int RenderPanau(const char* folder)
 {
-    std::string error;
-    if (!graphics::watermap::Bake(JC2_GAME, panau, error))
-    {
-        std::printf("  Could not bake the water map: %s.\n", error.c_str());
+    if (!BakePanau())
         return 1;
-    }
     size_t water = 0, open = 0;
     for (size_t i = 0; i < panau.texels.size() / 4; ++i)
         water += panau.texels[i * 4] < 200.0f, open += panau.texels[i * 4] < 200.0f && panau.texels[i * 4 + 2] <= 0.0f;
@@ -1880,6 +1970,11 @@ int main(int argc, char** argv)
     std::printf("  Water textures from %s.\n", chosen.string().c_str());
     if (!InstallGameWater(chosen))
         return 5;
+    // SHOWCASE_ONLY=grass renders the distant grass shots alone.
+    char only[16]{};
+    GetEnvironmentVariableA("SHOWCASE_ONLY", only, sizeof(only));
+    if (!std::strcmp(only, "grass"))
+        return RenderDistantGrass(folder) ? 1 : 0;
     int failures = 0;
     failures += OffshoreTaller();
     failures += FoamAtWaterline(folder);
@@ -1896,6 +1991,7 @@ int main(int argc, char** argv)
     failures += RenderFlash(folder);
     failures += Turn(RainOnBeach(), folder) + Turn(Sandstorm(), folder);
     failures += RenderPanau(folder);
+    failures += RenderDistantGrass(folder);
     std::printf(failures ? "Showcase failed.\n" : "Water and precipitation behave.\n");
     waterPack.reset();
     return failures ? 1 : 0;
