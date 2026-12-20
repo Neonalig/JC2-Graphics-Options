@@ -638,8 +638,12 @@ Output main(Surface input)
     gradient += RainRings(input.foamUv.xy, rain, clock) * saturate(1.5 - footprint * 10.0);
     float3 normal = normalize(float3(-gradient, max(sea.lift, 0.2)));
 
-    // Roughness from the wind, the rain and the slopes too fine for the pixel.
+    // Roughness from the wind, the rain and the slopes too fine for the pixel: the waves the pixel lost and the spread
+    // of normals across it, so distant glints widen into a soft path instead of streaking.
+    float3 normalSpread = fwidth(normal);
+    float variance = dot(normalSpread, normalSpread);
     float roughness = saturate(0.05 + 0.07 * storm + 0.2 * rain + sqrt(sea.lost) * 0.8 + saturate(distance / 4000.0) * 0.12);
+    roughness = sqrt(saturate(roughness * roughness + min(variance * 0.5, 0.1)));
 
     // Water body: refracted bed, absorbed and scattered along the path through the water.
     float2 screen = input.position.xy * globals[8].zw;
@@ -671,7 +675,7 @@ Output main(Surface input)
     // Inland water carries silt: it absorbs several times faster and scatters green-brown.
     float inland = max(channel, still);
     float turbidity = lerp(1.6, 3.5, inland);
-    float3 transmit = exp2(-path * globals[14].w * turbidity * lerp(float3(2.4, 1.0, 0.65), float3(1.0, 1.2, 1.8), inland));
+    float3 transmit = exp2(-path * globals[14].w * turbidity * lerp(float3(3.5, 1.0, 0.7), float3(1.0, 1.2, 1.8), inland));
     float waterLuma = dot(globals[14].xyz, kLuma);
     float3 shallow = lerp(float3(0.24, 0.72, 0.62), float3(0.55, 0.6, 0.38), inland) * waterLuma * 1.3;
     float3 deep = lerp(float3(0.03, 0.16, 0.3), float3(0.3, 0.34, 0.2), inland) * waterLuma;
@@ -712,25 +716,31 @@ Output main(Surface input)
     float sunFresnel = 0.02 + 0.98 * pow(1.0 - saturate(dot(eye, halfway)), 5.0);
     float3 glint = material[0].xyz * min(a2 / (3.14159 * spread * spread) * visibility * sunFresnel * nl, 8.0) * clear;
 
-    // Foam: whitecaps where crests bunch up, a band that washes in from the waterline, river bank streaks and wakes.
+    // Foam: clumped whitecaps, lace that washes in to the waterline, river bank streaks and wakes.
     float breakup = foam.Sample(foamSampler, input.foamUv.xy * 0.21).y * 0.6 + foam.Sample(foamSampler, input.foamUv.xy * 0.067 + 0.3).y * 0.6;
-    // Whitecaps break where crests fold over, in patches that come and go across the sea.
-    float patches = foam.Sample(foamSampler, input.foamUv.xy * 0.0093 + 0.61).y;
-    float whitecap = saturate((input.rest.w - lerp(0.55, 0.12, storm)) * 3.0) * smoothstep(0.35, 0.85, breakup) *
-        smoothstep(0.3, 0.7, patches + 0.3 * storm);
-    // Gales draw old foam out in faint streaks along the wind.
+    // Whitecaps: clumps drawn out along the wind that cover more of the sea offshore and as the wind rises, on the
+    // upper half of the waves, with a ragged texture that thins out where the cover is light.
     float2 downwind = oceanWind.xy, crosswind = float2(-oceanWind.y, oceanWind.x);
-    float gust = foam.Sample(foamSampler, float2(dot(input.foamUv.xy, downwind) * 0.012, dot(input.foamUv.xy, crosswind) * 0.15)).y;
-    whitecap = max(whitecap, smoothstep(0.6, 0.95, gust) * smoothstep(0.5, 0.8, patches) * saturate(storm * 1.5 - 0.6) * 0.35);
-    float swash = 0.5 + 0.5 * sin(below * 6.0 + clock * 0.785398);
-    float shoreBand = exp(-below / lerp(0.35, 0.9, storm));
-    float shoreFoam = shoreBand * saturate(breakup * 1.3 + 0.2) * lerp(0.6, 1.0, swash);
-    float waterline = saturate(1.0 - below / 0.06);
+    float2 windUv = float2(dot(input.foamUv.xy, downwind), dot(input.foamUv.xy, crosswind));
+    float clumps = foam.Sample(foamSampler, windUv * float2(0.006, 0.016) + 0.61).y * 0.7 +
+        foam.Sample(foamSampler, windUv * float2(0.017, 0.041) + 0.23).y * 0.5;
+    float offshore = saturate(waterDepth / 12.0) * (1.0 - channel);
+    float cover = saturate(storm * 1.2 - 0.1) * offshore * 0.9;
+    float crestZone = smoothstep(0.45, 0.8, input.rest.z * 0.5 + 0.5) * (0.6 + 0.4 * saturate(input.rest.w * 2.0));
+    float whitecap = smoothstep(1.0 - cover, 1.0 - cover + 0.25, clumps * crestZone);
+    whitecap *= smoothstep(1.0 - whitecap, 1.0 - whitecap + 0.35, breakup);
+    // Shore foam: fronts that run up the shelving bed to the waterline, torn into lace by the foam texture, thinning
+    // where the cover is light. The fronts and the waterline share one depth term, so the foam never parts from the edge.
+    float lace = foam.Sample(foamSampler, input.foamUv.xy * 0.37 + 0.13).y * 0.55 + breakup * 0.5;
+    float front = 0.5 + 0.5 * sin(below * lerp(6.0, 3.5, storm) + clock * 1.1);
+    float shoreBand = exp(-below / lerp(0.8, 1.6, storm));
+    float shoreCover = shoreBand * shoreBand * (0.3 + 0.7 * front * front) + saturate(1.0 - below / 0.5);
+    float shoreFoam = smoothstep(1.0 - shoreCover, 1.45 - shoreCover, lace);
     float2 across = float2(-flow.y, flow.x);
     float streak = foam.Sample(foamSampler, float2(dot(input.foamUv.xy, flow) * 0.05 - frac(clock * 0.0625) * 2.0,
         dot(input.foamUv.xy, across) * 0.2)).y;
     float riverFoam = channel * smoothstep(0.6, 1.0, streak) * exp(-below / 0.8) * 0.7;
-    float foamAmount = saturate(max(max(whitecap, shoreFoam), max(waterline, riverFoam)));
+    float foamAmount = saturate(max(max(whitecap, shoreFoam), riverFoam));
     foamAmount = max(foamAmount, wakeFoam * smoothstep(0.1, 0.7, wakeFoam * (0.6 + breakup * 0.5)));
     // Foam is lit by the sun and by the whole sky above it.
     float3 skyLight = reflection.SampleLevel(reflectionSampler, input.projected.xy / input.projected.z, 8.0).rgb;
