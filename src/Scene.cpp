@@ -21,7 +21,13 @@ using Microsoft::WRL::ComPtr;
 // CRenderEngine vtable 0xF22B84, slot 11. The frame function calls it only when a 3D scene renders.
 constexpr DWORD kEngineScenePasses = 0xB22BB0;
 constexpr UINT kSkyWidth = 64, kSkyHeight = 32, kSkyLastMip = 6;
-constexpr ULONGLONG kSkyLogInterval = 10000;
+constexpr ULONGLONG kSkyLogInterval = 10000, kPrecipitationLogInterval = 30000;
+
+/// <summary>Constants for one precipitation draw, laid out as the Precipitation constant buffer.</summary>
+struct alignas(16) PrecipitationConstants
+{
+    float box[4], drift[4], motion[4], look[4], tint[4], lift[4];
+};
 
 // FXAA after Timothy Lottes' FXAA 3.11 quality algorithm. CAS after AMD FidelityFX CAS (MIT): reads the 3x3
 // neighbourhood and sharpens less where local contrast is already high, so edges do not ring.
@@ -516,6 +522,244 @@ float4 ShaftCompositeMain(float4 position : SV_Position) : SV_Target
     float light = shafts.SampleLevel(linearClamp, uv, 0) * reach * reach;
     return float4(light * sunColor.rgb * sunColor.w * sunScreen.z * sunDirection.w, 0.0);
 }
+// Precipitation. Particles live on a lattice that drifts with the weather and wraps around a box centred on the camera,
+// so they keep their world positions as the camera moves. Each draws as a capsule along its motion over the shutter
+// time, at least a pixel wide with its opacity scaled by the share of the pixel it covers.
+cbuffer Precipitation : register(b1)
+{
+    float4 particleBox;    // half width and height in metres, particle count, kind
+    float4 particleDrift;  // lattice offset in metres, clock in seconds modulo 256
+    float4 particleMotion; // velocity relative to the camera in m/s, shutter in seconds
+    float4 particleLook;   // size in metres, opacity, splash life in seconds, pixels per metre at 1 m
+    float4 particleTint;   // albedo, turbulence in metres
+    float4 particleLift;   // box centre above the camera as a share of its height, sheet fall offsets
+};
+
+static const float kTau = 6.2831853;
+static const float kRain = 0.0, kSnow = 1.0, kSplash = 4.0;
+
+uint3 Pcg3(uint3 v)
+{
+    v = v * 1664525u + 1013904223u;
+    v.x += v.y * v.z;
+    v.y += v.z * v.x;
+    v.z += v.x * v.y;
+    v ^= v >> 16u;
+    v.x += v.y * v.z;
+    v.y += v.z * v.x;
+    v.z += v.x * v.y;
+    return v;
+}
+
+float3 Random3(uint a, uint b)
+{
+    return float3(Pcg3(uint3(a, b, a ^ 0x9E3779B9u)) >> 8u) * (1.0 / 16777216.0);
+}
+
+float4 ToClip(float3 world)
+{
+    float3 d = world - cameraOrigin.xyz;
+    float3 v = float3(dot(d, cameraRight.xyz), dot(d, cameraUp.xyz), dot(d, cameraBack.xyz));
+    return float4(v.x * projection.x + v.z * projection.z, v.y * projection.y + v.z * projection.w,
+        v.z * depthTerms.x + depthTerms.z, v.z * depthTerms.y + depthTerms.w);
+}
+
+// Sky light and sun light on a small particle seen along a ray, with forward scattering towards the sun.
+float3 ParticleLight(float3 ray)
+{
+    float scatter = Phase(dot(ray, sunDirection.xyz), 0.6) * 12.566371;
+    return HazeColor() + sunColor.rgb * sunDirection.w * (0.3 + 0.25 * scatter);
+}
+
+struct Particle
+{
+    float4 position : SV_Position;
+    float4 color : COLOR0;
+    float4 shape : TEXCOORD0; // across and along the capsule in pixels, its length and radius
+    float3 extra : TEXCOORD1; // view distance, splash age, spin
+};
+
+Particle Hidden()
+{
+    Particle output = (Particle)0;
+    output.position = float4(0.0, 0.0, 0.0, -1.0);
+    return output;
+}
+
+Particle ParticleVertex(uint id : SV_VertexID)
+{
+    static const float2 kCorners[6] = {float2(-1, -1), float2(1, -1), float2(-1, 1), float2(-1, 1), float2(1, -1),
+        float2(1, 1)};
+    uint index = id / 6u;
+    float2 corner = kCorners[id % 6u];
+    float kind = particleBox.w;
+    float3 seed = Random3(index, (uint)kind);
+    float fade = saturate(particleBox.z - index);
+    float size = particleLook.x * lerp(0.6, 1.4, seed.y);
+    float3 motion = particleMotion.xyz * particleMotion.w;
+    float3 world;
+    float age = 0.0;
+    [branch]
+    if (kind == kSplash)
+    {
+        // A fresh spot on screen every life, kept where the ground faces up within 30 m.
+        float life = particleDrift.w / particleLook.z + seed.x;
+        age = frac(life);
+        float2 uv = Random3(index, (uint)floor(life) * 7u + 5u).xy;
+        float depth = DepthAt(uv);
+        if (IsSky(depth) || depth > 30.0)
+            return Hidden();
+        float2 texel = 2.0 / sizes.zw;
+        float3 here = ViewOffset(uv, depth);
+        float3 across = ViewOffset(uv + float2(texel.x, 0.0), DepthAt(uv + float2(texel.x, 0.0))) - here;
+        float3 down = ViewOffset(uv + float2(0.0, texel.y), DepthAt(uv + float2(0.0, texel.y))) - here;
+        if (abs(normalize(cross(across, down)).y) < 0.8)
+            return Hidden();
+        world = cameraOrigin.xyz + here;
+        size *= 0.5 + age;
+        motion = float3(0.0, -size * (1.0 - age), 0.0);
+        fade *= 1.0 - age;
+    }
+    else
+    {
+        float3 extent = float3(2.0 * particleBox.x, particleBox.y, 2.0 * particleBox.x);
+        float3 centre = cameraOrigin.xyz + float3(0.0, particleLift.x * particleBox.y, 0.0);
+        float3 offset = (frac((seed * extent + particleDrift.xyz - centre) / extent + 0.5) - 0.5) * extent;
+        // Turbulence at whole turns of the clock, so it never jumps when the clock wraps.
+        float3 phase = Random3(index, 99u);
+        float3 rate = floor(phase * 24.0 + 12.0) * (kTau / 256.0);
+        offset += particleTint.w * float3(sin(particleDrift.w * rate.x + phase.y * kTau),
+            0.3 * sin(particleDrift.w * rate.y + phase.z * kTau), cos(particleDrift.w * rate.z + phase.x * kTau));
+        float3 edge = saturate((1.0 - abs(offset) / (0.5 * extent)) * 4.0);
+        fade *= edge.x * edge.y * edge.z;
+        world = centre + offset;
+    }
+    float4 head = ToClip(world), tail = ToClip(world - motion);
+    if (head.w < 0.3 || tail.w < 0.3 || fade <= 0.0)
+        return Hidden();
+    float2 scale = 0.5 * sizes.xy;
+    float2 a = tail.xy / tail.w * scale, b = head.xy / head.w * scale;
+    float span = length(b - a);
+    float2 axis = span > 1e-3 ? (b - a) / span : float2(0.0, 1.0);
+    float2 side = float2(-axis.y, axis.x);
+    float pixels = size * particleLook.w / head.w;
+    // Snowflakes close to the lens fall out of focus: larger, softer and fainter.
+    float blur = kind == kSnow ? max(1.2 - head.w, 0.0) * 5.0 : 0.0;
+    float radius = 0.5 * max(pixels, 1.0) + 0.5 + blur;
+    float focus = (0.5 * max(pixels, 1.0) + 0.5) / radius;
+    float2 pixel = lerp(a, b, corner.y * 0.5 + 0.5) + (axis * corner.y + side * corner.x) * radius;
+    Particle output;
+    output.position = float4(pixel / scale, 0.5, 1.0);
+    output.shape = float4(corner.x * radius, (corner.y * 0.5 + 0.5) * span + corner.y * radius, span, radius);
+    output.extra = float3(lerp(tail.w, head.w, corner.y * 0.5 + 0.5), age, seed.z * kTau + particleDrift.w * (seed.x - 0.5));
+    float3 ray = normalize(world - cameraOrigin.xyz);
+    output.color = float4(particleTint.rgb * ParticleLight(ray),
+        particleLook.y * fade * saturate(pixels) * focus * focus);
+    return output;
+}
+
+float4 ParticlePixel(Particle input) : SV_Target
+{
+    float kind = particleBox.w;
+    float radius = input.shape.w;
+    float along = clamp(input.shape.y, 0.0, input.shape.z);
+    float2 local = float2(input.shape.x, input.shape.y - along);
+    float edge = saturate(1.0 - length(local) / radius);
+    float alpha = edge * edge * (3.0 - 2.0 * edge);
+    float3 color = input.color.rgb;
+    float2 uv = input.position.xy / sizes.xy;
+    float scene = DepthAt(uv);
+    if (kind == kRain)
+    {
+        // Drops refract the scene behind them and brighten it with the sky light they catch.
+        float3 behind = image.SampleLevel(linearClamp, uv - local / sizes.xy * 4.0, 0).rgb;
+        color = lerp(behind * 1.2, color, 0.5);
+    }
+    if (kind == kSnow && radius > 2.5)
+    {
+        float angle = atan2(local.y, local.x) + input.extra.z;
+        alpha *= 0.8 + 0.2 * cos(6.0 * angle);
+    }
+    float soft = 0.3;
+    if (kind == kSplash)
+    {
+        // A crown: a ring of spray, hollow in the middle, sitting on the ground.
+        float u = input.shape.x / radius;
+        alpha *= 1.0 - 0.8 * exp(-u * u * 6.0 * (0.3 + input.extra.y));
+        color *= 1.2;
+        scene += 0.3;
+    }
+    alpha *= input.color.a * saturate((scene - input.extra.x) / soft);
+    return float4(color, alpha);
+}
+
+// Rain beyond the particles: streak sheets on three cylinders around the camera, snow as falling dots, and blowing
+// dust as wisps that drift with the wind. particleBox holds rain, snow and dust intensity, particleMotion the wind.
+float4 SheetMain(float4 position : SV_Position) : SV_Target
+{
+    float2 uv = position.xy / sizes.xy;
+    float depth = DepthAt(uv);
+    float sceneDistance = IsSky(depth) ? 1e6 : length(ViewOffset(uv, depth));
+    float3 ray = ViewRay(uv);
+    float flat = length(ray.xz);
+    // The cylinders stretch their streaks and dots when seen from far above or below.
+    float upright = smoothstep(0.6, 0.9, flat);
+    float angle = atan2(ray.z, ray.x);
+    float2 tangent = float2(-sin(angle), cos(angle));
+    float windAround = dot(particleMotion.xy, tangent);
+    float pixel = 2.0 / (projection.y * sizes.y);
+    float3 light = ParticleLight(ray);
+    float3 sum = 0;
+    float alpha = 0;
+    [unroll]
+    for (int i = 0; i < 3; ++i)
+    {
+        float distance = 16.0 * pow(2.2, i);
+        float reach = distance / max(flat, 1e-3);
+        float visible = upright * saturate((sceneDistance - reach) / (0.3 * reach));
+        float height = ray.y * reach;
+        float around = angle * distance;
+        float width = pixel * reach;
+        float a = 0.0;
+        float3 c = light;
+        if (particleBox.x > 0.0)
+        {
+            // Streaks lean with the wind across the view: 9 m/s down against the wind around the cylinder.
+            float spacing = 0.009 * distance, cell = 30.0 * spacing;
+            float2 coord = float2(around - height * windAround / 9.0, height + particleLift.y + i * 3.1);
+            float column = floor(coord.x / spacing);
+            float offset = Hash(float3(column, i, 1.0)), start = Hash(float3(column, i, 2.0));
+            float x = (frac(coord.x / spacing) - 0.2 - 0.6 * offset) * spacing;
+            float thickness = max(0.002, width * 0.7);
+            float segment = frac(coord.y / cell + start);
+            float streak = saturate(1.0 - abs(segment - 0.5) / (0.36 / cell));
+            a += exp(-x * x / (thickness * thickness)) * streak * (0.003 / thickness) * particleBox.x * 2.5;
+        }
+        if (particleBox.y > 0.0)
+        {
+            float spacing = 0.03 * distance;
+            float2 coord = float2(around - height * windAround / 1.0, height + particleLift.z + i * 5.3) / spacing;
+            float2 cellIndex = floor(coord);
+            float2 at = float2(Hash(float3(cellIndex, i + 4.0)), Hash(float3(cellIndex, i + 8.0)));
+            float r = length((frac(coord) - 0.2 - 0.6 * at) * spacing);
+            float flake = max(0.01, width * 0.8);
+            a += exp(-r * r / (flake * flake)) * min(0.012 / flake, 1.0) * particleBox.y * 1.2;
+        }
+        if (particleBox.z > 0.0)
+        {
+            float3 p = float3((around - particleLift.w * sign(windAround) * min(abs(windAround) / 10.0, 1.0)) / 9.0,
+                height / 3.0, i * 7.31);
+            float wisp = saturate(Fbm(p, 3) * 1.8 - 0.55);
+            float dust = wisp * particleBox.z * 0.3;
+            c = lerp(c, particleTint.rgb * light, saturate(dust / max(a + dust, 1e-4)));
+            a += dust;
+        }
+        a = saturate(a * visible);
+        sum = sum * (1.0 - a) + c * a;
+        alpha = alpha * (1.0 - a) + a;
+    }
+    return float4(alpha > 0.0 ? sum / alpha : light, alpha);
+}
 )";
 
 struct Target
@@ -529,12 +773,13 @@ struct Resources
 {
     ComPtr<ID3D10Device> device;
     ComPtr<ID3D10VertexShader> vertex;
+    ComPtr<ID3D10VertexShader> particleVertex;
     ComPtr<ID3D10PixelShader> fxaa, sharpen, sky, history, fog, shaftMask, shaftBlur, shaftComposite, cloud,
-        cloudComposite, bounceGather, bounce;
+        cloudComposite, bounceGather, bounce, particle, sheet;
     ComPtr<ID3D10RasterizerState> raster;
     ComPtr<ID3D10SamplerState> sampler;
     ComPtr<ID3D10BlendState> blend, add, over;
-    ComPtr<ID3D10Buffer> constants;
+    ComPtr<ID3D10Buffer> constants, precipitation;
     ComPtr<ID3D10StateBlock> state;
     ComPtr<ID3D10Texture2D> copy;
     ComPtr<ID3D10ShaderResourceView> view;
@@ -648,7 +893,10 @@ bool Initialize(Resources& next, ID3D10Device* device)
     constants.BindFlags = D3D10_BIND_CONSTANT_BUFFER;
     constants.CPUAccessFlags = D3D10_CPU_ACCESS_WRITE;
     D3D10_STATE_BLOCK_MASK mask{};
-    const bool fog = filters.fog > 0 || filters.clouds > 0, shafts = filters.sunShafts > 0;
+    const bool fog = filters.fog > 0 || filters.clouds > 0 || filters.precipitation > 0, shafts = filters.sunShafts > 0;
+    ComPtr<ID3DBlob> particleCode;
+    D3D10_BUFFER_DESC particleConstants = constants;
+    particleConstants.ByteWidth = sizeof(PrecipitationConstants);
     if (!Compile("VertexMain", "vs_4_0", macros, &vertexCode) ||
         FAILED(device->CreateVertexShader(vertexCode->GetBufferPointer(), vertexCode->GetBufferSize(), &next.vertex)) ||
         (filters.antiAliasing > 0 && !CreatePixel(device, "FxaaMain", macros, &next.fxaa)) ||
@@ -670,6 +918,13 @@ bool Initialize(Resources& next, ID3D10Device* device)
         (filters.bounce > 0 && (!CreatePixel(device, "BounceGatherMain", macros, &next.bounceGather) ||
                                 !CreatePixel(device, "BounceMain", macros, &next.bounce) ||
                                 (!next.add && !CreateBlend(device, D3D10_BLEND_ONE, D3D10_BLEND_ONE, &next.add)))) ||
+        (filters.precipitation > 0 &&
+            (!Compile("ParticleVertex", "vs_4_0", macros, &particleCode) ||
+             FAILED(device->CreateVertexShader(particleCode->GetBufferPointer(), particleCode->GetBufferSize(),
+                 &next.particleVertex)) ||
+             !CreatePixel(device, "ParticlePixel", macros, &next.particle) ||
+             !CreatePixel(device, "SheetMain", macros, &next.sheet) ||
+             FAILED(device->CreateBuffer(&particleConstants, nullptr, &next.precipitation)))) ||
         (filters.Atmosphere() && FAILED(device->CreateBuffer(&constants, nullptr, &next.constants))) ||
         FAILED(device->CreateRasterizerState(&raster, &next.raster)) ||
         FAILED(device->CreateSamplerState(&sampler, &next.sampler)) || FAILED(D3D10StateBlockMaskEnableAll(&mask)) ||
@@ -828,6 +1083,160 @@ void LogSky(const View& view, const AtmosphereConstants& constants)
 
 float cloudClock = -1.0f;
 
+/// <summary>One kind of precipitation particle and the box of air around the camera it fills.</summary>
+/// <remarks>
+/// Sizes and the box are in metres, density in particles per cubic metre at full intensity, speeds in m/s and the
+/// shutter in seconds. windShare is the share of the wind speed the particles drift with. lift raises the box centre
+/// above the camera as a share of its height.
+/// </remarks>
+struct ParticleKind
+{
+    const char* name;
+    float halfWidth, height, lift, density, fall, windShare, size, opacity, shutter, turbulence;
+    float albedo[3];
+};
+
+// Rain, snow, dust motes, blowing dust streaks and splashes, in the order of the shader's kinds. Splashes use the
+// density as candidate spots per frame per unit of rain and the shutter as their life.
+constexpr ParticleKind kKinds[] = {
+    {"rain drops", 18.0f, 22.0f, 0.25f, 0.5f, 9.0f, 0.6f, 0.004f, 0.7f, 0.05f, 0.0f, {1.0f, 1.0f, 1.0f}},
+    {"snowflakes", 22.0f, 18.0f, 0.2f, 0.4f, 1.0f, 0.8f, 0.012f, 0.9f, 0.006f, 0.35f, {0.95f, 0.97f, 1.0f}},
+    {"dust motes", 12.0f, 8.0f, 0.1f, 3.0f, 0.3f, 1.0f, 0.0015f, 0.7f, 0.03f, 0.15f, {0.80f, 0.63f, 0.43f}},
+    {"dust streaks", 25.0f, 4.0f, -0.3f, 0.05f, 0.1f, 1.25f, 0.02f, 0.1f, 0.18f, 0.4f, {0.80f, 0.63f, 0.43f}},
+    {"splashes", 0.0f, 0.0f, 0.0f, 1500.0f, 0.0f, 0.0f, 0.1f, 0.6f, 0.25f, 0.0f, {1.0f, 1.0f, 1.0f}},
+};
+constexpr float kSplash = 4.0f;
+// Sheet fall offsets wrap at this many metres, a few minutes of fall.
+constexpr double kSheetPeriod = 4096.0;
+
+struct PrecipitationState
+{
+    double drift[std::size(kKinds)][3]{};
+    double sheets[3]{};
+    ULONGLONG tick{};
+    float origin[3]{};
+    ULONGLONG nextLog{};
+    bool started{};
+};
+PrecipitationState precipitationState;
+
+double Wrapped(double value, double period)
+{
+    const double wrapped = std::fmod(value, period);
+    return wrapped < 0.0 ? wrapped + period : wrapped;
+}
+
+/// <summary>Draws rain, snow and blowing dust over the scene, lit by the horizon sky and the sun.</summary>
+/// <remarks>
+/// Advances the particle drift by the time since the last frame. The camera's own motion streaks the particles.
+/// </remarks>
+void DrawPrecipitation(Resources& current, const View& view, ID3D10RenderTargetView* back, ID3D10Texture2D* backTexture, const D3D10_TEXTURE2D_DESC& backDesc,
+    ID3D10ShaderResourceView* horizon)
+{
+    auto& state = precipitationState;
+    const auto weather = CurrentWeather(gameImage);
+    const float total = std::clamp(weather.precipitation, 0.0f, 1.0f);
+    const float snow = total * weather.snowShare, dust = total * weather.dustShare;
+    const float rain = std::max(total - snow - dust, 0.0f);
+    const float intensity[] = {rain, snow, dust, dust, rain};
+    const ULONGLONG now = GetTickCount64();
+    const float seconds = state.tick ? std::min(static_cast<float>(now - state.tick) / 1000.0f, 0.1f) : 0.0f;
+    float camera[3]{};
+    for (int i = 0; i < 3; ++i)
+        camera[i] = seconds > 0.0f ? (view.origin[i] - state.origin[i]) / seconds : 0.0f;
+    // A jump of more than 150 m/s is a teleport, not motion to streak.
+    if (std::hypot(camera[0], camera[1], camera[2]) > 150.0f)
+        camera[0] = camera[1] = camera[2] = 0.0f;
+    state.tick = now;
+    std::copy(view.origin, view.origin + 3, state.origin);
+    const float wind[2]{weather.windDirection[0] * weather.windSpeed, weather.windDirection[1] * weather.windSpeed};
+    const float clock = static_cast<float>(now % 256000ull) / 1000.0f;
+    for (size_t k = 0; k < std::size(kKinds); ++k)
+    {
+        const auto& kind = kKinds[k];
+        const double velocity[3]{wind[0] * kind.windShare, -kind.fall, wind[1] * kind.windShare};
+        const double extent[3]{2.0 * kind.halfWidth, kind.height, 2.0 * kind.halfWidth};
+        for (int i = 0; i < 3; ++i)
+            state.drift[k][i] = extent[i] > 0.0 ? Wrapped(state.drift[k][i] + velocity[i] * seconds, extent[i]) : 0.0;
+    }
+    state.sheets[0] = Wrapped(state.sheets[0] - kKinds[0].fall * seconds, kSheetPeriod);
+    state.sheets[1] = Wrapped(state.sheets[1] - kKinds[1].fall * seconds, kSheetPeriod);
+    state.sheets[2] = Wrapped(state.sheets[2] + weather.windSpeed * seconds, kSheetPeriod);
+    if (total <= 0.0f)
+    {
+        state.started = false;
+        return;
+    }
+    auto* device = current.device.Get();
+    const float pixelsPerMetre = view.projection[5] * static_cast<float>(backDesc.Height) * 0.5f;
+    UINT counts[std::size(kKinds)]{};
+    for (size_t k = 0; k < std::size(kKinds); ++k)
+    {
+        const auto& kind = kKinds[k];
+        const float volume = kind.halfWidth > 0.0f ? 4.0f * kind.halfWidth * kind.halfWidth * kind.height : 1.0f;
+        counts[k] = static_cast<UINT>(std::ceil(intensity[k] * kind.density * volume));
+    }
+    if (!state.started || now >= state.nextLog)
+    {
+        char line[256];
+        std::snprintf(line, sizeof(line), "%s: rain %.2f, snow %.2f, dust %.2f, wind %.1f m/s; %u rain drops, %u snowflakes, "
+            "%u dust motes, %u dust streaks, %u splash spots.", state.started ? "Drawing precipitation" :
+            "Started drawing the enhanced precipitation", rain, snow, dust, weather.windSpeed, counts[0], counts[1],
+            counts[2], counts[3], counts[4]);
+        Write(line);
+        state.started = true;
+        state.nextLog = now + kPrecipitationLogInterval;
+    }
+    CopyBack(current, backTexture, backDesc);
+    const auto set = [&](const PrecipitationConstants& constants) {
+        void* data{};
+        if (SUCCEEDED(current.precipitation->Map(D3D10_MAP_WRITE_DISCARD, 0, &data)))
+        {
+            std::memcpy(data, &constants, sizeof(constants));
+            current.precipitation->Unmap();
+        }
+    };
+    ID3D10Buffer* const buffers[] = {current.constants.Get(), current.precipitation.Get()};
+    device->VSSetConstantBuffers(0, 2, buffers);
+    device->PSSetConstantBuffers(0, 2, buffers);
+    PrecipitationConstants sheet{{rain, snow, dust, 0.0f}, {0.0f, 0.0f, 0.0f, clock}, {wind[0], wind[1], 0.0f, 0.0f}, {},
+        {kKinds[2].albedo[0], kKinds[2].albedo[1], kKinds[2].albedo[2], 0.0f},
+        {0.0f, static_cast<float>(state.sheets[0]), static_cast<float>(state.sheets[1]), static_cast<float>(state.sheets[2])}};
+    set(sheet);
+    Pass(device, current.sheet.Get(), back, backDesc.Width, backDesc.Height, current.blend.Get(),
+        {nullptr, view.depth, horizon});
+    ID3D10ShaderResourceView* const inputs[] = {current.view.Get(), view.depth, horizon};
+    device->VSSetShaderResources(0, 3, inputs);
+    device->PSSetShaderResources(0, 3, inputs);
+    device->VSSetShader(current.particleVertex.Get());
+    device->PSSetShader(current.particle.Get());
+    device->OMSetBlendState(current.blend.Get(), nullptr, ~0u);
+    for (size_t k = 0; k < std::size(kKinds); ++k)
+    {
+        if (!counts[k])
+            continue;
+        const auto& kind = kKinds[k];
+        const float velocity[3]{wind[0] * kind.windShare - camera[0], -kind.fall - camera[1],
+            wind[1] * kind.windShare - camera[2]};
+        PrecipitationConstants constants{
+            {kind.halfWidth, kind.height, intensity[k] * kind.density *
+                 (kind.halfWidth > 0.0f ? 4.0f * kind.halfWidth * kind.halfWidth * kind.height : 1.0f), static_cast<float>(k)},
+            {static_cast<float>(state.drift[k][0]), static_cast<float>(state.drift[k][1]),
+             static_cast<float>(state.drift[k][2]), clock},
+            {velocity[0], velocity[1], velocity[2], kind.shutter},
+            {kind.size, kind.opacity, kind.shutter, pixelsPerMetre},
+            {kind.albedo[0], kind.albedo[1], kind.albedo[2], kind.turbulence},
+            {kind.lift, 0.0f, 0.0f, 0.0f}};
+        set(constants);
+        device->Draw(counts[k] * 6, 0);
+    }
+    ID3D10ShaderResourceView* const none[3]{};
+    device->VSSetShaderResources(0, 3, none);
+    device->PSSetShaderResources(0, 3, none);
+    device->VSSetShader(current.vertex.Get());
+    device->PSSetConstantBuffers(0, 1, buffers);
+}
+
 void DrawAtmosphere(Resources& current, const View& view, ID3D10RenderTargetView* back, ID3D10Texture2D* backTexture,
                     const D3D10_TEXTURE2D_DESC& backDesc)
 {
@@ -929,6 +1338,9 @@ void DrawAtmosphere(Resources& current, const View& view, ID3D10RenderTargetView
         Pass(device, current.shaftComposite.Get(), back, backDesc.Width, backDesc.Height, current.add.Get(),
             {nullptr, nullptr, nullptr, nullptr, current.shafts[0].view.Get()});
     }
+    if (current.particle && view.origin[1] > kSeaLevel)
+        DrawPrecipitation(current, view, back, backTexture, backDesc,
+            current.horizon[current.historyIndex].view.Get());
     D3D10_VIEWPORT viewport{0, 0, backDesc.Width, backDesc.Height, 0.0f, 1.0f};
     device->OMSetRenderTargets(1, &back, nullptr);
     device->OMSetBlendState(nullptr, nullptr, ~0u);

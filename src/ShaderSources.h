@@ -649,8 +649,8 @@ Output main(Surface input)
 
     // Foam: whitecaps where crests bunch up, a band that washes in from the waterline, river bank streaks and wakes.
     float breakup = foam.Sample(foamSampler, input.foamUv.xy * 0.21).y * 0.6 + foam.Sample(foamSampler, input.foamUv.xy * 0.067 + 0.3).y * 0.6;
-    float whitecap = saturate(max((input.rest.w - lerp(0.6, 0.05, storm)) * 4.0, (input.rest.z - 0.35) * 3.0 * storm)) *
-        smoothstep(0.2, 0.8, breakup);
+    float whitecap = saturate(max((input.rest.w - lerp(0.6, 0.05, storm)) * 4.0, (input.rest.z - 0.5) * 2.0 * storm)) *
+        smoothstep(0.35, 0.85, breakup);
     // Gales draw foam out in streaks along the wind.
     float2 downwind = oceanWind.xy, crosswind = float2(-oceanWind.y, oceanWind.x);
     float gust = foam.Sample(foamSampler, float2(dot(input.foamUv.xy, downwind) * 0.012, dot(input.foamUv.xy, crosswind) * 0.15)).y;
@@ -894,8 +894,7 @@ float4 PixelMain(Sky sky) : SV_Target
 
 // Rain and snow particles, the stock "weather" vertex shader. Each particle is a quad stretched along its motion
 // relative to the camera. TEXCOORD1.z packs the quad corner, the kind (rain below 0.5) and the opacity. PRECIPITATION 0
-// compiles the stock shader; 1 draws thinner, more visible rain streaks whose length follows the fall speed, and small
-// round snowflakes.
+// compiles the stock shader; 1 clips every particle, for the scene filters' own precipitation to replace.
 constexpr char kPrecipitation[] = R"(
 cbuffer Globals : register(b0) { float4 globals[9]; };
 cbuffer Weather : register(b1) { float4 weather[2]; };
@@ -912,11 +911,7 @@ Particle VertexMain(float4 position : POSITION, float4 previous : TEXCOORD0, flo
     float4 bits = frac(data.z * float4(1.0, 0.015625, 0.000244140625, 3.814697265625e-6));
     bool rain = bits.z < 0.5;
     // Sway, half width and length per unit of stretch.
-#if PRECIPITATION >= 1
-    float3 kind = rain ? float3(0.0, 0.035, 0.07) : float3(1.0, 0.014, 0.014);
-#else
     float3 kind = rain ? float3(0.0, 0.1, 0.07) : float3(1.0, 0.01, 0.01);
-#endif
     float3 sway = float3(sin(previous.w * 0.6), sin(previous.w), cos(previous.w * 0.5)) * kind.x;
     float3 before = sway * float3(1.5, 0.5, 1.5) + previous.xyz - weather[0].xyz;
     float3 now = float3(sin(position.w * 0.6) * 1.5, sin(position.w) * 0.5, cos(position.w * 0.5) * 1.5) * kind.x +
@@ -927,12 +922,7 @@ Particle VertexMain(float4 position : POSITION, float4 previous : TEXCOORD0, flo
     motion = motion * rsqrt(dot(motion, motion));
     float distance = length(toParticle);
     float3 view = toParticle * rsqrt(dot(toParticle, toParticle));
-#if PRECIPITATION >= 1
-    // Rain streaks stretch with the fall speed; snowflakes stay nearly round.
-    float stretch = min(travel * 30.0 / (distance * 0.3 + 1.0) + 1.0, rain ? 14.0 : 1.6) * kind.z;
-#else
     float stretch = min(travel * 30.0 / (distance * 0.3 + 1.0) + 1.0, 10.0) * kind.z;
-#endif
     float2 corner = bits.xy - 0.5;
     float3 along = motion * stretch * corner.y * 2.0;
     float3 side = cross(motion, view) * kind.y * corner.x;
@@ -943,15 +933,14 @@ Particle VertexMain(float4 position : POSITION, float4 previous : TEXCOORD0, flo
     float4 snow;
     snow.w = bits.w / cameraMove;
     float4 drop;
-#if PRECIPITATION >= 1
-    drop.w = ((1.0 + weather[1].w) + bits.z * 0.5) * 0.08;
-#else
     drop.w = ((1.0 + weather[1].w) + bits.z * 0.5) * 0.032;
-#endif
     drop.xyz = (globals[6].xyz + globals[7].xyz) * 0.25 + weather[1].xyz + 0.25;
     snow.xyz = globals[7].xyz * min(abs(globals[8].y) * 4.0, 1.0) + globals[6].xyz;
     output.color = rain ? drop : snow;
     output.uv = data.xy;
+#if PRECIPITATION >= 1
+    output.position = float4(0.0, 0.0, 0.0, -1.0);
+#endif
     return output;
 }
 )";

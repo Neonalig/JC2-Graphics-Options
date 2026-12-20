@@ -255,17 +255,19 @@ extern "C" __declspec(dllexport) void __cdecl InitializeASI()
     }
     gameImage = image;
     shaderOptions = {kSoftGlowEdge[options.softGlow], options.water, options.sky, options.clouds > 0,
-        options.fog > 0 || options.sunShafts > 0 || options.clouds > 0, true, options.precipitation};
+        options.fog > 0 || options.sunShafts > 0 || options.clouds > 0 || options.bounce > 0 || options.precipitation > 0, true,
+        options.precipitation};
     if ((options.mipBias > 0 || shaderOptions.Any()) &&
         !graphics::WatchDevice(image, options.mipBias / 100.0f, shaderOptions.Any() ? &DeviceCreated : nullptr, &Log))
         Log("Could not watch device creation. Mip bias and shader swaps are off.");
     const graphics::SceneFilters filters{options.antiAliasing, options.sharpening / 100.0f, options.fog, options.sunShafts,
-        options.clouds, options.bounce};
+        options.clouds, options.bounce, options.precipitation};
     if (filters.antiAliasing > 0 || filters.sharpening > 0.0f || filters.Atmosphere())
     {
         char line[160];
-        sprintf_s(line, "Scene filters: anti-aliasing %d, sharpening %d%%, height fog %d, sun shafts %d, clouds %d, bounce light %d.",
-            options.antiAliasing, options.sharpening, options.fog, options.sunShafts, options.clouds, options.bounce);
+        sprintf_s(line, "Scene filters: anti-aliasing %d, sharpening %d%%, height fog %d, sun shafts %d, clouds %d, bounce light %d, "
+            "precipitation %d.", options.antiAliasing, options.sharpening, options.fog, options.sunShafts, options.clouds,
+            options.bounce, options.precipitation);
         Log(line);
         if (!graphics::InstallSceneFilters(image, filters, &Log))
             Log("Could not hook the HUD pass. Scene filters are off.");

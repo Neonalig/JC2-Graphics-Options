@@ -959,6 +959,111 @@ int RiverFlows()
     return along && seaChannel < 0.1f ? 0 : 1;
 }
 
+void ShowcaseLog(const char* message)
+{
+    std::printf("  %s\n", message);
+}
+
+/// <summary>Draws the enhanced precipitation over a rendered shot with the scene filters and returns the image.</summary>
+std::vector<float> DrawPrecipitation(const Shot& setting, Frame& frame)
+{
+    const auto& lens = frame.camera;
+    graphics::View view;
+    const Float3 axes[3]{lens.right, lens.up, lens.forward * -1.0f};
+    for (int i = 0; i < 3; ++i)
+    {
+        view.right[i] = (&axes[0].x)[i];
+        view.up[i] = (&axes[1].x)[i];
+        view.back[i] = (&axes[2].x)[i];
+    }
+    view.origin[0] = setting.camera.x, view.origin[1] = setting.camera.y, view.origin[2] = setting.camera.z;
+    constexpr float kFar = 50000.0f;
+    view.projection[0] = 1.0f / lens.tanX;
+    view.projection[5] = 1.0f / lens.tanY;
+    view.projection[10] = kFar / (kNear - kFar);
+    view.projection[11] = -1.0f;
+    view.projection[14] = kNear * kFar / (kNear - kFar);
+    const auto sun = Normalize(setting.sun);
+    view.sun[0] = sun.x, view.sun[1] = sun.y, view.sun[2] = sun.z;
+    view.sunColor[0] = setting.sunColor.x / 5.5f, view.sunColor[1] = setting.sunColor.y / 5.5f,
+    view.sunColor[2] = setting.sunColor.z / 5.5f;
+    view.hasSun = true;
+    view.depth = frame.linear.view.Get();
+    const float total = setting.rain + setting.snow + setting.dust;
+    view.precipitation = total;
+    graphics::AtmosphereOverride weather;
+    weather.precipitation = total;
+    weather.snowShare = total > 0.0f ? setting.snow / total : 0.0f;
+    weather.dustShare = total > 0.0f ? setting.dust / total : 0.0f;
+    weather.windSpeed = setting.wind;
+    graphics::SetAtmosphereOverride(&weather);
+    using namespace graphics::scene;
+    delete resources;
+    resources = nullptr;
+    graphics::scene::log = &ShowcaseLog;
+    filters = {};
+    filters.precipitation = 1;
+    precipitationState = {};
+    const bool drawn = Draw(device.Get(), frame.color.texture.Get(), &view);
+    graphics::SetAtmosphereOverride(nullptr);
+    delete resources;
+    resources = nullptr;
+    return drawn ? Read(frame.color.texture.Get()) : std::vector<float>{};
+}
+
+/// <summary>Rain, snow and dust each change a visible share of the picture without covering it.</summary>
+int RenderPrecipitation(const Shot& setting, const char* folder)
+{
+    auto frame = Prepare(setting);
+    const auto before = DrawWater(setting, frame, false);
+    const auto after = DrawPrecipitation(setting, frame);
+    if (before.empty() || after.size() != before.size())
+        return 1;
+    size_t changed = 0;
+    for (size_t i = 0; i < before.size(); i += 4)
+        changed += std::fabs(Luma(&after[i]) - Luma(&before[i])) > 0.01f;
+    const float share = static_cast<float>(changed) / (before.size() / 4);
+    std::printf("  %s: precipitation changes %.1f%% of the pixels.\n", setting.name, share * 100.0f);
+    if (folder)
+        WriteImage(std::string(folder) + "/precipitation-" + setting.name + ".bmp", after);
+    return share > 0.005f && share < 0.9f ? 0 : 1;
+}
+
+Shot RainOnBeach()
+{
+    auto setting = Shore();
+    setting.name = "rain";
+    setting.rain = 1.0f;
+    setting.wind = 8.0f;
+    setting.sunColor = {1.2f, 1.2f, 1.3f};
+    setting.skyTop = {0.3f, 0.33f, 0.38f};
+    setting.skyHorizon = {0.45f, 0.48f, 0.52f};
+    return setting;
+}
+
+Shot SnowOnHills()
+{
+    auto setting = River();
+    setting.name = "snow";
+    setting.snow = 0.8f;
+    setting.wind = 4.0f;
+    setting.sunColor = {2.0f, 2.0f, 2.1f};
+    setting.skyTop = {0.5f, 0.55f, 0.6f};
+    setting.skyHorizon = {0.7f, 0.72f, 0.75f};
+    return setting;
+}
+
+Shot Sandstorm()
+{
+    auto setting = Shore();
+    setting.name = "sandstorm";
+    setting.dust = 1.0f;
+    setting.wind = 14.0f;
+    setting.skyTop = {0.55f, 0.5f, 0.42f};
+    setting.skyHorizon = {0.75f, 0.66f, 0.52f};
+    return setting;
+}
+
 int RenderWater(const Shot& setting, const char* folder)
 {
     auto frame = Prepare(setting);
@@ -992,6 +1097,8 @@ int main(int argc, char** argv)
     failures += RiverFlows();
     for (const auto& setting : {Calm(), Storm(), River(), Rain()})
         failures += RenderWater(setting, folder);
+    for (const auto& setting : {RainOnBeach(), SnowOnHills(), Sandstorm()})
+        failures += RenderPrecipitation(setting, folder);
     std::printf(failures ? "Showcase failed.\n" : "Water and precipitation behave.\n");
     return failures ? 1 : 0;
 }

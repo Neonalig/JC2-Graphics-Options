@@ -20,8 +20,9 @@ struct SceneFilters
     int sunShafts{};
     int clouds{};
     int bounce{}; // Bounce light: 0 off, 1 Low, 2 High.
+    int precipitation{}; // 0 leaves the game's rain and snow, 1 draws the enhanced rain, snow and dust.
 
-    bool Atmosphere() const { return fog > 0 || sunShafts > 0 || clouds > 0 || bounce > 0; }
+    bool Atmosphere() const { return fog > 0 || sunShafts > 0 || clouds > 0 || bounce > 0 || precipitation > 0; }
 };
 
 /// <summary>Atmosphere values another mod sets at runtime, such as a weather mod.</summary>
