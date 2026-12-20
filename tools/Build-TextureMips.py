@@ -338,9 +338,13 @@ def main():
     parser.add_argument("--game", default="", help="Just Cause 2 folder, found through Steam when omitted")
     parser.add_argument("--stage", type=Path, help="Install folder that receives the manifest and deltas")
     parser.add_argument("--self-test", action="store_true")
+    parser.add_argument("--print-game", action="store_true", help="Print the Just Cause 2 folder and stop")
     arguments = parser.parse_args()
     if arguments.self_test:
         return self_test()
+    if arguments.print_game:
+        print(find_game())
+        return None
     if not arguments.stage:
         parser.error("--stage is required")
     stage(Path(arguments.game) if arguments.game else find_game(), arguments.stage)

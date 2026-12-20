@@ -322,7 +322,8 @@ float DepthMain(float4 position : SV_Position) : SV_Target { return position.x <
     std::memcpy(graphics::shaders::glowShader.bytes, static_cast<BYTE*>(glowCode->GetBufferPointer()) + 4, 16);
     std::memcpy(graphics::shaders::glowVertexShader.bytes, static_cast<BYTE*>(glowVsCode->GetBufferPointer()) + 4, 16);
     std::memcpy(graphics::shaders::linearDepthShader.bytes, static_cast<BYTE*>(depthCode->GetBufferPointer()) + 4, 16);
-    if (!graphics::InstallShaderSwaps(device.Get(), 0.5f, [](const char* line) { std::printf("  %s\n", line); }))
+    if (!graphics::InstallShaderSwaps(device.Get(), {0.5f, 0, 0, false}, nullptr,
+            [](const char* line) { std::printf("  %s\n", line); }))
         return 62;
     ComPtr<ID3D10VertexShader> full, glowVs;
     ComPtr<ID3D10PixelShader> glow, depth;
@@ -489,6 +490,30 @@ int AtmosphereMaths()
     const auto off = graphics::MakeAtmosphere(view, filters, 160.0f, 90.0f, 160.0f, 90.0f);
     if (!(less.clouds[2] < wet.clouds[2]) || off.clouds[2] != 0.0f)
         return 38;
+    // A weather override scales the fog, sets the coverage and tints; defaults and a null override change nothing.
+    filters.clouds = 2;
+    graphics::AtmosphereOverride weather;
+    const auto plain = graphics::MakeAtmosphere(view, filters, 160.0f, 90.0f, 160.0f, 90.0f, 0.0f, weather);
+    weather.fogDensity = 2.0f;
+    weather.cloudCoverage = 0.25f;
+    weather.fogColor[0] = 1.0f;
+    weather.fogColorWeight = 0.5f;
+    const auto stormy = graphics::MakeAtmosphere(view, filters, 160.0f, 90.0f, 160.0f, 90.0f, 0.0f, weather);
+    if (plain.fog[0] != wet.fog[0] || plain.clouds[2] != wet.clouds[2] || plain.tint[3] != 0.0f ||
+        std::fabs(stormy.fog[0] - 2.0f * wet.fog[0]) > 1e-9f || std::fabs(stormy.clouds[2] - 0.25f) > 1e-6f ||
+        stormy.tint[0] != 1.0f || stormy.tint[3] != 0.5f)
+        return 39;
+    graphics::AtmosphereOverride wildWeather;
+    wildWeather.fogDensity = 1e9f;
+    wildWeather.haze = std::nanf("");
+    wildWeather.fogColorWeight = -3.0f;
+    graphics::SetAtmosphereOverride(&wildWeather);
+    const auto clamped = graphics::CurrentAtmosphereOverride();
+    graphics::SetAtmosphereOverride(nullptr);
+    const auto restored = graphics::CurrentAtmosphereOverride();
+    if (clamped.fogDensity != 10.0f || clamped.haze != 1.0f || clamped.fogColorWeight != 0.0f ||
+        restored.fogDensity != 1.0f || restored.cloudCoverage >= 0.0f || restored.haze != 1.0f)
+        return 40;
     graphics::Options wild;
     wild.fog = 4;
     wild.clouds = 9;

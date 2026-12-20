@@ -49,6 +49,7 @@ cbuffer Atmosphere : register(b0)
     float4 cloudTerms;
     float4 sizes;
     float4 passTerms;
+    float4 tintTerms;
 };
 
 Texture2D<float4> image : register(t0);
@@ -280,6 +281,7 @@ float4 FogMain(float4 position : SV_Position) : SV_Target
     float amount = min(1.0 - exp(-fogTerms.x * distance * mean), 0.92);
     float4 history = horizonColor.Load(int3(0, 0, 0));
     float3 color = history.a > 0.0 ? history.rgb : float3(0.62, 0.68, 0.75);
+    color = lerp(color, tintTerms.rgb, tintTerms.w);
     float glow = pow(saturate(dot(ray, sunDirection.xyz)), 8.0) * fogTerms.w * sunDirection.w;
     return float4(saturate(color + sunColor.rgb * glow), amount);
 }
@@ -343,7 +345,7 @@ float CloudDensity(float3 world, int octaves)
         p = p * 2.03 + float3(17.1, 3.7, 9.2);
         amplitude *= 0.5;
     }
-    return saturate((value / total * shape - (0.72 - 0.4 * cloudTerms.z)) * 4.0);
+    return saturate((value / total * shape - (0.72 - 0.4 * cloudTerms.z)) * 2.5);
 }
 
 float Phase(float cosine, float g)
@@ -366,9 +368,12 @@ float4 CloudMain(float4 position : SV_Position) : SV_Target
         return float4(0.0, 0.0, 0.0, 1.0);
     float4 history = horizonColor.Load(int3(0, 0, 0));
     float3 sky = history.a > 0.0 ? history.rgb : float3(0.62, 0.68, 0.75);
+    sky = lerp(sky, tintTerms.rgb, tintTerms.w);
+    // JC2's painted clouds are bright and nearly white with soft edges: lift the ambient towards white.
+    float3 ambient = lerp(sky, 1.0, 0.35);
     float cosine = dot(ray, sunDirection.xyz);
     float phase = min(lerp(Phase(cosine, 0.4), Phase(cosine, -0.2), 0.3) * 12.566371, 2.5);
-    float3 sunLight = sunColor.rgb * sunDirection.w * 0.6;
+    float3 sunLight = sunColor.rgb * sunDirection.w * 0.9;
     float step = (end - start) / 24.0;
     float t = start + step * frac(52.9829189 * frac(dot(position.xy, float2(0.06711056, 0.00583715))));
     float3 color = 0.0;
@@ -382,14 +387,16 @@ float4 CloudMain(float4 position : SV_Position) : SV_Target
         {
             float shadow = CloudDensity(world + sunDirection.xyz * 300.0, 2);
             float height = saturate((world.y - cloudTerms.x) / (cloudTerms.y - cloudTerms.x));
-            float3 lit = sunLight * exp(-shadow * 3.0) * (0.5 + 0.5 * phase) + sky * lerp(0.45, 0.8, height);
+            float powder = 1.0 - exp(-density * 4.0);
+            float3 lit = sunLight * exp(-shadow * 2.0) * (0.5 + 0.5 * phase) * lerp(0.6, 1.0, powder) +
+                ambient * lerp(0.55, 0.9, height);
             float opacity = 1.0 - exp(-density * 0.012 * step);
             color += transmittance * opacity * lit;
             transmittance *= 1.0 - opacity;
         }
         t += step;
     }
-    float haze = saturate(start / 20000.0);
+    float haze = saturate(start / 12000.0);
     color = lerp(color, sky * (1.0 - transmittance), haze * haze);
     return float4(color, transmittance);
 }
@@ -721,7 +728,8 @@ void DrawAtmosphere(Resources& current, const View& view, ID3D10RenderTargetView
     const float width = static_cast<float>(backDesc.Width), height = static_cast<float>(backDesc.Height);
     auto constants = MakeAtmosphere(view, filters, width, height, static_cast<float>(depthDesc.Width),
         static_cast<float>(depthDesc.Height),
-        cloudClock >= 0.0f ? cloudClock : static_cast<float>(GetTickCount64() % 100000000ull) / 1000.0f);
+        cloudClock >= 0.0f ? cloudClock : static_cast<float>(GetTickCount64() % 100000000ull) / 1000.0f,
+        CurrentAtmosphereOverride());
     if (!loggedDepth)
     {
         loggedDepth = true;
@@ -807,8 +815,44 @@ void SetCloudClock(float seconds)
     scene::cloudClock = seconds;
 }
 
+namespace
+{
+SRWLOCK overrideLock = SRWLOCK_INIT;
+AtmosphereOverride currentOverride;
+
+float Clamped(float value, float low, float high, float fallback)
+{
+    return std::isfinite(value) ? std::clamp(value, low, high) : fallback;
+}
+}
+
+void SetAtmosphereOverride(const AtmosphereOverride* value)
+{
+    AtmosphereOverride next;
+    if (value)
+    {
+        next.fogDensity = Clamped(value->fogDensity, 0.0f, 10.0f, 1.0f);
+        for (int i = 0; i < 3; ++i)
+            next.fogColor[i] = Clamped(value->fogColor[i], 0.0f, 1.0f, 0.0f);
+        next.fogColorWeight = Clamped(value->fogColorWeight, 0.0f, 1.0f, 0.0f);
+        next.cloudCoverage = Clamped(value->cloudCoverage, -1.0f, 1.0f, -1.0f);
+        next.haze = Clamped(value->haze, 0.0f, 10.0f, 1.0f);
+    }
+    AcquireSRWLockExclusive(&overrideLock);
+    currentOverride = next;
+    ReleaseSRWLockExclusive(&overrideLock);
+}
+
+AtmosphereOverride CurrentAtmosphereOverride()
+{
+    AcquireSRWLockShared(&overrideLock);
+    const auto value = currentOverride;
+    ReleaseSRWLockShared(&overrideLock);
+    return value;
+}
+
 AtmosphereConstants MakeAtmosphere(const View& view, const SceneFilters& filters, float width, float height,
-                                   float depthWidth, float depthHeight, float seconds)
+                                   float depthWidth, float depthHeight, float seconds, const AtmosphereOverride& weather)
 {
     // Fog presets: density at sea level per metre and scale height in metres. Medium hides about a third of a
     // lowland view 5 km away. Shaft presets scale the blurred sky light added over the scene.
@@ -842,14 +886,19 @@ AtmosphereConstants MakeAtmosphere(const View& view, const SceneFilters& filters
     const int fog = std::clamp(filters.fog, 0, 3), shafts = std::clamp(filters.sunShafts, 0, 3),
               clouds = std::clamp(filters.clouds, 0, 3);
     const float rain = std::clamp(view.precipitation, 0.0f, 1.0f);
-    constants.fog[0] = kFogDensity[fog] * (1.0f + 2.0f * rain);
+    constants.fog[0] = kFogDensity[fog] * (1.0f + 2.0f * rain) * weather.fogDensity;
     constants.fog[1] = 1.0f / kFogHeight[fog];
     constants.fog[2] = kSeaLevel;
     constants.fog[3] = 0.5f;
     constants.sunColor[3] = kShaftStrength[shafts];
     constants.clouds[0] = kSeaLevel + kCloudBase;
     constants.clouds[1] = kSeaLevel + kCloudTop;
-    constants.clouds[2] = std::min(0.95f, (kDryCoverage + (kRainCoverage - kDryCoverage) * rain) * kCloudAmount[clouds]);
+    const float coverage = weather.cloudCoverage >= 0.0f ? weather.cloudCoverage :
+        kDryCoverage + (kRainCoverage - kDryCoverage) * rain;
+    constants.clouds[2] = std::min(0.95f, coverage * kCloudAmount[clouds]);
+    for (int i = 0; i < 3; ++i)
+        constants.tint[i] = weather.fogColor[i];
+    constants.tint[3] = weather.fogColorWeight;
     constants.clouds[3] = std::fmod(seconds * kWind, 100000.0f);
     constants.size[0] = width;
     constants.size[1] = height;

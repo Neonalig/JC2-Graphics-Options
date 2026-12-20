@@ -32,4 +32,7 @@ struct View
 /// for example during loading. A missing environment leaves hasSun false.
 /// </remarks>
 bool ReadView(const BYTE* image, const void* engine, View& view) noexcept;
+
+/// <summary>Reads the unit direction from the camera towards the sun. Returns false while no environment is loaded.</summary>
+bool ReadSun(const BYTE* image, float (&sun)[3]) noexcept;
 }

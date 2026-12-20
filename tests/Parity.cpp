@@ -1,0 +1,474 @@
+// Proves the HLSL translations in ShaderSources.h match the game's own shaders. Each pair runs on WARP over thousands
+// of random inputs and the outputs are compared. The stock bytecode is read from the installed game's shader bundle.
+#include "../src/ShaderSources.h"
+#include <Windows.h>
+#include <d3d10_1.h>
+#include <d3dcompiler.h>
+#include <wrl/client.h>
+#include <cmath>
+#include <cstdint>
+#include <cstdio>
+#include <cstring>
+#include <fstream>
+#include <iterator>
+#include <random>
+#include <string>
+#include <vector>
+
+using Microsoft::WRL::ComPtr;
+
+namespace
+{
+constexpr UINT kSide = 64, kPoints = kSide * kSide;
+
+std::vector<std::uint8_t> bundle;
+ComPtr<ID3D10Device1> device;
+std::mt19937 random{1234};
+
+float Uniform(float low, float high)
+{
+    return std::uniform_real_distribution<float>(low, high)(random);
+}
+
+/// <summary>Returns the shader blob in the bundle whose DXBC checksum starts with the hex text.</summary>
+std::vector<std::uint8_t> Stock(const char* checksum)
+{
+    std::uint8_t want[16]{};
+    for (int i = 0; i < 16; ++i)
+        want[i] = static_cast<std::uint8_t>(std::stoul(std::string(checksum + i * 2, 2), nullptr, 16));
+    for (size_t i = 0; i + 32 < bundle.size(); ++i)
+    {
+        if (std::memcmp(&bundle[i], "DXBC", 4) != 0 || std::memcmp(&bundle[i + 4], want, 16) != 0)
+            continue;
+        std::uint32_t size{};
+        std::memcpy(&size, &bundle[i + 24], 4);
+        if (i + size <= bundle.size())
+            return {bundle.begin() + i, bundle.begin() + i + size};
+    }
+    return {};
+}
+
+ComPtr<ID3DBlob> Compile(const char* source, const char* entry, const char* profile,
+                         std::initializer_list<D3D_SHADER_MACRO> macros)
+{
+    std::vector<D3D_SHADER_MACRO> list(macros);
+    list.push_back({nullptr, nullptr});
+    ComPtr<ID3DBlob> code, errors;
+    if (FAILED(D3DCompile(source, std::strlen(source), "Parity", list.data(), nullptr, entry, profile,
+            D3DCOMPILE_OPTIMIZATION_LEVEL3, 0, &code, &errors)))
+    {
+        std::printf("  %s\n", errors ? static_cast<const char*>(errors->GetBufferPointer()) : "compile failed");
+        return nullptr;
+    }
+    return code;
+}
+
+ComPtr<ID3D10Buffer> Constants(const std::vector<float>& values)
+{
+    std::vector<float> padded(values);
+    padded.resize((padded.size() + 3) / 4 * 4 + 4);
+    const D3D10_BUFFER_DESC desc{static_cast<UINT>(padded.size() * 4), D3D10_USAGE_DEFAULT, D3D10_BIND_CONSTANT_BUFFER, 0, 0};
+    const D3D10_SUBRESOURCE_DATA data{padded.data(), 0, 0};
+    ComPtr<ID3D10Buffer> buffer;
+    device->CreateBuffer(&desc, &data, &buffer);
+    return buffer;
+}
+
+/// <summary>Captured values jittered by up to 20%, with small noise on zeros.</summary>
+std::vector<float> Jitter(std::vector<float> values)
+{
+    for (auto& value : values)
+        value = value == 0.0f ? Uniform(-0.01f, 0.01f) : value * Uniform(0.8f, 1.2f);
+    return values;
+}
+
+ComPtr<ID3D10ShaderResourceView> RandomTexture(float low, float high)
+{
+    std::vector<std::uint16_t> texels(64 * 64 * 4);
+    for (auto& texel : texels)
+    {
+        // Half floats from a float in range.
+        const float value = Uniform(low, high);
+        std::uint32_t bits;
+        std::memcpy(&bits, &value, 4);
+        const std::uint32_t sign = (bits >> 16) & 0x8000, exponent = (bits >> 23) & 0xFF, mantissa = bits & 0x7FFFFF;
+        texel = static_cast<std::uint16_t>(exponent < 113 ? sign : sign | ((exponent - 112) << 10) | (mantissa >> 13));
+    }
+    const D3D10_TEXTURE2D_DESC desc{64, 64, 1, 1, DXGI_FORMAT_R16G16B16A16_FLOAT, {1, 0}, D3D10_USAGE_DEFAULT,
+        D3D10_BIND_SHADER_RESOURCE, 0, 0};
+    const D3D10_SUBRESOURCE_DATA data{texels.data(), 64 * 8, 0};
+    ComPtr<ID3D10Texture2D> texture;
+    ComPtr<ID3D10ShaderResourceView> view;
+    device->CreateTexture2D(&desc, &data, &texture);
+    device->CreateShaderResourceView(texture.Get(), nullptr, &view);
+    return view;
+}
+
+std::vector<float> Read(ID3D10Resource* resource, bool texture, UINT bytes)
+{
+    ComPtr<ID3D10Resource> staging;
+    if (texture)
+    {
+        D3D10_TEXTURE2D_DESC desc{};
+        static_cast<ID3D10Texture2D*>(resource)->GetDesc(&desc);
+        desc.Usage = D3D10_USAGE_STAGING;
+        desc.BindFlags = 0;
+        desc.CPUAccessFlags = D3D10_CPU_ACCESS_READ;
+        ComPtr<ID3D10Texture2D> copy;
+        device->CreateTexture2D(&desc, nullptr, &copy);
+        staging = copy;
+    }
+    else
+    {
+        const D3D10_BUFFER_DESC desc{bytes, D3D10_USAGE_STAGING, 0, D3D10_CPU_ACCESS_READ, 0};
+        ComPtr<ID3D10Buffer> copy;
+        device->CreateBuffer(&desc, nullptr, &copy);
+        staging = copy;
+    }
+    device->CopyResource(staging.Get(), resource);
+    std::vector<float> values(bytes / 4);
+    if (texture)
+    {
+        D3D10_MAPPED_TEXTURE2D mapped{};
+        auto* copy = static_cast<ID3D10Texture2D*>(staging.Get());
+        if (SUCCEEDED(copy->Map(0, D3D10_MAP_READ, 0, &mapped)))
+        {
+            for (UINT y = 0; y < kSide; ++y)
+                std::memcpy(&values[y * kSide * 4], static_cast<const std::uint8_t*>(mapped.pData) + y * mapped.RowPitch,
+                    kSide * 16);
+            copy->Unmap(0);
+        }
+    }
+    else
+    {
+        void* data{};
+        auto* copy = static_cast<ID3D10Buffer*>(staging.Get());
+        if (SUCCEEDED(copy->Map(D3D10_MAP_READ, 0, &data)))
+        {
+            std::memcpy(values.data(), data, bytes);
+            copy->Unmap();
+        }
+    }
+    return values;
+}
+
+/// <summary>Counts values that differ by more than a relative tolerance. Both NaN counts as equal.</summary>
+int Compare(const char* name, const std::vector<float>& stock, const std::vector<float>& ours)
+{
+    int bad = 0;
+    double worst = 0.0;
+    size_t finite = 0;
+    for (size_t i = 0; i < stock.size(); ++i)
+    {
+        const float a = stock[i], b = ours[i];
+        if (std::isnan(a) && std::isnan(b))
+            continue;
+        if (std::isinf(a) && a == b)
+            continue;
+        finite += std::isfinite(a);
+        const double error = std::fabs(static_cast<double>(a) - b) / std::max({1.0, std::fabs(static_cast<double>(a)),
+            std::fabs(static_cast<double>(b))});
+        worst = std::max(worst, std::isnan(error) ? 1e9 : error);
+        bad += !(error <= 2e-3);
+    }
+    std::printf("  %s: %zu values, %zu finite, %d differ, worst relative error %.2g.\n", name, stock.size(), finite, bad,
+        worst);
+    return finite < stock.size() / 2 ? 1 : bad;
+}
+
+struct Range
+{
+    float low, high;
+};
+
+/// <summary>One interpolant: semantic index and component ranges.</summary>
+struct Attribute
+{
+    const char* semantic;
+    UINT index;
+    float low[4], high[4];
+};
+
+/// <summary>Draws one point per pixel with random interpolants through both pixel shaders and compares the targets.</summary>
+int PixelParity(const char* name, const std::vector<std::uint8_t>& stock, ID3DBlob* ours,
+                const std::vector<Attribute>& attributes, UINT targets,
+                const std::vector<std::pair<UINT, ComPtr<ID3D10Buffer>>>& constants,
+                const std::vector<std::pair<UINT, ComPtr<ID3D10ShaderResourceView>>>& textures)
+{
+    if (stock.empty() || !ours)
+    {
+        std::printf("  %s: missing shader.\n", name);
+        return 1;
+    }
+    std::string source = "struct Point { float4 position : SV_Position;";
+    for (size_t i = 0; i < attributes.size(); ++i)
+        source += " float4 a" + std::to_string(i) + " : " + attributes[i].semantic + std::to_string(attributes[i].index) + ";";
+    source += " };\nPoint main(float2 pixel : PIXEL";
+    for (size_t i = 0; i < attributes.size(); ++i)
+        source += ", float4 a" + std::to_string(i) + " : A" + std::to_string(i);
+    source += ")\n{\n    Point p;\n    p.position = float4((pixel + 0.5) / " + std::to_string(kSide) +
+        ".0 * float2(2, -2) + float2(-1, 1), 0.5, 1.0);\n";
+    for (size_t i = 0; i < attributes.size(); ++i)
+        source += "    p.a" + std::to_string(i) + " = a" + std::to_string(i) + ";\n";
+    source += "    return p;\n}\n";
+    const auto vertexCode = Compile(source.c_str(), "main", "vs_4_0", {});
+    std::vector<D3D10_INPUT_ELEMENT_DESC> elements{{"PIXEL", 0, DXGI_FORMAT_R32G32_FLOAT, 0, 0, D3D10_INPUT_PER_VERTEX_DATA, 0}};
+
+    for (size_t i = 0; i < attributes.size(); ++i)
+        elements.push_back({"A", static_cast<UINT>(i), DXGI_FORMAT_R32G32B32A32_FLOAT, 0, static_cast<UINT>(8 + i * 16),
+            D3D10_INPUT_PER_VERTEX_DATA, 0});
+
+    const UINT stride = static_cast<UINT>(8 + attributes.size() * 16);
+    std::vector<float> points(kPoints * stride / 4);
+    for (UINT p = 0; p < kPoints; ++p)
+    {
+        float* v = &points[p * stride / 4];
+        v[0] = static_cast<float>(p % kSide);
+        v[1] = static_cast<float>(p / kSide);
+        for (size_t i = 0; i < attributes.size(); ++i)
+            for (int c = 0; c < 4; ++c)
+                v[2 + i * 4 + c] = Uniform(attributes[i].low[c], attributes[i].high[c]);
+    }
+    const D3D10_BUFFER_DESC vbDesc{static_cast<UINT>(points.size() * 4), D3D10_USAGE_DEFAULT, D3D10_BIND_VERTEX_BUFFER, 0, 0};
+    const D3D10_SUBRESOURCE_DATA vbData{points.data(), 0, 0};
+    ComPtr<ID3D10Buffer> vertices;
+    ComPtr<ID3D10InputLayout> layout;
+    ComPtr<ID3D10VertexShader> vertex;
+    ComPtr<ID3D10PixelShader> pixels[2];
+    if (!vertexCode || FAILED(device->CreateBuffer(&vbDesc, &vbData, &vertices)) ||
+        FAILED(device->CreateInputLayout(elements.data(), static_cast<UINT>(elements.size()), vertexCode->GetBufferPointer(),
+            vertexCode->GetBufferSize(), &layout)) ||
+        FAILED(device->CreateVertexShader(vertexCode->GetBufferPointer(), vertexCode->GetBufferSize(), &vertex)) ||
+        FAILED(device->CreatePixelShader(stock.data(), stock.size(), &pixels[0])) ||
+        FAILED(device->CreatePixelShader(ours->GetBufferPointer(), ours->GetBufferSize(), &pixels[1])))
+    {
+        std::printf("  %s: could not create the shaders.\n", name);
+        return 1;
+    }
+    std::vector<float> results[2];
+    for (int run = 0; run < 2; ++run)
+    {
+        ComPtr<ID3D10Texture2D> textureTargets[2];
+        ComPtr<ID3D10RenderTargetView> views[2];
+        for (UINT t = 0; t < targets; ++t)
+        {
+            const D3D10_TEXTURE2D_DESC desc{kSide, kSide, 1, 1, DXGI_FORMAT_R32G32B32A32_FLOAT, {1, 0}, D3D10_USAGE_DEFAULT,
+                D3D10_BIND_RENDER_TARGET, 0, 0};
+            device->CreateTexture2D(&desc, nullptr, &textureTargets[t]);
+            device->CreateRenderTargetView(textureTargets[t].Get(), nullptr, &views[t]);
+            const float clear[4]{-7.0f, -7.0f, -7.0f, -7.0f};
+            device->ClearRenderTargetView(views[t].Get(), clear);
+        }
+        ID3D10RenderTargetView* bound[2]{views[0].Get(), views[1].Get()};
+        device->OMSetRenderTargets(targets, bound, nullptr);
+        const D3D10_VIEWPORT viewport{0, 0, kSide, kSide, 0.0f, 1.0f};
+        device->RSSetViewports(1, &viewport);
+        device->IASetInputLayout(layout.Get());
+        device->IASetPrimitiveTopology(D3D10_PRIMITIVE_TOPOLOGY_POINTLIST);
+        ID3D10Buffer* vb = vertices.Get();
+        const UINT offset = 0;
+        device->IASetVertexBuffers(0, 1, &vb, &stride, &offset);
+        device->VSSetShader(vertex.Get());
+        device->PSSetShader(pixels[run].Get());
+        for (const auto& [slot, buffer] : constants)
+        {
+            ID3D10Buffer* b = buffer.Get();
+            device->PSSetConstantBuffers(slot, 1, &b);
+        }
+        for (const auto& [slot, view] : textures)
+        {
+            ID3D10ShaderResourceView* v = view.Get();
+            device->PSSetShaderResources(slot, 1, &v);
+        }
+        device->Draw(kPoints, 0);
+        for (UINT t = 0; t < targets; ++t)
+        {
+            auto values = Read(textureTargets[t].Get(), true, kPoints * 16);
+            results[run].insert(results[run].end(), values.begin(), values.end());
+        }
+    }
+    return Compare(name, results[0], results[1]);
+}
+
+/// <summary>Runs random vertices through both vertex shaders with stream output and compares every output.</summary>
+int VertexParity(const char* name, const std::vector<std::uint8_t>& stock, ID3DBlob* ours,
+                 const std::vector<D3D10_INPUT_ELEMENT_DESC>& elements, const std::vector<Range>& ranges,
+                 const std::vector<D3D10_SO_DECLARATION_ENTRY>& outputs, UINT outputStride,
+                 const std::vector<std::pair<UINT, ComPtr<ID3D10Buffer>>>& constants)
+{
+    if (stock.empty() || !ours)
+    {
+        std::printf("  %s: missing shader.\n", name);
+        return 1;
+    }
+    UINT stride = 0;
+    for (const auto& element : elements)
+        stride = std::max(stride, element.AlignedByteOffset + 16);
+    std::vector<float> vertices(kPoints * stride / 4);
+    for (size_t i = 0; i < vertices.size(); ++i)
+    {
+        const auto& range = ranges[i % ranges.size()];
+        vertices[i] = Uniform(range.low, range.high);
+    }
+    const D3D10_BUFFER_DESC vbDesc{static_cast<UINT>(vertices.size() * 4), D3D10_USAGE_DEFAULT, D3D10_BIND_VERTEX_BUFFER, 0, 0};
+    const D3D10_SUBRESOURCE_DATA vbData{vertices.data(), 0, 0};
+    ComPtr<ID3D10Buffer> vb;
+    device->CreateBuffer(&vbDesc, &vbData, &vb);
+    std::vector<float> results[2];
+    for (int run = 0; run < 2; ++run)
+    {
+        const void* code = run ? ours->GetBufferPointer() : static_cast<const void*>(stock.data());
+        const SIZE_T size = run ? ours->GetBufferSize() : stock.size();
+        ComPtr<ID3D10VertexShader> vertex;
+        ComPtr<ID3D10GeometryShader> streamOut;
+        ComPtr<ID3D10InputLayout> layout;
+        const D3D10_BUFFER_DESC soDesc{kPoints * outputStride, D3D10_USAGE_DEFAULT, D3D10_BIND_STREAM_OUTPUT, 0, 0};
+        ComPtr<ID3D10Buffer> so;
+        if (FAILED(device->CreateVertexShader(code, size, &vertex)) ||
+            FAILED(device->CreateGeometryShaderWithStreamOutput(code, size, outputs.data(), static_cast<UINT>(outputs.size()),
+                outputStride, &streamOut)) ||
+            FAILED(device->CreateInputLayout(elements.data(), static_cast<UINT>(elements.size()), code, size, &layout)) ||
+            FAILED(device->CreateBuffer(&soDesc, nullptr, &so)))
+        {
+            std::printf("  %s: could not create the stream output.\n", name);
+            return 1;
+        }
+        device->IASetInputLayout(layout.Get());
+        device->IASetPrimitiveTopology(D3D10_PRIMITIVE_TOPOLOGY_POINTLIST);
+        ID3D10Buffer* input = vb.Get();
+        const UINT offset = 0;
+        device->IASetVertexBuffers(0, 1, &input, &stride, &offset);
+        device->VSSetShader(vertex.Get());
+        device->GSSetShader(streamOut.Get());
+        device->PSSetShader(nullptr);
+        ID3D10Buffer* target = so.Get();
+        device->SOSetTargets(1, &target, &offset);
+        for (const auto& [slot, buffer] : constants)
+        {
+            ID3D10Buffer* b = buffer.Get();
+            device->VSSetConstantBuffers(slot, 1, &b);
+        }
+        device->Draw(kPoints, 0);
+        ID3D10Buffer* none{};
+        device->SOSetTargets(1, &none, &offset);
+        device->GSSetShader(nullptr);
+        results[run] = Read(so.Get(), false, kPoints * outputStride);
+    }
+    return Compare(name, results[0], results[1]);
+}
+
+std::vector<float> Floats(std::initializer_list<float> values)
+{
+    return values;
+}
+}
+
+int main(int argc, char** argv)
+{
+    if (argc < 2)
+    {
+        std::printf("Usage: Parity <DX10_Shaders_F.shader_bundle>\n");
+        return 2;
+    }
+    std::ifstream file(argv[1], std::ios::binary);
+    bundle.assign(std::istreambuf_iterator<char>(file), {});
+    if (bundle.empty() || FAILED(D3D10CreateDevice1(nullptr, D3D10_DRIVER_TYPE_WARP, nullptr, 0,
+            D3D10_FEATURE_LEVEL_10_0, D3D10_1_SDK_VERSION, &device)))
+    {
+        std::printf("Could not read %s or create a WARP device.\n", argv[1]);
+        return 3;
+    }
+    D3D10_SAMPLER_DESC samplerDesc{};
+    samplerDesc.Filter = D3D10_FILTER_MIN_MAG_MIP_LINEAR;
+    samplerDesc.AddressU = samplerDesc.AddressV = samplerDesc.AddressW = D3D10_TEXTURE_ADDRESS_WRAP;
+    samplerDesc.MaxLOD = D3D10_FLOAT32_MAX;
+    ComPtr<ID3D10SamplerState> sampler;
+    device->CreateSamplerState(&samplerDesc, &sampler);
+    ID3D10SamplerState* samplers[16];
+    for (auto& s : samplers)
+        s = sampler.Get();
+    device->PSSetSamplers(0, 16, samplers);
+    D3D10_RASTERIZER_DESC rasterDesc{};
+    rasterDesc.FillMode = D3D10_FILL_SOLID;
+    rasterDesc.CullMode = D3D10_CULL_NONE;
+    rasterDesc.DepthClipEnable = TRUE;
+    ComPtr<ID3D10RasterizerState> raster;
+    device->CreateRasterizerState(&rasterDesc, &raster);
+    device->RSSetState(raster.Get());
+
+    int failures = 0;
+    // Pixel globals, water material and wave constants captured at midday on the sea, jittered per run.
+    const auto globals = Floats({0, 30, 28.14345f, 1, 2.165606f, 2.454581f, 2.243836f, 1.99998f, 1, 1, 1, -5.0001E-06f,
+        5.472976f, 5.05051f, 4.054325f, 1, 0.3664676f, -0.6633476f, -0.6524351f, 1, 12023.98f, 244.7525f, -8997.34f, 1,
+        -0.6829226f, 0.09611977f, 0.7241393f, 1, 12196, 244.7525f, -9180, 0, 0.25f, 64, 0.000390625f, 0.0006944445f, 1, 0,
+        0.9f, 0.1f, 0.003271292f, 0.09045404f, 0.04248641f, 0.15f, 0.5674564f, 0.4832467f, 0.2929851f, 1, 0.5707276f,
+        0.5737008f, 0.3354715f, 0.0004882812f, 0.01266372f, 0.2697079f, 0.6277983f, 0.001f, 0.01517524f, 0.09387587f,
+        0.124741f, 0.3f});
+    const auto material = Floats({4.1556f, 4.1556f, 4.1556f, 256, 2, 2E-05f, 0.24f, 0.045f, -0.36652f, 0.66345f, 0.65254f,
+        0, 0.46955f, -3.146E-06f, 0.44283f, 0, 0.023944f, 0.36137f, -0.025386f, 0, 24048, 489.5f, -17994, 2, 0.9234f,
+        -0.091225f, -0.90409f, 2E-05f});
+    const auto waves = Floats({0.019531f, 1, -1.6184f, -1.2138f, -0.010526f, 1.0526f, 0.05f, 0.025f, 0, 0.0097656f,
+        0.0036316f, 0});
+    // Three runs with fresh constants and textures must match. Enhanced water must not, which proves the check bites.
+    for (int run = 0; run < 4; ++run)
+    {
+        const bool enhanced = run == 3;
+        const auto water = Compile(graphics::sources::kWater, "main", "ps_4_0", {{"WATER", enhanced ? "1" : "0"}});
+        std::vector<std::pair<UINT, ComPtr<ID3D10ShaderResourceView>>> textures;
+        for (UINT slot : {1u, 2u, 5u, 6u, 9u, 10u, 11u})
+            textures.push_back({slot, RandomTexture(0.0f, 1.0f)});
+        textures.push_back({7u, RandomTexture(0.2f, 1.0f)});
+        const int differ = PixelParity(enhanced ? "Enhanced water against stock" : "Water",
+            Stock("d0d4a989122269d0fac11f5cf803d3c6"), water.Get(),
+            {{"TEXCOORD", 0, {0, 0, 0, 0}, {40, 40, 0, 0}},
+             {"TEXCOORD", 1, {-500, -500, -500, 0}, {500, 500, 500, 0}},
+             {"TEXCOORD", 2, {0, 0, 0, 0}, {30, 30, 1, 4}},
+             {"TEXCOORD", 3, {0, 0, 0, 0}, {1, 0.3f, 0, 0}},
+             {"TEXCOORD", 4, {-1, -1, -1, 0.5f}, {1, 1, 1, 3000}},
+             {"TEXCOORD", 5, {0.1f, 0.1f, 1, 0}, {500, 500, 600, 0}}},
+            2, {{0, Constants(Jitter(globals))}, {1, Constants(Jitter(material))}, {2, Constants(Jitter(waves))}}, textures);
+        failures += enhanced ? differ == 0 : differ;
+    }
+    const auto sky = Compile(graphics::sources::kSky, "PixelMain", "ps_4_0", {{"SKY", "0"}});
+    failures += PixelParity("Sky", Stock("0610ee5bd8c0e3e2adc27adc02a2dc20"), sky.Get(),
+        {{"TEXCOORD", 0, {0, -0.2f, 0, -0.2f}, {1, 1.2f, 1, 1.2f}}}, 1,
+        {{1, Constants({Uniform(0, 1), 0, 0, 0})}}, {{0, RandomTexture(0.0f, 1.0f)}});
+    const auto glow = Compile(graphics::sources::kGlow, "PixelMain", "ps_4_0", {});
+    failures += PixelParity("Light glow", Stock("75a9103412770084e63989bfdd84e9d8"), glow.Get(),
+        {{"TEXCOORD", 0, {0, 0, -1, 0}, {1, 1, 4, 0}}, {"COLOR", 0, {0, 0, 0, 0}, {2, 2, 2, 2}}}, 1,
+        {{0, Constants(Jitter(globals))}}, {{0, RandomTexture(0.0f, 1.0f)}});
+
+    const auto skyVertex = Compile(graphics::sources::kSky, "VertexMain", "vs_4_0", {{"SKY", "0"}, {"VERTEX", "1"}});
+    failures += VertexParity("Sky vertices", Stock("cc72c320a5b33312168b4faccd1c44c8"), skyVertex.Get(),
+        {{"POSITION", 0, DXGI_FORMAT_R32G32B32_FLOAT, 0, 0, D3D10_INPUT_PER_VERTEX_DATA, 0},
+         {"TEXCOORD", 0, DXGI_FORMAT_R32G32_FLOAT, 0, 16, D3D10_INPUT_PER_VERTEX_DATA, 0}},
+        {{-100, 100}, {0, 100}, {-100, 100}, {0, 1}, {0, 1}, {0, 1}, {0, 0}, {0, 0}},
+        {{"SV_Position", 0, 0, 4, 0}, {"TEXCOORD", 0, 0, 4, 0}}, 32,
+        {{1, Constants({1.5033f, 0.064061f, -2.408E-06f, 0.24079f, -7.5495E-06f, 2.7417f, 9.6121E-07f, -0.09612f, 0.37481f,
+            -0.25689f, 9.6581E-06f, -0.96581f, 0, 0, 0.50001f, 0.00048828f, 0.51562f, 0.57812f, 0, 0})}});
+    const auto glowVertex = Compile(graphics::sources::kGlow, "VertexMain", "vs_4_0", {});
+    std::vector<float> vertexGlobals(56);
+    for (auto& value : vertexGlobals)
+        value = Uniform(-2.0f, 2.0f);
+    failures += VertexParity("Light glow vertices", Stock("319c9073188359a058b1a602b90a2328"), glowVertex.Get(),
+        {{"POSITION", 0, DXGI_FORMAT_R32G32B32_FLOAT, 0, 0, D3D10_INPUT_PER_VERTEX_DATA, 0},
+         {"TEXCOORD", 0, DXGI_FORMAT_R32G32B32_FLOAT, 0, 16, D3D10_INPUT_PER_VERTEX_DATA, 0},
+         {"COLOR", 0, DXGI_FORMAT_R32G32B32A32_FLOAT, 0, 32, D3D10_INPUT_PER_VERTEX_DATA, 0}},
+        {{-5, 5}, {-5, 5}, {-5, 5}, {0, 0}, {0, 1}, {0, 1}, {0, 0.5f}, {0, 0}, {0, 1}, {0, 1}, {0, 1}, {0, 1}},
+        {{"SV_Position", 0, 0, 4, 0}, {"TEXCOORD", 0, 0, 3, 0}, {"COLOR", 0, 0, 4, 0}}, 44,
+        {{0, Constants(vertexGlobals)},
+         {1, Constants({1.2f, 0.1f, 0, 0, 0, 1, 0.2f, 0, 0.1f, 0, 0.9f, 0, 30, 5, -12, 1, 1, 0.5f, 0.25f, 1})},
+         {2, Constants({0.7f, 0, 0.7f, 0, 0, 1, 0, 0})}});
+
+    // Every enhanced level must at least compile.
+    failures += !Compile(graphics::sources::kGlow, "PixelMain", "ps_4_0", {{"SOFT", "1"}, {"EDGE", "0.5"}}) ||
+        !Compile(graphics::sources::kGlow, "VertexMain", "vs_4_0", {{"SOFT", "1"}, {"EDGE", "0.5"}});
+    for (const char* level : {"1", "2"})
+        failures += !Compile(graphics::sources::kWater, "main", "ps_4_0", {{"WATER", level}});
+    for (const char* level : {"1", "2"})
+        failures += !Compile(graphics::sources::kSky, "PixelMain", "ps_4_0", {{"SKY", level}}) ||
+            !Compile(graphics::sources::kSky, "VertexMain", "vs_4_0", {{"SKY", level}, {"VERTEX", "1"}});
+    failures += !Compile(graphics::sources::kHidden, "main", "ps_4_0", {});
+    std::printf(failures ? "Parity failed.\n" : "Every translation matches the game's shaders.\n");
+    return failures ? 1 : 0;
+}

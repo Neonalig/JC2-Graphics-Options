@@ -1,0 +1,418 @@
+#pragma once
+
+namespace graphics
+{
+namespace sources
+{
+// Light glow quads, the stock "halo" shader pair. The vertex shader builds the stock quad and fog, then pulls the quad
+// towards the camera by its radius without changing its screen size, so geometry within the radius in front of the
+// light fades it instead of cutting it. SOFT 1 adds the fade, EDGE is its width as a fraction of the radius. Without
+// SOFT the stock pair compiles.
+constexpr char kGlow[] = R"(
+cbuffer Globals : register(b0) { float4 globals[14]; };
+cbuffer Instance : register(b1) { float4 world[5]; };
+cbuffer Billboard : register(b2) { float4 axes[2]; };
+Texture2D image : register(t0);
+SamplerState imageSampler : register(s0);
+Texture2D<float> sceneDepth : register(t15);
+
+struct Glow
+{
+    float4 position : SV_Position;
+    float3 texcoord : TEXCOORD0;
+    float4 color : COLOR0;
+#if SOFT
+    float radius : TEXCOORD1;
+#endif
+};
+
+Glow VertexMain(float3 position : POSITION, float4 texcoord : TEXCOORD0, float4 color : COLOR0)
+{
+    float scale = length(world[0].xyz);
+    float3 across = scale * axes[0].xyz * texcoord.z * 32.0;
+    float3 up = scale * axes[1].xyz * texcoord.z * 32.0;
+    float2 corner = texcoord.xy - 0.5;
+    float3 offset = -across * corner.x - up * corner.y;
+    float3 p = position.y * world[1].xyz + position.x * world[0].xyz + position.z * world[2].xyz + world[3].xyz + offset;
+    float4 clip = p.y * globals[1] + p.x * globals[0] + p.z * globals[2] + globals[3];
+    float height = 1.0 - min(p.y * globals[13].z - globals[13].x, globals[13].y);
+    float range = clip.w - clip.z;
+    Glow glow;
+    glow.texcoord = float3(texcoord.xy, range * globals[12].z + (saturate(range * globals[13].w) * height - globals[12].x));
+    glow.color = color * world[4];
+    glow.position = clip;
+#if SOFT
+    glow.radius = 0.5 * scale * texcoord.z * 32.0;
+    // Clip z is a * w + b for a perspective projection. Scaling x, y and w keeps the screen position.
+    float3 zColumn = float3(globals[0].z, globals[1].z, globals[2].z);
+    float3 wColumn = float3(globals[0].w, globals[1].w, globals[2].w);
+    float a = dot(zColumn, wColumn) / max(dot(wColumn, wColumn), 1e-12);
+    float b = globals[3].z - a * globals[3].w;
+    float pull = (clip.w - min(glow.radius, 0.5 * clip.w)) / clip.w;
+    glow.position = float4(clip.xy * pull, (clip.z - b) * pull + b, clip.w * pull);
+#endif
+    return glow;
+}
+
+float4 PixelMain(Glow glow) : SV_Target
+{
+    float3 fog = (1.0 - globals[13].xyz) * min(exp2(-glow.texcoord.z), 1.0) + globals[13].xyz;
+    float4 texel = image.Sample(imageSampler, glow.texcoord.xy);
+    float4 result = float4(fog * glow.color.xyz, texel.x * glow.color.w) * float4(1.0, 1.0, 1.0, texel.w);
+    result *= float4(texel.xyz, 0.25);
+    result.xyz *= glow.color.w;
+#if SOFT
+    // Depth 0 means no scene depth is bound: keep the stock look.
+    float scene = sceneDepth.Load(int3(glow.position.xy, 0));
+    float edge = max(glow.radius * EDGE, 0.05);
+    result *= scene > 0.0 ? smoothstep(0.0, 1.0, saturate((scene - glow.position.w) / edge)) : 1.0;
+#endif
+    return result;
+}
+)";
+
+// NVIDIA water surface, nvwatershader_lod0. WATER 0 compiles the stock shader; 1 adds depth absorption, Schlick
+// fresnel, a sharper sun glint and wider shore foam; 2 also traces screen-space reflections through the scene copy.
+// Textures: t1 planar sky reflection, t2 caustics in alpha, t5 scene copy, t6 foam, t7 hardware depth copy, t9 and t10
+// wave normals, t11 ripple normals.
+constexpr char kWater[] = R"(
+cbuffer Globals : register(b0) { float4 globals[15]; };
+cbuffer Material : register(b1) { float4 material[7]; };
+cbuffer Waves : register(b2) { float4 waves[3]; };
+Texture2D reflection : register(t1);
+Texture2D caustics : register(t2);
+Texture2D scene : register(t5);
+Texture2D foam : register(t6);
+Texture2D depth : register(t7);
+Texture2D waveNormals : register(t9);
+Texture2D detailNormals : register(t10);
+Texture2D rippleNormals : register(t11);
+SamplerState reflectionSampler : register(s1);
+SamplerState causticSampler : register(s2);
+SamplerState sceneSampler : register(s5);
+SamplerState foamSampler : register(s6);
+SamplerState depthSampler : register(s7);
+SamplerState waveSampler : register(s9);
+SamplerState detailSampler : register(s10);
+SamplerState rippleSampler : register(s11);
+
+static const float3 kLuma = float3(0.2125, 0.7154, 0.0721);
+
+struct Surface
+{
+    float4 position : SV_Position;
+    float2 uv : TEXCOORD0;
+    float3 view : TEXCOORD1;
+    float4 foamUv : TEXCOORD2;
+    float4 blend : TEXCOORD3;
+    float4 halfway : TEXCOORD4;
+    float3 projected : TEXCOORD5;
+};
+
+struct Output
+{
+    float4 color : SV_Target0;
+    float4 copy : SV_Target1;
+};
+
+float LinearDepth(float raw)
+{
+    return 1.0 / (raw * material[1].x + material[1].y);
+}
+
+#if WATER >= 2
+float4x4 Inverse(float4x4 m)
+{
+    float4 c0 = m[0], c1 = m[1], c2 = m[2], c3 = m[3];
+    float s0 = c0.x * c1.y - c1.x * c0.y, s1 = c0.x * c1.z - c1.x * c0.z, s2 = c0.x * c1.w - c1.x * c0.w;
+    float s3 = c0.y * c1.z - c1.y * c0.z, s4 = c0.y * c1.w - c1.y * c0.w, s5 = c0.z * c1.w - c1.z * c0.w;
+    float t5 = c2.z * c3.w - c3.z * c2.w, t4 = c2.y * c3.w - c3.y * c2.w, t3 = c2.y * c3.z - c3.y * c2.z;
+    float t2 = c2.x * c3.w - c3.x * c2.w, t1 = c2.x * c3.z - c3.x * c2.z, t0 = c2.x * c3.y - c3.x * c2.y;
+    float det = s0 * t5 - s1 * t4 + s2 * t3 + s3 * t2 - s4 * t1 + s5 * t0;
+    float4x4 r;
+    r[0] = float4(c1.y * t5 - c1.z * t4 + c1.w * t3, -c0.y * t5 + c0.z * t4 - c0.w * t3,
+                  c3.y * s5 - c3.z * s4 + c3.w * s3, -c2.y * s5 + c2.z * s4 - c2.w * s3);
+    r[1] = float4(-c1.x * t5 + c1.z * t2 - c1.w * t1, c0.x * t5 - c0.z * t2 + c0.w * t1,
+                  -c3.x * s5 + c3.z * s2 - c3.w * s1, c2.x * s5 - c2.z * s2 + c2.w * s1);
+    r[2] = float4(c1.x * t4 - c1.y * t2 + c1.w * t0, -c0.x * t4 + c0.y * t2 - c0.w * t0,
+                  c3.x * s4 - c3.y * s2 + c3.w * s0, -c2.x * s4 + c2.y * s2 - c2.w * s0);
+    r[3] = float4(-c1.x * t3 + c1.y * t1 - c1.z * t0, c0.x * t3 - c0.y * t1 + c0.z * t0,
+                  -c3.x * s3 + c3.y * s1 - c3.z * s0, c2.x * s3 - c2.y * s1 + c2.z * s0);
+    return r / det;
+}
+
+// Marches the reflected ray through the hardware depth copy and returns the scene colour it hits, with the hit's
+// confidence in alpha. material[3] to [6] map (ndc x, ndc y, hardware depth, 1) to homogeneous world space.
+float4 TraceReflection(float2 screen, float waterDepth, float3 normal)
+{
+    float4x4 toWorld = float4x4(material[3], material[4], material[5], material[6]);
+    float4x4 toScreen = Inverse(toWorld);
+    float raw = (1.0 / waterDepth - material[1].y) / material[1].x;
+    float4 start = mul(float4(screen.x * 2.0 - 1.0, 1.0 - screen.y * 2.0, raw, 1.0), toWorld);
+    float3 origin = start.xyz / start.w;
+    float3 view = normalize(origin - globals[5].xyz);
+    float3 ray = reflect(view, normalize(lerp(float3(0, 1, 0), normal, 0.5)));
+    if (ray.y <= 0.0)
+        return 0;
+    float travel = 0.5, stride = 0.5;
+    [loop]
+    for (int i = 0; i < 28; ++i)
+    {
+        stride *= 1.22;
+        travel += stride;
+        float4 clip = mul(float4(origin + ray * travel, 1.0), toScreen);
+        if (clip.w <= 0.0)
+            break;
+        float3 ndc = clip.xyz / clip.w;
+        float2 uv = float2(ndc.x * 0.5 + 0.5, 0.5 - ndc.y * 0.5);
+        if (any(uv < 0.0) || any(uv > 1.0))
+            break;
+        float rayDepth = LinearDepth(ndc.z);
+        float sceneDepth = LinearDepth(depth.SampleLevel(depthSampler, uv, 0).x);
+        if (rayDepth > sceneDepth && rayDepth - sceneDepth < max(stride * 2.0, 1.0))
+        {
+            float2 border = saturate(min(uv, 1.0 - uv) * 12.0);
+            float fade = border.x * border.y * saturate(1.0 - i / 28.0) * saturate(ray.y * 8.0);
+            return float4(scene.SampleLevel(sceneSampler, uv, 0).rgb, fade);
+        }
+    }
+    return 0;
+}
+#endif
+
+Output main(Surface input)
+{
+    float reach = waves[1].x * length(input.view.xy) + waves[1].y;
+    float waveWeight = min(max(reach * (reach * reach), 0.0), 0.8);
+    float2 waveUv = (waveWeight > 0.0 ? 1.0 : 0.0) * input.uv;
+    float2 wave = waves[1].w * detailNormals.Sample(detailSampler, waveUv * waves[1].z + waves[2].x).xy +
+        waveNormals.Sample(waveSampler, waveUv).xy;
+    float2 rippleUv = input.uv * waves[0].y;
+    float2 ripple = rippleNormals.Sample(rippleSampler, rippleUv * 0.59 + waves[0].zw).xy * 0.42227;
+    ripple = rippleNormals.Sample(rippleSampler, rippleUv * 1.12 + waves[0].zw).xy * 0.36948 + ripple;
+    ripple = rippleNormals.Sample(rippleSampler, rippleUv * 0.23 + waves[0].zw).xy * 0.58062 + ripple;
+    float2 slope = waveWeight * (wave - ripple * waves[2].y) + ripple * waves[2].y;
+    float3 normal = normalize(float3(slope, waves[0].x));
+    float2 near = saturate(input.blend.x * float2(256.0, 8.0));
+    normal = normalize(near.x * (normal - float3(0, 0, 1)) + float3(0, 0, 1));
+
+    float2 screen = input.position.xy * globals[8].zw;
+    float2 refractUv = normal.xy * material[1].w * input.blend.x + screen;
+    float surfaceDepth = LinearDepth(depth.Sample(depthSampler, screen).x);
+    float2 lift = float2(0.0, input.blend.y * input.blend.x * 0.6);
+    float2 sampleUv = refractUv + lift;
+    float2 ndc = float2(sampleUv.x, 1.0 - sampleUv.y) * 2.0 - 1.0;
+    float rawDepth = depth.Sample(depthSampler, sampleUv).x;
+    float3 refracted = scene.Sample(sceneSampler, sampleUv).xyz * float3(0.8, 0.97, 0.98);
+    float4 bed = rawDepth * material[5] + (ndc.y * material[4] + ndc.x * material[3]);
+    bed += material[6];
+    bed.xyz /= bed.w;
+    float refractDepth = LinearDepth(rawDepth);
+    float2 causticUv = -bed.y * 0.25 + bed.xz;
+    float underSea = saturate(200.0 - bed.y);
+    float pattern = caustics.Sample(causticSampler, causticUv * 0.3).w * 0.5 +
+        caustics.Sample(causticSampler, causticUv * 0.08).w;
+    pattern += pattern;
+    float caustic = saturate(underSea * (1.0 - input.foamUv.z)) * (pattern * (pattern * pattern)) + 1.0;
+    float3 lit = refracted * caustic;
+    refractDepth = refractDepth < input.halfway.w ? surfaceDepth : refractDepth;
+    float belowSurface = surfaceDepth - input.halfway.w;
+    float thickness = refractDepth - input.halfway.w;
+    float foamFloor = (thickness - 0.3) * 0.18;
+#if WATER >= 1
+    // Red light is absorbed first, so deep water turns blue-green and shallow water shows the bed.
+    float3 transmit = exp2(-max(thickness, 0.0) * globals[14].w * float3(2.2, 1.0, 0.7));
+    float3 under = lit * transmit + globals[14].xyz * (1.0 - transmit);
+#else
+    float murk = max(1.0 - exp2(-(thickness * globals[14].w)), 0.0);
+    float3 under = murk * (globals[14].xyz - lit) + lit;
+#endif
+    float underLuma = dot(under, kLuma);
+    float2 reflectUv = normal.xy * material[1].z + (input.projected.xy / input.projected.z + float2(0.0, -0.01));
+    float4 sky = reflection.Sample(reflectionSampler, reflectUv - lift);
+    sky.xyz *= 0.6;
+#if WATER >= 2
+    float4 traced = TraceReflection(screen, input.halfway.w, normal.xzy);
+    sky.xyz = lerp(sky.xyz, traced.rgb * 0.8, traced.a);
+#endif
+    float clear = 1.0 - sky.w;
+    float skyLuma = dot(sky.xyz, kLuma);
+    float3 mixed = (underLuma * under + sky.xyz * skyLuma) / (skyLuma + underLuma);
+    float facing = saturate(dot(normalize(input.view).yxz, normal));
+#if WATER >= 1
+    float grazing = 1.0 - facing;
+    float fresnel = 0.02 + 0.98 * grazing * grazing * grazing * grazing * grazing;
+#else
+    float fresnel = (1.0 - facing) * (1.0 - facing);
+#endif
+    float3 color = fresnel * (mixed - under) + under;
+    float sunUp = dot(normal.xzy, material[2].xyz);
+    float light = near.y * (input.blend.y * 1.6 + (saturate(sunUp * sunUp * sunUp) + 0.6) - 1.0) + 1.0;
+    float nh = saturate(dot(normalize(input.halfway.xyz), normal));
+    float4 foamTexel = foam.Sample(foamSampler, (normal.xy * 0.05 + input.foamUv.xy * 0.2) * 1.8);
+    float logNh = log2(nh);
+    float glint = exp2(logNh * material[0].w);
+#if WATER >= 1
+    glint += exp2(logNh * material[0].w * 6.0) * 3.0;
+#endif
+    color = color * light + glint * clear * material[0].xyz;
+    float3 foamColor = light * globals[3].xyz * saturate(-globals[4].y) * 0.5 + globals[10].xyz;
+    float threshold = max(saturate(saturate(-input.halfway.w * 0.12 + 1.2) * 0.4 + foamFloor), 0.08);
+    float crestBase = max(-threshold * 0.7 + 0.5, 0.0);
+    float shore = saturate(input.halfway.w * 0.0005 + saturate(belowSurface));
+    float edge = saturate(input.halfway.w * 0.0005 + saturate((belowSurface - 0.5) * 4.0));
+    float edge2 = edge * edge;
+    float shoreFoam = saturate((edge2 * foamTexel.y - threshold) / threshold);
+    float crest = saturate(input.blend.y * 9.2 + (edge2 * foamTexel.y - 1.2));
+    float foamMix = input.foamUv.z * (crestBase - shoreFoam) + shoreFoam;
+    float rim = saturate((0.2 - input.blend.x) * 10.0);
+    float foamAmount = saturate(foamMix * shore + max(crest - rim, 0.0));
+#if WATER >= 1
+    // A wider band of broken foam where the water meets the shore, rocks and hulls.
+    float band = saturate(1.0 - belowSurface / 1.5) * saturate(belowSurface * 4.0);
+    float breakup = foam.Sample(foamSampler, input.foamUv.xy * 0.37 + waves[0].zw * 0.5).y + foamTexel.y;
+    foamAmount = max(foamAmount, saturate((band * breakup - 0.55) * 2.0) * (1.0 - rim));
+#endif
+    float3 result = foamAmount * (foamColor - color) + color;
+    result = (result - globals[13].xyz) * min(exp2(-input.foamUv.w), 1.0) + globals[13].xyz;
+    Output output;
+    output.color = float4(result, exp2(logNh * (material[0].w * 8.0)) * clear * material[0].x * 4.5);
+    output.copy = float4(result, edge);
+    return output;
+}
+)";
+
+// Sky dome, the stock "skygradientshader" pair. The gradient texture holds two time-of-day columns that cb1[0].x
+// blends. SKY 0 compiles the stock pair. 1 scales the gradient by single-scattering Rayleigh and Mie light, relative to
+// the same elevation away from the sun, which adds the glow and warmth towards the sun. 2 shows the scattered colour at
+// the gradient's brightness. The vertex shader adds the world direction of each dome vertex. Sky constants at b5 hold
+// the sun direction with w 1 when set, and the haze multiplier in x of the second row.
+constexpr char kSky[] = R"(
+#if VERTEX
+cbuffer Globals : register(b0) { float4 viewProjection[4]; };
+cbuffer Dome : register(b1) { float4 dome[5]; };
+#else
+cbuffer Blend : register(b1) { float4 timeBlend; };
+cbuffer Sky : register(b5) { float4 skySun; float4 skyTerms; };
+#endif
+Texture2D gradient : register(t0);
+SamplerState gradientSampler : register(s0);
+
+struct Sky
+{
+    float4 position : SV_Position;
+    float4 texcoord : TEXCOORD0;
+#if SKY > 0
+    float3 direction : TEXCOORD1;
+#endif
+};
+
+#if VERTEX
+float3x3 Inverse(float3x3 m)
+{
+    float3 a = cross(m[1], m[2]), b = cross(m[2], m[0]), c = cross(m[0], m[1]);
+    return transpose(float3x3(a, b, c)) / dot(m[0], a);
+}
+
+Sky VertexMain(float4 position : POSITION, float2 texcoord : TEXCOORD0)
+{
+    float3 clip = position.y * dome[1].xyw;
+    clip = position.x * dome[0].xyw + clip;
+    clip = position.z * dome[2].xyw + clip;
+    Sky sky;
+    sky.position = float4(position.w * dome[3].xy + clip.xy, 0.0, position.w * dome[3].w + clip.z);
+    sky.texcoord = float4(texcoord.x + dome[4].x, texcoord.y, texcoord.x + dome[4].y, texcoord.y);
+#if SKY > 0
+    // The dome turns with the sun; undo the camera's rotation and projection to get the world direction.
+    float3x3 camera = float3x3(viewProjection[0].xyw, viewProjection[1].xyw, viewProjection[2].xyw);
+    sky.direction = mul(clip, Inverse(camera));
+#endif
+    return sky;
+}
+#else
+#if SKY > 0
+static const float kGround = 6371e3, kTop = 6471e3;
+static const float3 kRayleigh = float3(5.8e-6, 13.5e-6, 33.1e-6);
+static const float kMie = 21e-6;
+
+float Exit(float3 origin, float3 ray, float radius)
+{
+    float b = dot(origin, ray);
+    float c = dot(origin, origin) - radius * radius;
+    return -b + sqrt(max(b * b - c, 0.0));
+}
+
+float3 Scatter(float3 ray, float3 sun, float haze)
+{
+    float3 origin = float3(0.0, kGround + 300.0, 0.0);
+    ray.y = max(ray.y, 0.002);
+    ray = normalize(ray);
+    float span = Exit(origin, ray, kTop) / 12.0;
+    float2 depth = 0;
+    float3 rayleigh = 0, mie = 0;
+    [loop]
+    for (int i = 0; i < 12; ++i)
+    {
+        float3 p = origin + ray * (span * (i + 0.5));
+        float height = sqrt(dot(p, p)) - kGround;
+        float2 density = exp(-height / float2(8000.0, 1200.0)) * span;
+        depth += density;
+        float sunLength = Exit(p, sun, kTop) / 4.0;
+        float2 sunDepth = 0;
+        [unroll]
+        for (int j = 0; j < 4; ++j)
+        {
+            float3 q = p + sun * (sunLength * (j + 0.5));
+            sunDepth += exp(-(sqrt(dot(q, q)) - kGround) / float2(8000.0, 1200.0)) * sunLength;
+        }
+        float3 tau = kRayleigh * (depth.x + sunDepth.x) + kMie * 1.1 * haze * (depth.y + sunDepth.y);
+        float3 travel = exp(-tau);
+        rayleigh += density.x * travel;
+        mie += density.y * travel;
+    }
+    float mu = dot(ray, sun), g = 0.76;
+    float phaseR = 3.0 / (16.0 * 3.14159265) * (1.0 + mu * mu);
+    float phaseM = 3.0 / (8.0 * 3.14159265) * ((1.0 - g * g) * (1.0 + mu * mu)) /
+        ((2.0 + g * g) * pow(abs(1.0 + g * g - 2.0 * g * mu), 1.5));
+    return 20.0 * (rayleigh * kRayleigh * phaseR + mie * kMie * haze * phaseM);
+}
+#endif
+
+float4 PixelMain(Sky sky) : SV_Target
+{
+    float2 rows = min(max(sky.texcoord.yw, 0.01), 0.99);
+    float3 early = gradient.Sample(gradientSampler, float2(sky.texcoord.x, rows.x)).xyz;
+    float3 late = gradient.Sample(gradientSampler, float2(sky.texcoord.z, rows.y)).xyz;
+    float3 color = late * timeBlend.x + (1.0 - timeBlend.x) * early;
+#if SKY > 0
+    float3 sun = normalize(skySun.xyz + float3(0.0, 1e-6, 0.0));
+    float3 ray = normalize(sky.direction);
+    float flat = length(ray.xz);
+    float2 side = normalize(float2(-sun.z, sun.x) + 1e-6);
+    float3 reference = float3(side.x * flat, ray.y, side.y * flat);
+    float haze = max(skyTerms.x, 0.05);
+    float3 scattered = Scatter(ray, sun, haze), away = Scatter(reference, sun, haze);
+    float weight = skySun.w * smoothstep(-0.12, 0.02, sun.y);
+#if SKY == 1
+    float3 ratio = clamp(scattered / max(away, 1e-6), 0.3, 3.0);
+    color *= lerp(1.0, ratio, weight);
+#else
+    float level = dot(color, float3(0.2126, 0.7152, 0.0722)) / max(dot(away, float3(0.2126, 0.7152, 0.0722)), 1e-6);
+    color = lerp(color, scattered * level, weight);
+#endif
+#endif
+    return float4(color, 0.0);
+}
+#endif
+)";
+
+// Hides the game's flat cloud layers when the volumetric clouds draw.
+constexpr char kHidden[] = R"(
+float4 main(float4 position : SV_Position) : SV_Target
+{
+    discard;
+    return 0;
+}
+)";
+}
+}

@@ -99,6 +99,31 @@ bool ReadGuarded(const BYTE* image, const BYTE* engine, View& view)
 }
 }
 
+bool ReadSun(const BYTE* image, float (&sun)[3]) noexcept
+{
+    if (!image)
+        return false;
+    __try
+    {
+        const auto* world = At<const BYTE*>(image, kGameWorld);
+        const auto* environment = world ? At<const BYTE*>(world, kEnvironment) : nullptr;
+        if (!environment)
+            return false;
+        float travel[3];
+        std::memcpy(travel, environment + kLightTravel, sizeof(travel));
+        const float length = std::sqrt(travel[0] * travel[0] + travel[1] * travel[1] + travel[2] * travel[2]);
+        if (!Finite(travel, 3) || length <= 1e-3f)
+            return false;
+        for (int i = 0; i < 3; ++i)
+            sun[i] = -travel[i] / length;
+        return true;
+    }
+    __except (GetExceptionCode() == EXCEPTION_ACCESS_VIOLATION ? EXCEPTION_EXECUTE_HANDLER : EXCEPTION_CONTINUE_SEARCH)
+    {
+        return false;
+    }
+}
+
 bool ReadView(const BYTE* image, const void* engine, View& view) noexcept
 {
     view = {};

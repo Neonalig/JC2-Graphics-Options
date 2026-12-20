@@ -1,10 +1,13 @@
 #include "Shaders.h"
+#include "Scene.h"
+#include "ShaderSources.h"
+#include "World.h"
 #include <d3dcompiler.h>
 #include <wrl/client.h>
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
-#include <string>
+#include <initializer_list>
 
 namespace graphics
 {
@@ -14,10 +17,9 @@ using Microsoft::WRL::ComPtr;
 
 // ID3D10Device1 vtable indices.
 constexpr unsigned kTableSlots = 101;
-constexpr unsigned kPSSetShader = 5, kOMSetRenderTargets = 24, kCreateVertexShader = 79,
-                   kCreatePixelShader = 82;
+constexpr unsigned kPSSetShader = 5, kOMSetRenderTargets = 24, kCreateVertexShader = 79, kCreatePixelShader = 82;
 constexpr unsigned kThunkBytes = 8;
-constexpr UINT kDepthSlot = 15;
+constexpr UINT kDepthSlot = 15, kSkySlot = 5;
 
 /// <summary>DXBC checksum, bytes 4 to 19 of a shader blob.</summary>
 struct Checksum
@@ -25,67 +27,33 @@ struct Checksum
     std::uint8_t bytes[16];
 };
 
-// Stock shaders, named by the DXBC checksum a frame capture files them under.
-// Additive light glow sprites: texture times colour, fogged. Writes no depth and tests against the scene depth.
+// Stock shaders, named by the DXBC checksum a frame capture files them under. Tests point them at their own shaders.
+// Light glow sprites ("halo"): texture times colour, fogged, additive.
 Checksum glowShader{{0x75, 0xa9, 0x10, 0x34, 0x12, 0x77, 0x00, 0x84, 0xe6, 0x39, 0x89, 0xbf, 0xdd, 0x84, 0xe9, 0xd8}};
+Checksum glowVertexShader{
+    {0x31, 0x9c, 0x90, 0x73, 0x18, 0x83, 0x59, 0xa0, 0x58, 0xb1, 0xa6, 0x02, 0xb9, 0x0a, 0x23, 0x28}};
 // Writes linear view depth from sample 0 of the MSAA depth buffer into an R32_FLOAT target.
-Checksum linearDepthShader{{0x90, 0x8b, 0x5a, 0xbc, 0x99, 0xc4, 0x82, 0x28, 0xd3, 0x12, 0x8c, 0x37, 0xcd, 0xd7, 0xb4, 0x90}};
+Checksum linearDepthShader{
+    {0x90, 0x8b, 0x5a, 0xbc, 0x99, 0xc4, 0x82, 0x28, 0xd3, 0x12, 0x8c, 0x37, 0xcd, 0xd7, 0xb4, 0x90}};
+// NVIDIA water surface, nvwatershader_lod0.
+Checksum waterShader{{0xd0, 0xd4, 0xa9, 0x89, 0x12, 0x22, 0x69, 0xd0, 0xfa, 0xc1, 0x1f, 0x5c, 0xf8, 0x03, 0xd3, 0xc6}};
+// Sky dome gradient, skygradientshader.
+Checksum skyShader{{0x06, 0x10, 0xee, 0x5b, 0xd8, 0xc0, 0xe3, 0xe2, 0xad, 0xc2, 0x7a, 0xdd, 0xc2, 0xa2, 0xdc, 0x20}};
+Checksum skyVertexShader{
+    {0xcc, 0x72, 0xc3, 0x20, 0xa5, 0xb3, 0x33, 0x12, 0x16, 0x8b, 0x4f, 0xac, 0xcd, 0x1c, 0x44, 0xc8}};
+// Flat cloud layers: cloudssoft on the main view and cirrusclouds.
+Checksum softCloudShader{
+    {0x2b, 0x93, 0xab, 0x5e, 0x6d, 0xbe, 0xda, 0x25, 0xaa, 0x60, 0x1e, 0x81, 0x35, 0x49, 0x5b, 0x52}};
+Checksum cirrusShader{{0x42, 0x64, 0x15, 0x7c, 0x5e, 0x22, 0x85, 0x03, 0x14, 0xe5, 0xfc, 0x96, 0xce, 0xfb, 0x7d, 0xcb}};
 
-// Camera-facing light glow quads. Builds the stock quad and fog, then pulls the quad towards the camera by its radius
-// without changing its screen size, so geometry within the radius in front of the light fades it instead of cutting it.
-Checksum glowVertexShader{{0x31, 0x9c, 0x90, 0x73, 0x18, 0x83, 0x59, 0xa0, 0x58, 0xb1, 0xa6, 0x02, 0xb9, 0x0a, 0x23, 0x28}};
-
-constexpr char kGlowSource[] = R"(
-cbuffer Globals : register(b0) { float4 globals[14]; };
-cbuffer Instance : register(b1) { float4 world[5]; };
-cbuffer Billboard : register(b2) { float4 axes[2]; };
-Texture2D image : register(t0);
-SamplerState imageSampler : register(s0);
-Texture2D<float> sceneDepth : register(t15);
-
-struct Glow
+/// <summary>A stock shader and the compiled code that replaces it.</summary>
+struct Swap
 {
-    float4 position : SV_Position;
-    float3 texcoord : TEXCOORD0;
-    float4 color : COLOR0;
-    float radius : TEXCOORD1;
+    const char* name;
+    const Checksum* stock;
+    bool vertex;
+    ComPtr<ID3DBlob> code;
 };
-
-Glow VertexMain(float3 position : POSITION, float4 texcoord : TEXCOORD0, float4 color : COLOR0)
-{
-    float size = length(world[0].xyz) * texcoord.z * 32.0;
-    float2 corner = texcoord.xy - 0.5;
-    float3 p = position.x * world[0].xyz + position.y * world[1].xyz + position.z * world[2].xyz + world[3].xyz;
-    p -= axes[0].xyz * size * corner.x + axes[1].xyz * size * corner.y;
-    float4 clip = p.x * globals[0] + p.y * globals[1] + p.z * globals[2] + globals[3];
-    float height = 1.0 - min(p.y * globals[13].z - globals[13].x, globals[13].y);
-    float range = clip.w - clip.z;
-    Glow glow;
-    glow.texcoord = float3(texcoord.xy, range * globals[12].z + saturate(range * globals[13].w) * height - globals[12].x);
-    glow.color = color * world[4];
-    glow.radius = 0.5 * size;
-    // Clip z is a * w + b for a perspective projection. Scaling x, y and w keeps the screen position.
-    float3 zColumn = float3(globals[0].z, globals[1].z, globals[2].z);
-    float3 wColumn = float3(globals[0].w, globals[1].w, globals[2].w);
-    float a = dot(zColumn, wColumn) / max(dot(wColumn, wColumn), 1e-12);
-    float b = globals[3].z - a * globals[3].w;
-    float scale = (clip.w - min(glow.radius, 0.5 * clip.w)) / clip.w;
-    glow.position = float4(clip.xy * scale, (clip.z - b) * scale + b, clip.w * scale);
-    return glow;
-}
-
-float4 PixelMain(Glow glow) : SV_Target
-{
-    float3 fog = lerp(globals[13].xyz, 1.0, min(exp(-glow.texcoord.z), 1.0));
-    float4 texel = image.Sample(imageSampler, glow.texcoord.xy);
-    float4 result = float4(fog * glow.color.rgb * texel.rgb * glow.color.a, texel.r * glow.color.a * texel.a * 0.25);
-    // Depth 0 means no scene depth is bound: keep the stock look.
-    float scene = sceneDepth.Load(int3(glow.position.xy, 0));
-    float edge = max(glow.radius * EDGE, 0.05);
-    float soft = scene > 0.0 ? smoothstep(0.0, 1.0, saturate((scene - glow.position.w) / edge)) : 1.0;
-    return result * soft;
-}
-)";
 
 using CreateVertexShaderFn = HRESULT(STDMETHODCALLTYPE*)(ID3D10Device*, const void*, SIZE_T, ID3D10VertexShader**);
 using CreatePixelShaderFn = HRESULT(STDMETHODCALLTYPE*)(ID3D10Device*, const void*, SIZE_T, ID3D10PixelShader**);
@@ -94,7 +62,9 @@ using OMSetRenderTargetsFn = void(STDMETHODCALLTYPE*)(ID3D10Device*, UINT, ID3D1
                                                       ID3D10DepthStencilView*);
 
 ShaderLog logLine{};
-ComPtr<ID3DBlob> glowCode, glowVertexCode;
+const BYTE* gameImage{};
+Swap swaps[8]{};
+unsigned swapCount{};
 CreateVertexShaderFn createVertexShader{};
 CreatePixelShaderFn createPixelShader{};
 PSSetShaderFn psSetShader{};
@@ -105,16 +75,16 @@ void** baseTable{};
 // Render thread state.
 ID3D10PixelShader* glowPs{};
 ID3D10VertexShader* glowVs{};
+ID3D10PixelShader* skyPs{};
 ID3D10PixelShader* depthPs{};
-ID3D10PixelShader* currentPs{};
 ID3D10Resource* depthTexture{};
 ComPtr<ID3D10ShaderResourceView> depthView;
+ComPtr<ID3D10Buffer> skyConstants;
 UINT depthWidth{}, depthHeight{};
-unsigned glowCount{};
 // True from setting the linear depth shader until its R32_FLOAT target is seen. The pass after it downsamples into a
 // half size R32_FLOAT target, often bound before that pass sets its own shader.
 bool awaitingDepth{};
-bool loggedMismatch{};
+bool loggedMismatch{}, loggedSky{};
 
 void Write(const char* message)
 {
@@ -171,10 +141,47 @@ bool SameSize(ID3D10RenderTargetView* target)
     return desc.Width == depthWidth && desc.Height == depthHeight;
 }
 
+/// <summary>Fills and binds the sky constants: the sun direction, and the haze another mod set.</summary>
+void BindSky(ID3D10Device* device)
+{
+    if (!skyConstants)
+    {
+        const D3D10_BUFFER_DESC desc{32, D3D10_USAGE_DYNAMIC, D3D10_BIND_CONSTANT_BUFFER, D3D10_CPU_ACCESS_WRITE, 0};
+        if (FAILED(device->CreateBuffer(&desc, nullptr, &skyConstants)))
+        {
+            Write("Could not create the sky constants. The sky keeps its stock colours.");
+            return;
+        }
+    }
+    float values[8]{};
+    float sun[3]{};
+    if (ReadSun(gameImage, sun))
+    {
+        std::memcpy(values, sun, sizeof(sun));
+        values[3] = 1.0f;
+    }
+    values[4] = CurrentAtmosphereOverride().haze;
+    void* data{};
+    if (SUCCEEDED(skyConstants->Map(D3D10_MAP_WRITE_DISCARD, 0, &data)))
+    {
+        std::memcpy(data, values, sizeof(values));
+        skyConstants->Unmap();
+    }
+    ID3D10Buffer* buffer = skyConstants.Get();
+    device->PSSetConstantBuffers(kSkySlot, 1, &buffer);
+    if (!loggedSky)
+    {
+        loggedSky = true;
+        char line[128];
+        std::snprintf(line, sizeof(line), "The sky reads the sun at %.3f, %.3f, %.3f%s.", values[0], values[1], values[2],
+            values[3] > 0.0f ? "" : ", not loaded yet");
+        Write(line);
+    }
+}
+
 void STDMETHODCALLTYPE PSSetShader(ID3D10Device* device, ID3D10PixelShader* shader)
 {
     psSetShader(device, shader);
-    currentPs = shader;
     awaitingDepth = false;
     if (!shader)
         return;
@@ -200,6 +207,8 @@ void STDMETHODCALLTYPE PSSetShader(ID3D10Device* device, ID3D10PixelShader* shad
         }
         device->PSSetShaderResources(kDepthSlot, 1, &view);
     }
+    else if (shader == skyPs)
+        BindSky(device);
 }
 
 void STDMETHODCALLTYPE OMSetRenderTargets(ID3D10Device* device, UINT count, ID3D10RenderTargetView* const* targets,
@@ -210,21 +219,48 @@ void STDMETHODCALLTYPE OMSetRenderTargets(ID3D10Device* device, UINT count, ID3D
         CaptureDepth(device, targets[0]);
 }
 
+/// <summary>Returns the swap for a stock shader blob, or null.</summary>
+const Swap* Find(const void* code, SIZE_T length, bool vertex)
+{
+    for (unsigned i = 0; i < swapCount; ++i)
+        if (swaps[i].vertex == vertex && Matches(code, length, *swaps[i].stock))
+            return &swaps[i];
+    return nullptr;
+}
+
+void Replaced(const Swap& swap, void* shader)
+{
+    if (swap.stock == &glowShader)
+        glowPs = static_cast<ID3D10PixelShader*>(shader);
+    else if (swap.stock == &glowVertexShader)
+        glowVs = static_cast<ID3D10VertexShader*>(shader);
+    else if (swap.stock == &skyShader)
+        skyPs = static_cast<ID3D10PixelShader*>(shader);
+    char line[96];
+    std::snprintf(line, sizeof(line), "Replaced the %s shader.", swap.name);
+    Write(line);
+}
+
+void Failed(const Swap& swap, HRESULT result)
+{
+    char line[128];
+    std::snprintf(line, sizeof(line), "Could not create the %s shader: 0x%08lX. The stock one stays.", swap.name,
+        static_cast<unsigned long>(result));
+    Write(line);
+}
+
 HRESULT STDMETHODCALLTYPE CreatePixelShader(ID3D10Device* device, const void* code, SIZE_T length,
                                             ID3D10PixelShader** shader)
 {
-    if (glowCode && shader && Matches(code, length, glowShader))
+    if (const auto* swap = shader ? Find(code, length, false) : nullptr)
     {
-        const auto result = createPixelShader(device, glowCode->GetBufferPointer(), glowCode->GetBufferSize(), shader);
+        const auto result = createPixelShader(device, swap->code->GetBufferPointer(), swap->code->GetBufferSize(), shader);
         if (SUCCEEDED(result))
         {
-            glowPs = *shader;
-            char line[96];
-            std::snprintf(line, sizeof(line), "Replaced light glow shader %u with the soft version.", ++glowCount);
-            Write(line);
+            Replaced(*swap, *shader);
             return result;
         }
-        Write("Could not create the soft light glow shader. The stock one stays.");
+        Failed(*swap, result);
     }
     const auto result = createPixelShader(device, code, length, shader);
     if (SUCCEEDED(result) && shader && Matches(code, length, linearDepthShader))
@@ -235,24 +271,31 @@ HRESULT STDMETHODCALLTYPE CreatePixelShader(ID3D10Device* device, const void* co
     return result;
 }
 
-bool WriteSlot(void** slot, void* value);
-
 HRESULT STDMETHODCALLTYPE CreateVertexShader(ID3D10Device* device, const void* code, SIZE_T length,
                                              ID3D10VertexShader** shader)
 {
-    if (glowVertexCode && shader && Matches(code, length, glowVertexShader))
+    if (const auto* swap = shader ? Find(code, length, true) : nullptr)
     {
-        const auto result = createVertexShader(device, glowVertexCode->GetBufferPointer(),
-            glowVertexCode->GetBufferSize(), shader);
+        const auto result = createVertexShader(device, swap->code->GetBufferPointer(), swap->code->GetBufferSize(), shader);
         if (SUCCEEDED(result))
         {
-            glowVs = *shader;
-            Write("Replaced the light glow vertex shader with the soft version.");
+            Replaced(*swap, *shader);
             return result;
         }
-        Write("Could not create the soft light glow vertex shader. The stock one stays.");
+        Failed(*swap, result);
     }
     return createVertexShader(device, code, length, shader);
+}
+
+bool WriteSlot(void** slot, void* value)
+{
+    DWORD previous{};
+    if (!VirtualProtect(slot, sizeof(void*), PAGE_EXECUTE_READWRITE, &previous))
+        return false;
+    *slot = value;
+    DWORD unused{};
+    VirtualProtect(slot, sizeof(void*), previous, &unused);
+    return true;
 }
 
 bool HookSlot(void** base, unsigned index, void* hook, void** original, const char* name)
@@ -267,17 +310,6 @@ bool HookSlot(void** base, unsigned index, void* hook, void** original, const ch
     std::snprintf(line, sizeof(line), "Could not hook %s creation.", name);
     Write(line);
     return false;
-}
-
-bool WriteSlot(void** slot, void* value)
-{
-    DWORD previous{};
-    if (!VirtualProtect(slot, sizeof(void*), PAGE_EXECUTE_READWRITE, &previous))
-        return false;
-    *slot = value;
-    DWORD unused{};
-    VirtualProtect(slot, sizeof(void*), previous, &unused);
-    return true;
 }
 
 // Every slot jumps through the device's own table, which the runtime rewrites as state changes.
@@ -312,30 +344,62 @@ void** BuildTable(void** base)
     return table;
 }
 
-bool Compile(const char* entry, const char* profile, float edge, ComPtr<ID3DBlob>& code)
+bool Add(const char* name, const Checksum& stock, bool vertex, const char* source, const char* entry,
+         std::initializer_list<D3D_SHADER_MACRO> macros)
 {
-    char value[32];
-    std::snprintf(value, sizeof(value), "%.3f", edge);
-    const D3D_SHADER_MACRO macros[]{{"EDGE", value}, {nullptr, nullptr}};
+    for (unsigned i = 0; i < swapCount; ++i)
+        if (swaps[i].stock == &stock)
+            return true;
+    D3D_SHADER_MACRO defines[4]{};
+    unsigned count = 0;
+    for (const auto& macro : macros)
+        defines[count++] = macro;
+    auto& swap = swaps[swapCount];
     ComPtr<ID3DBlob> errors;
-    const auto result = D3DCompile(kGlowSource, sizeof(kGlowSource) - 1, "SoftGlow", macros, nullptr, entry, profile,
-        D3DCOMPILE_OPTIMIZATION_LEVEL3, 0, &code, &errors);
-    if (FAILED(result) && errors)
-        Write(static_cast<const char*>(errors->GetBufferPointer()));
-    return SUCCEEDED(result);
-}
-
-bool Install(ID3D10Device* device, float edge, ShaderLog logger)
-{
-    logLine = logger;
-    if (!device || edge <= 0.0f)
-        return false;
-    if ((!glowCode && !Compile("PixelMain", "ps_4_0", edge, glowCode)) ||
-        (!glowVertexCode && !Compile("VertexMain", "vs_4_0", edge, glowVertexCode)))
+    if (FAILED(D3DCompile(source, std::strlen(source), name, defines, nullptr, entry, vertex ? "vs_4_0" : "ps_4_0",
+            D3DCOMPILE_OPTIMIZATION_LEVEL3, 0, &swap.code, &errors)))
     {
-        Write("Could not compile the soft light glow shaders.");
+        char line[96];
+        std::snprintf(line, sizeof(line), "Could not compile the %s shader.", name);
+        Write(line);
+        if (errors)
+            Write(static_cast<const char*>(errors->GetBufferPointer()));
         return false;
     }
+    swap.name = name;
+    swap.stock = &stock;
+    swap.vertex = vertex;
+    ++swapCount;
+    return true;
+}
+
+bool Compile(const ShaderOptions& options)
+{
+    char edge[16], water[4], sky[4];
+    std::snprintf(edge, sizeof(edge), "%.3f", options.glowEdge);
+    std::snprintf(water, sizeof(water), "%d", options.water);
+    std::snprintf(sky, sizeof(sky), "%d", options.sky);
+    bool compiled = true;
+    if (options.glowEdge > 0.0f)
+        compiled &= Add("soft light glow", glowShader, false, sources::kGlow, "PixelMain", {{"SOFT", "1"}, {"EDGE", edge}}) &&
+            Add("soft light glow vertex", glowVertexShader, true, sources::kGlow, "VertexMain", {{"SOFT", "1"}, {"EDGE", edge}});
+    if (options.water > 0)
+        compiled &= Add("water", waterShader, false, sources::kWater, "main", {{"WATER", water}});
+    if (options.sky > 0)
+        compiled &= Add("sky", skyShader, false, sources::kSky, "PixelMain", {{"SKY", sky}}) &&
+            Add("sky vertex", skyVertexShader, true, sources::kSky, "VertexMain", {{"SKY", sky}, {"VERTEX", "1"}});
+    if (options.hideClouds)
+        compiled &= Add("soft cloud layer", softCloudShader, false, sources::kHidden, "main", {}) &&
+            Add("cirrus cloud layer", cirrusShader, false, sources::kHidden, "main", {});
+    return compiled;
+}
+
+bool Install(ID3D10Device* device, const ShaderOptions& options, const BYTE* image, ShaderLog logger)
+{
+    logLine = logger;
+    gameImage = image;
+    if (!device || !options.Any() || !Compile(options))
+        return false;
     auto** base = *reinterpret_cast<void***>(device);
     if (base == privateTable)
         return true;
@@ -360,15 +424,18 @@ bool Install(ID3D10Device* device, float edge, ShaderLog logger)
         Write("The device table changed while shader swaps were installed.");
         return false;
     }
-    char line[128];
-    std::snprintf(line, sizeof(line), "Shader swaps installed: soft light glow fades over %.0f%% of each glow's radius.", edge * 100.0f);
+    char line[192];
+    std::snprintf(line, sizeof(line),
+        "Shader swaps installed: soft light glow fades over %.0f%% of each glow's radius, water %d, sky %d, flat cloud "
+        "layers %s.",
+        options.glowEdge * 100.0f, options.water, options.sky, options.hideClouds ? "hidden" : "kept");
     Write(line);
     return true;
 }
 }
 
-bool InstallShaderSwaps(ID3D10Device* device, float edge, ShaderLog logger)
+bool InstallShaderSwaps(ID3D10Device* device, const ShaderOptions& options, const BYTE* image, ShaderLog logger)
 {
-    return shaders::Install(device, edge, logger);
+    return shaders::Install(device, options, image, logger);
 }
 }

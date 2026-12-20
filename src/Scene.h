@@ -23,6 +23,28 @@ struct SceneFilters
     bool Atmosphere() const { return fog > 0 || sunShafts > 0 || clouds > 0; }
 };
 
+/// <summary>Atmosphere values another mod sets at runtime, such as a weather mod.</summary>
+/// <remarks>
+/// fogDensity multiplies the Height Fog density. fogColor tints the fog and the volumetric cloud ambient by
+/// fogColorWeight, 0 to 1. cloudCoverage replaces the weather's base coverage of the volumetric clouds, 0 to 1, or
+/// follows the weather when negative. haze multiplies the haze of the enhanced sky. The defaults change nothing.
+/// </remarks>
+struct AtmosphereOverride
+{
+    float fogDensity = 1.0f;
+    float fogColor[3]{};
+    float fogColorWeight{};
+    float cloudCoverage = -1.0f;
+    float haze = 1.0f;
+};
+
+/// <summary>Sets the atmosphere override, or restores the defaults when null. Thread safe.</summary>
+/// <remarks>Values are clamped to fogDensity 0 to 10, weights 0 to 1, coverage up to 1 and haze 0 to 10.</remarks>
+void SetAtmosphereOverride(const AtmosphereOverride* value);
+
+/// <summary>Returns a copy of the current atmosphere override. Thread safe.</summary>
+AtmosphereOverride CurrentAtmosphereOverride();
+
 /// <summary>Shader constants for the atmosphere passes, laid out as the Atmosphere constant buffer.</summary>
 /// <remarks>
 /// projection holds P[0], P[5], P[8] and P[9] of the camera projection, depth holds P[10], P[11], P[14] and P[15].
@@ -30,7 +52,8 @@ struct SceneFilters
 /// texture coordinates, its on-screen weight and the back buffer aspect ratio. fog holds the density at sea level per
 /// metre, the inverse scale height, sea level and the sun glow strength. Rain thickens the fog. clouds holds the cloud
 /// layer's base and top heights, its coverage from 0 to 1 and the wind drift in metres. size holds the back buffer and
-/// depth copy sizes in pixels. pass holds per-pass values: blur span, decay and the target size.
+/// depth copy sizes in pixels. pass holds per-pass values: blur span, decay and the target size. tint holds the override
+/// fog colour and its weight.
 /// </remarks>
 struct alignas(16) AtmosphereConstants
 {
@@ -44,12 +67,14 @@ struct alignas(16) AtmosphereConstants
     float clouds[4];
     float size[4];
     float pass[4];
+    float tint[4];
 };
 
 /// <summary>Builds the atmosphere constants for a view, filter choice and target sizes.</summary>
-/// <remarks>seconds drives the cloud drift.</remarks>
+/// <remarks>seconds drives the cloud drift. weather is the runtime override.</remarks>
 AtmosphereConstants MakeAtmosphere(const View& view, const SceneFilters& filters, float width, float height,
-                                   float depthWidth, float depthHeight, float seconds = 0.0f);
+                                   float depthWidth, float depthHeight, float seconds = 0.0f,
+                                   const AtmosphereOverride& weather = {});
 
 /// <summary>Fixes the cloud drift clock at a time in seconds, or restores the real clock when negative.</summary>
 void SetCloudClock(float seconds);

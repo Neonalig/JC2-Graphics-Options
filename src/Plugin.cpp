@@ -7,6 +7,7 @@
 #include "Options.h"
 #include "Scene.h"
 #include "Shaders.h"
+#include "../include/GraphicsOptionsAtmosphere.h"
 #include <atomic>
 #include <cstring>
 #include <cwchar>
@@ -31,11 +32,12 @@ void Log(const char* message)
 
 // Fade width as a fraction of each glow's radius.
 constexpr float kSoftGlowEdge[]{0.0f, 0.5f, 1.0f};
-float softGlow{};
+graphics::ShaderOptions shaderOptions{};
+const BYTE* gameImage{};
 
 void DeviceCreated(ID3D10Device* device)
 {
-    graphics::InstallShaderSwaps(device, softGlow, &Log);
+    graphics::InstallShaderSwaps(device, shaderOptions, gameImage, &Log);
 }
 
 int Setting(const wchar_t* ini, const wchar_t* key, int fallback)
@@ -75,6 +77,8 @@ graphics::Options ReadOptions(const wchar_t* ini)
     options.sunShafts = Setting(ini, L"SunShafts", options.sunShafts);
     options.clouds = Setting(ini, L"VolumetricClouds", options.clouds);
     options.softGlow = Setting(ini, L"SoftLightGlow", options.softGlow);
+    options.water = Setting(ini, L"Water", options.water);
+    options.sky = Setting(ini, L"Sky", options.sky);
     options.renderScale = Setting(ini, L"RenderScale", options.renderScale);
     options.nativeHud = Setting(ini, L"HudResolution", 0) == 0;
     options.hdr = Setting(ini, L"Hdr", 0);
@@ -147,6 +151,36 @@ void DesktopSize(int& width, int& height)
 }
 }
 
+extern "C" __declspec(dllexport) int __cdecl GraphicsOptionsSetAtmosphere(const GraphicsOptionsAtmosphereV1* atmosphere)
+{
+    if (!atmosphere)
+    {
+        graphics::SetAtmosphereOverride(nullptr);
+        Log("Another mod restored the stock atmosphere.");
+        return 1;
+    }
+    if (atmosphere->size != sizeof(GraphicsOptionsAtmosphereV1))
+        return 0;
+    graphics::AtmosphereOverride value;
+    value.fogDensity = atmosphere->fogDensity;
+    for (int i = 0; i < 3; ++i)
+        value.fogColor[i] = atmosphere->fogColor[i];
+    value.fogColorWeight = atmosphere->fogColorWeight;
+    value.cloudCoverage = atmosphere->cloudCoverage;
+    value.haze = atmosphere->haze;
+    graphics::SetAtmosphereOverride(&value);
+    static std::atomic<bool> logged{};
+    if (!logged.exchange(true))
+    {
+        char line[192];
+        sprintf_s(line, "Another mod set the atmosphere: fog density x%.2f, fog colour %.2f %.2f %.2f at %.0f%%, cloud "
+            "coverage %.2f, haze x%.2f. Later calls are not logged.", value.fogDensity, value.fogColor[0],
+            value.fogColor[1], value.fogColor[2], value.fogColorWeight * 100.0f, value.cloudCoverage, value.haze);
+        Log(line);
+    }
+    return 1;
+}
+
 extern "C" __declspec(dllexport) void __cdecl InitializeASI()
 {
     static LONG initialized{};
@@ -194,10 +228,11 @@ extern "C" __declspec(dllexport) void __cdecl InitializeASI()
         sprintf_s(line, "Texture mip bias +%.2f.", options.mipBias / 100.0);
         Log(line);
     }
-    softGlow = kSoftGlowEdge[options.softGlow];
-    if ((options.mipBias > 0 || softGlow > 0.0f) &&
-        !graphics::WatchDevice(image, options.mipBias / 100.0f, softGlow > 0.0f ? &DeviceCreated : nullptr, &Log))
-        Log("Could not watch device creation. Mip bias and soft light glow are off.");
+    gameImage = image;
+    shaderOptions = {kSoftGlowEdge[options.softGlow], options.water, options.sky, options.clouds > 0};
+    if ((options.mipBias > 0 || shaderOptions.Any()) &&
+        !graphics::WatchDevice(image, options.mipBias / 100.0f, shaderOptions.Any() ? &DeviceCreated : nullptr, &Log))
+        Log("Could not watch device creation. Mip bias and shader swaps are off.");
     const graphics::SceneFilters filters{options.antiAliasing, options.sharpening / 100.0f, options.fog, options.sunShafts,
         options.clouds};
     if (filters.antiAliasing > 0 || filters.sharpening > 0.0f || filters.Atmosphere())

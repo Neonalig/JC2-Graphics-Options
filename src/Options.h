@@ -53,6 +53,8 @@ struct Options
     int sunShafts{};
     int clouds{};
     int softGlow{}; // 0 off, 1 Soft, 2 Softer.
+    int water{};    // 0 Vanilla, 1 Enhanced, 2 Enhanced with screen-space reflections.
+    int sky{};      // 0 Vanilla, 1 Enhanced, 2 Physical.
     int renderScale{100};
     bool nativeHud{true};
     int hdr{}; // 0 off, 1 HDR10, 2 scRGB.
@@ -97,6 +99,8 @@ inline Options Sanitized(Options options)
     options.renderScale = Within(options.renderScale, 50, 200, 100);
     options.hdr = Within(options.hdr, 0, 2, 0);
     options.softGlow = Within(options.softGlow, 0, 2, 0);
+    options.water = Within(options.water, 0, 2, 0);
+    options.sky = Within(options.sky, 0, 2, 0);
     options.hdrPaperWhite = Within(options.hdrPaperWhite, 80, 500, 200);
     options.hdrPeak = Within(options.hdrPeak, 0, 10000, 0);
     return options;
