@@ -166,7 +166,7 @@ extern "C" __declspec(dllexport) int __cdecl GraphicsOptionsSetAtmosphere(const 
         return 1;
     }
     if (atmosphere->size != sizeof(GraphicsOptionsAtmosphereV1) && atmosphere->size != sizeof(GraphicsOptionsAtmosphereV2) &&
-        atmosphere->size != sizeof(GraphicsOptionsAtmosphereV3))
+        atmosphere->size != sizeof(GraphicsOptionsAtmosphereV3) && atmosphere->size != sizeof(GraphicsOptionsAtmosphereV4))
         return 0;
     graphics::AtmosphereOverride value;
     value.fogDensity = atmosphere->fogDensity;
@@ -177,7 +177,7 @@ extern "C" __declspec(dllexport) int __cdecl GraphicsOptionsSetAtmosphere(const 
     value.haze = atmosphere->haze;
     if (atmosphere->size >= sizeof(GraphicsOptionsAtmosphereV2))
         value.fogHeight = reinterpret_cast<const GraphicsOptionsAtmosphereV2*>(atmosphere)->fogHeight;
-    if (atmosphere->size == sizeof(GraphicsOptionsAtmosphereV3))
+    if (atmosphere->size >= sizeof(GraphicsOptionsAtmosphereV3))
     {
         const auto* v3 = reinterpret_cast<const GraphicsOptionsAtmosphereV3*>(atmosphere);
         value.precipitation = v3->precipitation;
@@ -187,7 +187,11 @@ extern "C" __declspec(dllexport) int __cdecl GraphicsOptionsSetAtmosphere(const 
         value.windDirection[0] = v3->windDirection[0];
         value.windDirection[1] = v3->windDirection[1];
     }
-    graphics::SetAtmosphereOverride(&value);
+    const bool instant = atmosphere->size == sizeof(GraphicsOptionsAtmosphereV4) &&
+        (reinterpret_cast<const GraphicsOptionsAtmosphereV4*>(atmosphere)->flags & GRAPHICS_OPTIONS_ATMOSPHERE_INSTANT);
+    graphics::SetAtmosphereOverride(&value, instant);
+    if (instant)
+        Log("Another mod set the atmosphere to show at once.");
     static std::atomic<bool> logged{};
     if (!logged.exchange(true))
     {

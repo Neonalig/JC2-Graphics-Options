@@ -615,10 +615,21 @@ Particle ParticleVertex(uint id : SV_VertexID)
         float3 down = ViewOffset(uv + float2(0.0, texel.y), DepthAt(uv + float2(0.0, texel.y))) - here;
         if (abs(normalize(cross(across, down)).y) < 0.8)
             return Hidden();
-        world = cameraOrigin.xyz + here;
-        size *= 0.5 + age;
-        motion = float3(0.0, -size * (1.0 - age), 0.0);
-        fade *= 1.0 - age;
+        // A ring lying on the ground, spreading as it fades. Drawn in perspective, not as a capsule.
+        float radius = size * (1.0 + 1.5 * seed.z);
+        float3 spot = cameraOrigin.xyz + here + float3(0.0, 0.02, 0.0);
+        float4 clip = ToClip(spot + float3(corner.x, 0.0, corner.y) * radius);
+        float4 centreClip = ToClip(spot);
+        if (centreClip.w < 0.3)
+            return Hidden();
+        float pixels = 2.0 * radius * particleLook.w / centreClip.w;
+        Particle splash;
+        splash.position = float4(clip.xy, 0.5 * clip.w, clip.w);
+        splash.shape = float4(corner, 0.0, 0.0);
+        splash.extra = float3(clip.w, age, seed.x * kTau);
+        float3 ray = normalize(spot - cameraOrigin.xyz);
+        splash.color = float4(ParticleLight(ray) * 1.2, particleLook.y * fade * saturate(pixels / 4.0));
+        return splash;
     }
     else
     {
@@ -683,11 +694,16 @@ float4 ParticlePixel(Particle input) : SV_Target
     float soft = 0.3;
     if (kind == kSplash)
     {
-        // A crown: a ring of spray, hollow in the middle, sitting on the ground.
-        float u = input.shape.x / radius;
-        alpha *= 1.0 - 0.8 * exp(-u * u * 6.0 * (0.3 + input.extra.y));
-        color *= 1.2;
-        scene += 0.3;
+        // A soft ring that widens and thins with age, broken into droplets around its rim, with a bright fleck at the
+        // impact early in its life.
+        float age = input.extra.y;
+        float r = length(input.shape.xy);
+        float ringRadius = 0.25 + 0.6 * age, width = 0.08 + 0.12 * age;
+        float rim = (r - ringRadius) / width;
+        float beads = 0.8 + 0.2 * cos(7.0 * atan2(input.shape.y, input.shape.x) + input.extra.z);
+        alpha = exp(-rim * rim) * beads * pow(1.0 - age, 3.0) + exp(-r * r / 0.02) * saturate(1.0 - age * 5.0);
+        alpha *= saturate((1.0 - r) * 4.0);
+        scene += 0.2;
     }
     alpha *= input.color.a * saturate((scene - input.extra.x) / soft);
     return float4(color, alpha);
@@ -1152,7 +1168,7 @@ constexpr ParticleKind kKinds[] = {
     {"snowflakes", 22.0f, 18.0f, 0.2f, 0.4f, 1.0f, 0.8f, 0.012f, 0.9f, 0.006f, 0.35f, {0.95f, 0.97f, 1.0f}},
     {"dust motes", 12.0f, 8.0f, 0.1f, 3.0f, 0.3f, 1.0f, 0.0015f, 0.7f, 0.03f, 0.15f, {0.80f, 0.63f, 0.43f}},
     {"dust streaks", 25.0f, 4.0f, -0.3f, 0.05f, 0.1f, 1.25f, 0.02f, 0.1f, 0.18f, 0.4f, {0.80f, 0.63f, 0.43f}},
-    {"splashes", 0.0f, 0.0f, 0.0f, 1500.0f, 0.0f, 0.0f, 0.1f, 0.6f, 0.25f, 0.0f, {1.0f, 1.0f, 1.0f}},
+    {"splashes", 0.0f, 0.0f, 0.0f, 700.0f, 0.0f, 0.0f, 0.06f, 0.45f, 0.2f, 0.0f, {1.0f, 1.0f, 1.0f}},
 };
 constexpr float kSplash = 4.0f;
 // Sheet fall offsets wrap at this many metres, a few minutes of fall.
@@ -1309,7 +1325,7 @@ void DrawAtmosphere(Resources& current, const View& view, ID3D10RenderTargetView
     auto constants = MakeAtmosphere(view, filters, width, height, static_cast<float>(depthDesc.Width),
         static_cast<float>(depthDesc.Height),
         cloudClock >= 0.0f ? cloudClock : static_cast<float>(GetTickCount64() % 100000000ull) / 1000.0f,
-        CurrentAtmosphereOverride());
+        BlendedAtmosphere(gameImage));
     fogAtCamera = constants.fog[0] * std::exp(-std::max(view.origin[1] - constants.fog[2], 0.0f) * constants.fog[1]);
     if (!loggedDepth)
     {
@@ -1420,6 +1436,47 @@ namespace
 {
 SRWLOCK overrideLock = SRWLOCK_INIT;
 AtmosphereOverride currentOverride;
+// Stock coverage of the volumetric cloud layer: broken when dry, overcast in the heaviest rain.
+constexpr float kDryCoverage = 0.5f, kRainCoverage = 0.9f;
+// The blended atmosphere covers about 95% of a change in this time.
+constexpr float kTransitionSeconds = 20.0f;
+
+/// <summary>The atmosphere the frame draws with, easing towards the override. Guarded by overrideLock.</summary>
+struct Transition
+{
+    AtmosphereOverride value;
+    ULONGLONG tick{};
+    bool started{};
+    bool snap{};
+};
+Transition transition;
+
+// Every blended field but the wind direction, which is blended as a vector.
+float AtmosphereOverride::* const kBlended[] = {&AtmosphereOverride::fogDensity, &AtmosphereOverride::fogHeight,
+    &AtmosphereOverride::fogColorWeight, &AtmosphereOverride::cloudCoverage, &AtmosphereOverride::haze,
+    &AtmosphereOverride::precipitation, &AtmosphereOverride::snowShare, &AtmosphereOverride::dustShare,
+    &AtmosphereOverride::windSpeed};
+
+// The override with values left to the game replaced by the game's own.
+AtmosphereOverride Resolved(AtmosphereOverride value, const BYTE* image)
+{
+    float intensity = 0.0f, mix = 0.0f;
+    ReadPrecipitation(image, intensity, mix);
+    if (value.cloudCoverage < 0.0f)
+        value.cloudCoverage = kDryCoverage + (kRainCoverage - kDryCoverage) * intensity;
+    if (value.precipitation < 0.0f)
+    {
+        value.precipitation = intensity;
+        value.snowShare = mix;
+        value.dustShare = 0.0f;
+    }
+    if (value.windSpeed < 0.0f)
+    {
+        const float rain = value.precipitation * (1.0f - value.snowShare - value.dustShare);
+        value.windSpeed = 4.5f + 10.0f * rain + 6.0f * value.precipitation * value.dustShare;
+    }
+    return value;
+}
 
 float Clamped(float value, float low, float high, float fallback)
 {
@@ -1427,7 +1484,7 @@ float Clamped(float value, float low, float high, float fallback)
 }
 }
 
-void SetAtmosphereOverride(const AtmosphereOverride* value)
+void SetAtmosphereOverride(const AtmosphereOverride* value, bool instant)
 {
     AtmosphereOverride next;
     if (value)
@@ -1453,6 +1510,7 @@ void SetAtmosphereOverride(const AtmosphereOverride* value)
     }
     AcquireSRWLockExclusive(&overrideLock);
     currentOverride = next;
+    transition.snap |= instant;
     ReleaseSRWLockExclusive(&overrideLock);
 }
 
@@ -1464,21 +1522,44 @@ AtmosphereOverride CurrentAtmosphereOverride()
     return value;
 }
 
+AtmosphereOverride BlendedAtmosphere(const BYTE* image)
+{
+    const auto target = Resolved(CurrentAtmosphereOverride(), image);
+    const ULONGLONG now = GetTickCount64();
+    AcquireSRWLockExclusive(&overrideLock);
+    auto& blended = transition.value;
+    if (!transition.started || transition.snap)
+        blended = target;
+    else
+    {
+        const float seconds = std::min(static_cast<float>(now - transition.tick) / 1000.0f, 1.0f);
+        const float step = 1.0f - std::exp(-3.0f * seconds / kTransitionSeconds);
+        for (const auto field : kBlended)
+            blended.*field += (target.*field - blended.*field) * step;
+        for (int i = 0; i < 3; ++i)
+            blended.fogColor[i] += (target.fogColor[i] - blended.fogColor[i]) * step;
+        const float x = blended.windDirection[0] + (target.windDirection[0] - blended.windDirection[0]) * step;
+        const float z = blended.windDirection[1] + (target.windDirection[1] - blended.windDirection[1]) * step;
+        const float length = std::sqrt(x * x + z * z);
+        blended.windDirection[0] = length > 1e-3f ? x / length : target.windDirection[0];
+        blended.windDirection[1] = length > 1e-3f ? z / length : target.windDirection[1];
+    }
+    transition.started = true;
+    transition.snap = false;
+    transition.tick = now;
+    const auto value = blended;
+    ReleaseSRWLockExclusive(&overrideLock);
+    return value;
+}
+
 Weather CurrentWeather(const BYTE* image)
 {
-    const auto value = CurrentAtmosphereOverride();
+    const auto value = BlendedAtmosphere(image);
     Weather weather;
-    if (value.precipitation >= 0.0f)
-    {
-        weather.precipitation = value.precipitation;
-        weather.snowShare = value.snowShare;
-        weather.dustShare = value.dustShare;
-    }
-    else
-        ReadPrecipitation(image, weather.precipitation, weather.snowShare);
-    const float rain = weather.precipitation * (1.0f - weather.snowShare - weather.dustShare);
-    weather.windSpeed = value.windSpeed >= 0.0f ? value.windSpeed :
-        4.5f + 10.0f * rain + 6.0f * weather.precipitation * weather.dustShare;
+    weather.precipitation = value.precipitation;
+    weather.snowShare = value.snowShare;
+    weather.dustShare = value.dustShare;
+    weather.windSpeed = value.windSpeed;
     weather.windDirection[0] = value.windDirection[0];
     weather.windDirection[1] = value.windDirection[1];
     return weather;
@@ -1500,7 +1581,6 @@ AtmosphereConstants MakeAtmosphere(const View& view, const SceneFilters& filters
     // Coverage of the layer between 1,500 and 2,700 m above the sea follows the weather: broken in dry weather and
     // overcast in heavy rain. The setting scales it.
     constexpr float kCloudAmount[] = {0.0f, 0.75f, 1.0f, 1.25f};
-    constexpr float kDryCoverage = 0.5f, kRainCoverage = 0.9f;
     constexpr float kCloudBase = 1500.0f, kCloudTop = 2700.0f, kWind = 6.0f;
     AtmosphereConstants constants{};
     const auto& p = view.projection;

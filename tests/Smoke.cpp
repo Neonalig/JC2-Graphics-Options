@@ -305,10 +305,10 @@ float CloudShare(int level, float coverage, float seconds, const char* dump)
     filters.clouds = level;
     graphics::AtmosphereOverride weather;
     weather.cloudCoverage = coverage;
-    graphics::SetAtmosphereOverride(&weather);
+    graphics::SetAtmosphereOverride(&weather, true);
     graphics::SetCloudClock(seconds);
     const int failure = RenderOnWarp(filters, width, height, pixels, &depth, &view, result);
-    graphics::SetAtmosphereOverride(nullptr);
+    graphics::SetAtmosphereOverride(nullptr, true);
     if (failure)
         return -1.0f;
     if (dump)
@@ -690,7 +690,7 @@ int AtmosphereMaths()
     wildWeather.fogColorWeight = -3.0f;
     graphics::SetAtmosphereOverride(&wildWeather);
     const auto clamped = graphics::CurrentAtmosphereOverride();
-    graphics::SetAtmosphereOverride(nullptr);
+    graphics::SetAtmosphereOverride(nullptr, true);
     const auto restored = graphics::CurrentAtmosphereOverride();
     if (clamped.fogDensity != 50.0f || clamped.haze != 1.0f || clamped.fogColorWeight != 0.0f ||
         restored.fogDensity != 1.0f || restored.cloudCoverage >= 0.0f || restored.haze != 1.0f)

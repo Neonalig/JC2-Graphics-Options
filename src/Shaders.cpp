@@ -216,7 +216,7 @@ void BindSky(ID3D10Device* device)
         std::memcpy(values, sun, sizeof(sun));
         values[3] = 1.0f;
     }
-    const auto weather = CurrentAtmosphereOverride();
+    const auto weather = BlendedAtmosphere(gameImage);
     values[4] = weather.haze;
     std::memcpy(values + 8, weather.fogColor, sizeof(weather.fogColor));
     values[11] = weather.fogColorWeight;

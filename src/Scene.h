@@ -70,12 +70,20 @@ Weather CurrentWeather(const BYTE* image);
 /// <summary>Sets the atmosphere override, or restores the defaults when null. Thread safe.</summary>
 /// <remarks>
 /// Values are clamped to fogDensity 0 to 50, fogHeight 0.05 to 10, weights 0 to 1, coverage up to 1, haze 0 to 10,
-/// precipitation and its shares up to 1 and wind speed up to 40 m/s.
+/// precipitation and its shares up to 1 and wind speed up to 40 m/s. The drawn atmosphere eases to the new values over
+/// about 20 s, or takes them on the next frame when instant is true.
 /// </remarks>
-void SetAtmosphereOverride(const AtmosphereOverride* value);
+void SetAtmosphereOverride(const AtmosphereOverride* value, bool instant = false);
 
-/// <summary>Returns a copy of the current atmosphere override. Thread safe.</summary>
+/// <summary>Returns a copy of the current atmosphere override, as set. Thread safe.</summary>
 AtmosphereOverride CurrentAtmosphereOverride();
+
+/// <summary>Returns the atmosphere to draw the frame with: the override eased over about 20 s, with no negative values.</summary>
+/// <remarks>
+/// Values the override leaves to the game take the game's own: cloud coverage and wind from its rain, precipitation and
+/// snow share from its weather. image is the game executable, or null for no game weather. Thread safe.
+/// </remarks>
+AtmosphereOverride BlendedAtmosphere(const BYTE* image);
 
 /// <summary>Returns the Height Fog density per metre at the camera's height in the last drawn frame, or 0.</summary>
 /// <remarks>Thread safe.</remarks>

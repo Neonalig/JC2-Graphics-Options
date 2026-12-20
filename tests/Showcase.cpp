@@ -996,7 +996,7 @@ std::vector<float> DrawPrecipitation(const Shot& setting, Frame& frame)
     weather.snowShare = total > 0.0f ? setting.snow / total : 0.0f;
     weather.dustShare = total > 0.0f ? setting.dust / total : 0.0f;
     weather.windSpeed = setting.wind;
-    graphics::SetAtmosphereOverride(&weather);
+    graphics::SetAtmosphereOverride(&weather, true);
     using namespace graphics::scene;
     delete resources;
     resources = nullptr;
@@ -1007,7 +1007,7 @@ std::vector<float> DrawPrecipitation(const Shot& setting, Frame& frame)
     // Rain has been falling long enough to soak the ground.
     precipitationState.wetness = setting.rain > 0.0f ? 1.0f : 0.0f;
     const bool drawn = Draw(device.Get(), frame.color.texture.Get(), &view);
-    graphics::SetAtmosphereOverride(nullptr);
+    graphics::SetAtmosphereOverride(nullptr, true);
     delete resources;
     resources = nullptr;
     return drawn ? Read(frame.color.texture.Get()) : std::vector<float>{};
