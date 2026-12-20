@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.22)
-project(JC2GraphicsOptions VERSION 0.13.0 LANGUAGES CXX)
+project(JC2GraphicsOptions VERSION 0.14.0 LANGUAGES CXX)
 if(NOT MSVC OR NOT CMAKE_SIZEOF_VOID_P EQUAL 4)
     message(FATAL_ERROR "Build with MSVC for Win32.")
 endif()
@@ -8,7 +8,7 @@ set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
 set(CMAKE_CXX_STANDARD 17)
 add_compile_options(/W4 /WX /permissive-)
 add_compile_definitions(WIN32_LEAN_AND_MEAN NOMINMAX MOD_VERSION="${PROJECT_VERSION}")
-add_library(${PROJECT_NAME} MODULE src/Plugin.cpp src/Device.cpp src/Scene.cpp src/World.cpp src/Wake.cpp src/Ocean.cpp src/Shaders.cpp)
+add_library(${PROJECT_NAME} MODULE src/Plugin.cpp src/Device.cpp src/Scene.cpp src/World.cpp src/Wake.cpp src/Ocean.cpp src/Shaders.cpp src/WaterTextures.cpp)
 include("${JC2_COMPOSITION_SDK}/JC2Logging.cmake")
 set_target_properties(${PROJECT_NAME} PROPERTIES SUFFIX ".asi")
 target_link_libraries(${PROJECT_NAME} PRIVATE d3d10 d3dcompiler delayimp)
@@ -21,6 +21,10 @@ install(FILES LICENSE DESTINATION . RENAME ${PROJECT_NAME}-License.txt)
 # Texture Mips ships as asset deltas against the installed game, so staging reads the retail archives.
 find_package(Python3 3.10 REQUIRED COMPONENTS Interpreter)
 set(JC2_GAME_PATH "" CACHE PATH "Just Cause 2 folder for the texture mip deltas. Empty finds it through Steam.")
+# The Base water texture pack, generated from fixed seeds.
+install(CODE "execute_process(COMMAND \"${Python3_EXECUTABLE}\" -B \"${CMAKE_CURRENT_SOURCE_DIR}/textures/Build-WaterTextures.py\"
+    --pack \"\${CMAKE_INSTALL_PREFIX}/JC2AssetComposition/GraphicsOptions/WaterTextures/Base\"
+    --preview \"${CMAKE_BINARY_DIR}/WaterTextures/preview\" COMMAND_ERROR_IS_FATAL ANY)")
 install(CODE "execute_process(COMMAND \"${Python3_EXECUTABLE}\" -B \"${CMAKE_CURRENT_SOURCE_DIR}/tools/Build-TextureMips.py\"
     --game \"${JC2_GAME_PATH}\" --stage \"\${CMAKE_INSTALL_PREFIX}\" COMMAND_ERROR_IS_FATAL ANY)")
 include(CTest)
@@ -29,7 +33,18 @@ if(BUILD_TESTING)
     target_include_directories(Smoke PRIVATE "${JC2_COMPOSITION_SDK}")
     target_link_libraries(Smoke PRIVATE d3d10 d3d10_1 d3dcompiler)
     add_test(NAME Smoke COMMAND Smoke)
+    # The Base water texture pack, generated from fixed seeds.
+    set(water_base "${CMAKE_BINARY_DIR}/WaterTextures/Base")
+    add_custom_command(OUTPUT "${water_base}/pack.json"
+        COMMAND "${Python3_EXECUTABLE}" -B "${CMAKE_CURRENT_SOURCE_DIR}/textures/Build-WaterTextures.py" --pack "${water_base}"
+            --preview "${CMAKE_BINARY_DIR}/WaterTextures/preview"
+        DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/textures/Build-WaterTextures.py" "${CMAKE_CURRENT_SOURCE_DIR}/textures/dds.py"
+            "${CMAKE_CURRENT_SOURCE_DIR}/textures/fields.py"
+        COMMENT "Building the Base water textures")
+    add_custom_target(WaterTexturesBase DEPENDS "${water_base}/pack.json")
     add_executable(Showcase tests/Showcase.cpp)
+    add_dependencies(Showcase WaterTexturesBase)
+    target_compile_definitions(Showcase PRIVATE WATER_TEXTURES_BASE=L"${water_base}")
     target_include_directories(Showcase PRIVATE "${JC2_COMPOSITION_SDK}")
     target_link_libraries(Showcase PRIVATE d3d10 d3d10_1 d3dcompiler)
     add_test(NAME Showcase COMMAND Showcase)
@@ -41,6 +56,9 @@ if(BUILD_TESTING)
             OUTPUT_VARIABLE parity_game OUTPUT_STRIP_TRAILING_WHITESPACE COMMAND_ERROR_IS_FATAL ANY)
     endif()
     add_executable(Parity tests/Parity.cpp)
+    add_dependencies(Parity WaterTexturesBase)
+    target_include_directories(Parity PRIVATE "${JC2_COMPOSITION_SDK}")
+    target_compile_definitions(Parity PRIVATE WATER_TEXTURES_BASE=L"${water_base}")
     target_link_libraries(Parity PRIVATE d3d10 d3d10_1 d3dcompiler)
     add_test(NAME Parity COMMAND Parity "${parity_game}/DX10_Shaders_F.shader_bundle")
 endif()

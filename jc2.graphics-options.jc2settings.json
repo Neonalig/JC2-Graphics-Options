@@ -4,7 +4,7 @@
   "name": "Graphics Options",
   "asi": "JC2GraphicsOptions.asi",
   "section": "General",
-  "frameworkVersion": "0.19.0",
+  "frameworkVersion": "0.23.0",
   "settings": [
     {
       "key": "Preset",
@@ -972,6 +972,28 @@
           "value": "2",
           "label": "Enhanced + Reflections",
           "description": "Enhanced, with screen-space reflections of the land and boats."
+        }
+      ]
+    },
+    {
+      "key": "WaterTextures",
+      "label": "Water Textures",
+      "default": "Newest",
+      "group": "Atmosphere",
+      "apply": "immediate",
+      "description": "The textures of the enhanced water. Installed packs follow Newest Pack and Base.",
+      "choices": "runtime",
+      "staticChoices": [
+        {
+          "value": "Newest",
+          "label": "Newest Pack",
+          "chip": "Recommended",
+          "description": "Use the pack installed last."
+        },
+        {
+          "value": "Base",
+          "label": "Base",
+          "description": "Use the built-in textures."
         }
       ]
     },
