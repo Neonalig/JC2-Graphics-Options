@@ -58,7 +58,10 @@ struct Options
     int renderScale{100};
     bool nativeHud{true};
     int hdr{}; // 0 off, 1 HDR10, 2 scRGB.
-    int hdrPaperWhite{200};
+    int hdrPaperWhite{}; // 0 follows the Windows SDR content brightness.
+    int hdrContrast{115};
+    int hdrSaturation{110};
+    int hdrHighlights{100};
     int hdrPeak{};
 };
 
@@ -101,7 +104,10 @@ inline Options Sanitized(Options options)
     options.softGlow = Within(options.softGlow, 0, 2, 0);
     options.water = Within(options.water, 0, 2, 0);
     options.sky = Within(options.sky, 0, 2, 0);
-    options.hdrPaperWhite = Within(options.hdrPaperWhite, 80, 500, 200);
+    options.hdrPaperWhite = options.hdrPaperWhite == 0 ? 0 : Within(options.hdrPaperWhite, 80, 500, 0);
+    options.hdrContrast = Within(options.hdrContrast, 50, 200, 115);
+    options.hdrSaturation = Within(options.hdrSaturation, 0, 200, 110);
+    options.hdrHighlights = Within(options.hdrHighlights, 0, 200, 100);
     options.hdrPeak = Within(options.hdrPeak, 0, 10000, 0);
     return options;
 }

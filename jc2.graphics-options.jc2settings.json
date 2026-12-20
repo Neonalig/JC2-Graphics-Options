@@ -4,7 +4,7 @@
   "name": "Graphics Options",
   "asi": "JC2GraphicsOptions.asi",
   "section": "General",
-  "frameworkVersion": "0.17.0",
+  "frameworkVersion": "0.19.0",
   "settings": [
     {
       "key": "Preset",
@@ -302,14 +302,60 @@
     },
     {
       "key": "HdrPaperWhite",
-      "label": "HDR Paper White (nits)",
-      "default": "200",
+      "label": "HDR Paper White",
+      "default": "0",
       "group": "Display",
-      "description": "The brightness of white HUD text and mid-scene detail in HDR. Raise it in a bright room.",
+      "apply": "restart",
+      "description": "The brightness of white HUD text and mid-scene detail in HDR.",
+      "choices": [
+        {
+          "value": "0",
+          "label": "Match Windows",
+          "chip": "Recommended",
+          "description": "Follow the SDR content brightness slider in Windows HDR settings."
+        },
+        {"value": "100", "label": "100 nits", "description": "For a dark room."},
+        {"value": "160", "label": "160 nits"},
+        {"value": "200", "label": "200 nits"},
+        {"value": "250", "label": "250 nits"},
+        {"value": "300", "label": "300 nits", "description": "For a bright room."},
+        {"value": "400", "label": "400 nits"}
+      ]
+    },
+    {
+      "key": "HdrContrast",
+      "label": "HDR Contrast",
+      "default": "115",
+      "group": "Display",
+      "description": "Contrast of the HDR image in percent. Above 100 deepens shadows and lifts highlights.",
       "control": "slider",
-      "min": 80,
-      "max": 500,
-      "step": 10,
+      "min": 50,
+      "max": 200,
+      "step": 5,
+      "apply": "restart"
+    },
+    {
+      "key": "HdrSaturation",
+      "label": "HDR Saturation",
+      "default": "110",
+      "group": "Display",
+      "description": "Colour saturation of the HDR image in percent. 0 is greyscale.",
+      "control": "slider",
+      "min": 0,
+      "max": 200,
+      "step": 5,
+      "apply": "restart"
+    },
+    {
+      "key": "HdrHighlights",
+      "label": "HDR Highlights",
+      "default": "100",
+      "group": "Display",
+      "description": "How far sky, sun, lights and explosions reach towards the peak brightness, in percent.",
+      "control": "slider",
+      "min": 0,
+      "max": 200,
+      "step": 5,
       "apply": "restart"
     },
     {

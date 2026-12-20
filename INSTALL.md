@@ -1,6 +1,6 @@
 # Graphics Options
 
-Install Asset Composition 0.17.0 or later and deploy the ZIP through Vortex. Open **Mods** in the main or pause menu, choose Graphics Options, pick the options, accept changes and restart JC2. Settings are saved per profile.
+Install Asset Composition 0.19.0 or later and deploy the ZIP through Vortex. Open **Mods** in the main or pause menu, choose Graphics Options, pick the options, accept changes and restart JC2. Settings are saved per profile.
 
 The mod passes the choices to JC2 as launch options at startup, the same way Steam launch options work. Options you already set in Steam's launch options win over the mod. Each option left at Game Setting, 100% or Off keeps the game's behaviour.
 
@@ -37,7 +37,7 @@ The mod passes the choices to JC2 as launch options at startup, the same way Ste
 | Quality Preset | None. Sets the shadow, texture, anti-aliasing and atmosphere rows together |
 | Render Scale | None. Asset Composition renders the 3D scene at 50% to 200% of the window and scales it to fit |
 | HUD Resolution | None. Native draws the HUD at the window resolution when Render Scale or HDR is on |
-| HDR, HDR Paper White, HDR Peak Brightness | None. Asset Composition presents an HDR10 or scRGB swap chain and expands highlights |
+| HDR, HDR Paper White, HDR Peak Brightness, HDR Contrast, HDR Saturation, HDR Highlights | None. Asset Composition presents an HDR10 or scRGB swap chain and expands highlights |
 
 V-Sync, Film Grain, Screen Edge Fade, Ambient Occlusion, HBAO, Shadow Resolution, Point Light Specular, Post Effects and Anisotropic Filter write the game's saved display settings. Switching back to Game Setting keeps the last applied value until you change it in the game's Display menu.
 
@@ -77,7 +77,7 @@ V-Sync, Film Grain, Screen Edge Fade, Ambient Occlusion, HBAO, Shadow Resolution
 32. With Render Scale 75%, turn on Sharpening Medium, Post Anti-Aliasing FXAA High and Height Fog Medium. Check "Subscribed to the HUD pass", "Filtering a WxH back buffer before the HUD" at the scaled size and that each filter still works. Report haze edges around trees against the sky.
 33. HUD Resolution: Render Scale, with Render Scale 50%. The HUD should scale with the 3D scene and look softer. Check "Drew the first HUD." in the log.
 34. HDR: HDR10, with Use HDR on in Windows display settings. Check the log has "Created a WxH flip swap chain, format 24", "HDR10 colour space support 0x..., set 0x00000000" and "Display colour space 12, peak N nits". Check the sun, sky, headlights, explosions and lit windows at night are brighter than the rest of the scene, mid tones and shadows look as in SDR, and HUD text is a comfortable white. Report clipped or posterised skies, colour shifts and HUD elements that glow. Then set HDR to scRGB: the log should say "format 10" and "scRGB colour space support 0x..., set 0x00000000", the picture should match HDR10, and Steam screenshots are expected to fail.
-35. HDR Paper White: 100, then 300. The HUD and mid tones should get darker, then brighter. HDR Peak Brightness: 400 nits, then 1000 nits. Highlights should dim, then brighten.
+35. HDR Paper White: Match Windows by default. Move the SDR content brightness slider in Windows HDR settings and restart JC2: the HUD and mid tones should follow. Then pick 100, then 300 nits. The HUD and mid tones should get darker, then brighter. HDR Contrast 150%: shadows should deepen and highlights lift; 100% should look flatter. HDR Saturation 0%: greyscale; 150%: stronger colour. HDR Highlights 0%: sky and lights stop near paper white; 200%: they reach further towards the peak. HDR Peak Brightness: 400 nits, then 1000 nits. Highlights should dim, then brighten.
 36. HDR: HDR10 with Use HDR off in Windows. The log should say "Windows HDR is off for this display". Check the picture still shows and report how it looks.
 37. HDR with the Steam overlay and Asset Composition overlays such as startup toasts: check both stay readable.
 38. If DXVK is installed, check HDR in the same way. The log should list the DXGI path from the game folder.

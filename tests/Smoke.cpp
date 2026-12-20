@@ -662,8 +662,12 @@ int DisplayOptions()
     wild.hdrPaperWhite = 9999;
     wild.hdrPeak = -5;
     wild.hdr = 7;
+    wild.hdrContrast = 10;
+    wild.hdrSaturation = 900;
+    wild.hdrHighlights = -1;
     const auto safe = graphics::Sanitized(wild);
-    if (safe.renderScale != 100 || safe.hdrPaperWhite != 200 || safe.hdrPeak != 0 || safe.hdr != 0)
+    if (safe.renderScale != 100 || safe.hdrPaperWhite != 0 || safe.hdrPeak != 0 || safe.hdr != 0 ||
+        safe.hdrContrast != 115 || safe.hdrSaturation != 110 || safe.hdrHighlights != 100)
         return 38;
     graphics::Options display;
     display.renderScale = 150;
@@ -679,12 +683,16 @@ int DisplayOptions()
     WritePrivateProfileStringW(L"General", L"Hdr", L"1", ini);
     WritePrivateProfileStringW(L"General", L"HdrPaperWhite", L"250", ini);
     WritePrivateProfileStringW(L"General", L"HdrPeak", L"1000", ini);
+    WritePrivateProfileStringW(L"General", L"HdrContrast", L"130", ini);
+    WritePrivateProfileStringW(L"General", L"HdrSaturation", L"0", ini);
+    WritePrivateProfileStringW(L"General", L"HdrHighlights", L"150", ini);
     const auto read = ReadOptions(ini);
     DeleteFileW(ini);
     const auto defaults = ReadOptions(ini);
     if (read.renderScale != 75 || read.nativeHud || read.hdr != 1 || read.hdrPaperWhite != 250 || read.hdrPeak != 1000 ||
-        defaults.renderScale != 100 || !defaults.nativeHud || defaults.hdr || defaults.hdrPaperWhite != 200 ||
-        defaults.hdrPeak)
+        read.hdrContrast != 130 || read.hdrSaturation != 0 || read.hdrHighlights != 150 ||
+        defaults.renderScale != 100 || !defaults.nativeHud || defaults.hdr || defaults.hdrPaperWhite != 0 ||
+        defaults.hdrPeak || defaults.hdrContrast != 115 || defaults.hdrSaturation != 110 || defaults.hdrHighlights != 100)
         return 40;
     return 0;
 }

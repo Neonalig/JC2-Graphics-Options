@@ -83,6 +83,9 @@ graphics::Options ReadOptions(const wchar_t* ini)
     options.nativeHud = Setting(ini, L"HudResolution", 0) == 0;
     options.hdr = Setting(ini, L"Hdr", 0);
     options.hdrPaperWhite = Setting(ini, L"HdrPaperWhite", options.hdrPaperWhite);
+    options.hdrContrast = Setting(ini, L"HdrContrast", options.hdrContrast);
+    options.hdrSaturation = Setting(ini, L"HdrSaturation", options.hdrSaturation);
+    options.hdrHighlights = Setting(ini, L"HdrHighlights", options.hdrHighlights);
     options.hdrPeak = Setting(ini, L"HdrPeak", options.hdrPeak);
     return graphics::Sanitized(options);
 }
@@ -211,9 +214,12 @@ extern "C" __declspec(dllexport) void __cdecl InitializeASI()
     display.hdr = static_cast<jc2::HdrMode>(options.hdr);
     display.paperWhite = static_cast<float>(options.hdrPaperWhite);
     display.peakBrightness = static_cast<float>(options.hdrPeak);
+    display.contrast = static_cast<float>(options.hdrContrast) / 100.0f;
+    display.saturation = static_cast<float>(options.hdrSaturation) / 100.0f;
+    display.highlights = static_cast<float>(options.hdrHighlights) / 100.0f;
     display.log = &Log;
     if (!jc2::ConfigureDisplay(display))
-        Log("Could not set the display output. Render Scale and HDR need Asset Composition 0.17.0 or later.");
+        Log("Could not set the display output. Render Scale and HDR need Asset Composition 0.19.0 or later.");
     if (options.shadowResolution == 2)
     {
         char line[96];
