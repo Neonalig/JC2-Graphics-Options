@@ -991,6 +991,42 @@ float Caustic(float2 p, float time)
     return light;
 }
 
+// Specks of silt and plankton hanging in the water, one in some of the 0.4 m cells along the ray, found by stepping
+// through the cells out to reach. Each is a 3 mm dot spread over at least a pixel, its light kept as it spreads. Returns
+// the light they add per unit of lighting.
+float3 Specks(float3 eye, float3 ray, float reach, float pixel, float share, float3 extinction)
+{
+    static const float kCell = 0.4, kRadius = 0.0015;
+    float3 p = eye / kCell;
+    int3 cell = int3(floor(p));
+    float3 safe = sign(ray) * max(abs(ray), 1e-5);
+    int3 stride = int3(sign(safe));
+    float3 delta = abs(1.0 / safe);
+    float3 next = ((float3(cell) + max(float3(stride), 0.0)) - p) / safe;
+    float3 sum = 0;
+    [loop]
+    for (int i = 0; i < 40; ++i)
+    {
+        float3 seed = Random3(asuint(cell.x) * 73856093u ^ asuint(cell.y) * 19349663u, asuint(cell.z) * 83492791u);
+        float3 speck = (float3(cell) + seed) * kCell;
+        float3 to = speck - eye;
+        float along = dot(to, ray);
+        if (frac(seed.x * 7.13 + seed.z * 3.7) < share && along > 0.1)
+        {
+            float spread = max(pixel * along, kRadius);
+            float miss = length(to - ray * along);
+            sum += exp(-(miss * miss) / (spread * spread)) * (kRadius * kRadius) / (spread * spread) * exp(-extinction * along);
+        }
+        float t = min(next.x, min(next.y, next.z));
+        if (t * kCell > reach)
+            break;
+        int3 move = int3(next.x <= t, next.y <= t, next.z <= t);
+        cell += move * stride;
+        next += float3(move) * delta;
+    }
+    return sum;
+}
+
 float4 UnderwaterMain(float4 position : SV_Position) : SV_Target
 {
     float2 uv = position.xy / sizes.xy;
@@ -1046,7 +1082,9 @@ float4 UnderwaterMain(float4 position : SV_Position) : SV_Target
             }
         }
         float rim = exp(-pow((facing - 0.66) / 0.025, 2.0)) * 0.5;
-        radiance = lerp(mirror, radiance, window) + scatter * scatter * rim;
+        // Towards the horizon the mirror shows only far water, the same colour as the far water below the horizon.
+        mirror = lerp(scatter * scatter, mirror, smoothstep(0.0, 0.25, ray.y));
+        radiance = lerp(mirror, radiance, window) + scatter * scatter * rim * smoothstep(0.3, 0.6, ray.y);
     }
     else if (!IsSky(depth))
     {
@@ -1081,6 +1119,10 @@ float4 UnderwaterMain(float4 position : SV_Position) : SV_Target
     shafts *= sunColor.rgb * sunUp * forward * 0.09;
     float3 through = exp(-extinction * path);
     radiance = radiance * through + scatter * scatter * (1.0 - through) + shafts;
+    // Specks catch the sunlight that reaches the camera's depth: bright in the shafts' daylight, gone at night.
+    float pixel = 2.0 / (projection.y * sizes.y);
+    float3 specks = Specks(eye, ray, min(path, 8.0), pixel, lerp(0.25, 0.7, shallow), extinction);
+    radiance += specks * (light * forward * 1.5 + scatter * 2.0);
     return float4(sqrt(max(radiance, 0.0)), 1.0);
 }
 )";
