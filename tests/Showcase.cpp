@@ -1001,7 +1001,8 @@ void ShowcaseLog(const char* message)
 }
 
 /// <summary>Draws the scene filters over a rendered shot and returns the image.</summary>
-std::vector<float> DrawScene(const Shot& setting, Frame& frame, const graphics::SceneFilters& chosen)
+/// <remarks>With keep, the filters' resources and their sky history carry over to the next call.</remarks>
+std::vector<float> DrawScene(const Shot& setting, Frame& frame, const graphics::SceneFilters& chosen, bool keep = false)
 {
     const auto& lens = frame.camera;
     graphics::View view;
@@ -1036,8 +1037,11 @@ std::vector<float> DrawScene(const Shot& setting, Frame& frame, const graphics::
     weather.cloudCoverage = 0.6f + 0.35f * setting.rain;
     graphics::SetAtmosphereOverride(&weather, true);
     using namespace graphics::scene;
-    delete resources;
-    resources = nullptr;
+    if (!keep || !resources)
+    {
+        delete resources;
+        resources = nullptr;
+    }
     graphics::scene::log = &ShowcaseLog;
     filters = chosen;
     precipitationState = {};
@@ -1045,8 +1049,11 @@ std::vector<float> DrawScene(const Shot& setting, Frame& frame, const graphics::
     precipitationState.wetness = setting.rain > 0.0f ? 1.0f : 0.0f;
     const bool drawn = Draw(device.Get(), frame.color.texture.Get(), &view);
     graphics::SetAtmosphereOverride(nullptr, true);
-    delete resources;
-    resources = nullptr;
+    if (!keep)
+    {
+        delete resources;
+        resources = nullptr;
+    }
     return drawn ? Read(frame.color.texture.Get()) : std::vector<float>{};
 }
 
@@ -1202,6 +1209,55 @@ int RenderLook(const Shot& setting, const char* folder)
     return share > 0.05f ? 0 : 1;
 }
 
+/// <summary>A lightning flash in the game's sky reaches the fog and clouds on the same frame: the storm is drawn
+/// once, then again with the sky and light three times brighter, keeping the sky history between.</summary>
+int RenderFlash(const char* folder)
+{
+    graphics::SceneFilters chosen{};
+    chosen.fog = 3;
+    chosen.clouds = 2;
+    graphics::SetCloudClock(900.0f);
+    auto setting = StormHills();
+    auto steady = Prepare(setting);
+    DrawWater(setting, steady, false);
+    const auto before = DrawScene(setting, steady, chosen, true);
+    auto flash = setting;
+    flash.skyTop = setting.skyTop * 3.0f;
+    flash.skyHorizon = setting.skyHorizon * 3.0f;
+    auto lit = Prepare(flash);
+    const auto raw = DrawWater(flash, lit, false);
+    const auto after = DrawScene(flash, lit, chosen, true);
+    using namespace graphics::scene;
+    delete resources;
+    resources = nullptr;
+    graphics::SetCloudClock(-1.0f);
+    if (before.empty() || after.size() != before.size() || raw.size() != before.size())
+        return 1;
+    // The far land just below the horizon, where the fog covers most of the picture.
+    double hazeBefore = 0, hazeAfter = 0, plain = 0;
+    for (UINT y = 175; y < 200; ++y)
+        for (UINT x = 0; x < kWidth; ++x)
+        {
+            const size_t i = (static_cast<size_t>(y) * kWidth + x) * 4;
+            hazeBefore += Luma(&before[i]);
+            hazeAfter += Luma(&after[i]);
+            plain += Luma(&raw[i]);
+        }
+    std::printf("  Lightning flash: far haze brightens %.2fx (land under it %.2fx brighter before the fog).\n",
+        hazeAfter / std::max(hazeBefore, 1e-6), plain / std::max(hazeBefore, 1e-6));
+    if (folder)
+    {
+        std::vector<float> both(before.size() * 2);
+        for (UINT y = 0; y < kHeight; ++y)
+        {
+            std::copy_n(&before[y * kWidth * 4], kWidth * 4, &both[y * kWidth * 8]);
+            std::copy_n(&after[y * kWidth * 4], kWidth * 4, &both[y * kWidth * 8 + kWidth * 4]);
+        }
+        WriteImage(std::string(folder) + "/flash.bmp", both, kWidth * 2);
+    }
+    return hazeAfter > hazeBefore * 1.5 ? 0 : 1;
+}
+
 int RenderWater(const Shot& setting, const char* folder)
 {
     auto frame = Prepare(setting);
@@ -1246,6 +1302,7 @@ int main(int argc, char** argv)
         failures += RenderPrecipitation(setting, folder);
     for (const auto& setting : {StormHills(), Dusk(), Desert(), DesertSandstorm(), JungleNoon()})
         failures += RenderLook(setting, folder);
+    failures += RenderFlash(folder);
     std::printf(failures ? "Showcase failed.\n" : "Water and precipitation behave.\n");
     waterPack.reset();
     return failures ? 1 : 0;

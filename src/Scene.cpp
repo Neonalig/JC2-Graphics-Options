@@ -271,7 +271,9 @@ float4 HistoryMain(float4 position : SV_Position) : SV_Target
     if (average.a < 1e-5)
         return previous;
     float3 color = average.rgb / average.a;
-    return float4(previous.a > 0.0 ? lerp(previous.rgb, color, passTerms.y) : color, 1.0);
+    // A sudden brightening, such as the game's lightning flashing the sky, comes through at once and eases back.
+    float rate = Luma(color) > Luma(previous.rgb) * 1.25 + 0.01 ? 1.0 : passTerms.y;
+    return float4(previous.a > 0.0 ? lerp(previous.rgb, color, rate) : color, 1.0);
 }
 
 // Distance along a view ray to the sea surface, or a large value when the ray does not reach it. The scene depth is

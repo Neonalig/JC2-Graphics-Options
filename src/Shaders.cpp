@@ -381,6 +381,85 @@ ID3D10Buffer* OceanConstants(ID3D10Device* device)
     return oceanConstants.Get();
 }
 
+/// <summary>Watches the water's lighting constants for the jumps the game's lightning makes, and logs which change.</summary>
+/// <remarks>Copies the pixel globals to a staging ring every 50 ms and reads the copy from three samples back, so the
+/// render thread never waits. Compares the sun, ambient, fog and water colours with their averages over about 2 s.</remarks>
+class FlashWatch
+{
+public:
+    void Sample(ID3D10Device* device)
+    {
+        const ULONGLONG now = GetTickCount64();
+        if (now - last_ < 50)
+            return;
+        last_ = now;
+        ComPtr<ID3D10Buffer> globals;
+        device->PSGetConstantBuffers(0, 1, &globals);
+        if (!globals)
+            return;
+        D3D10_BUFFER_DESC desc{};
+        globals->GetDesc(&desc);
+        if (desc.ByteWidth < 15 * 16)
+            return;
+        auto& slot = ring_[next_ % kRing];
+        if (!slot)
+        {
+            const D3D10_BUFFER_DESC staging{15 * 16, D3D10_USAGE_STAGING, 0, D3D10_CPU_ACCESS_READ, 0};
+            if (FAILED(device->CreateBuffer(&staging, nullptr, &slot)))
+                return;
+        }
+        const D3D10_BOX box{0, 0, 0, 15 * 16, 1, 1};
+        device->CopySubresourceRegion(slot.Get(), 0, 0, 0, 0, globals.Get(), 0, &box);
+        ++next_;
+        if (next_ < kRing)
+            return;
+        auto& oldest = ring_[next_ % kRing];
+        void* data{};
+        if (FAILED(oldest->Map(D3D10_MAP_READ, D3D10_MAP_FLAG_DO_NOT_WAIT, &data)))
+            return;
+        float values[15][4];
+        std::memcpy(values, data, sizeof(values));
+        oldest->Unmap();
+        Compare(values, now);
+    }
+
+private:
+    static constexpr unsigned kRing = 3;
+    static constexpr int kWatched[4] = {3, 10, 13, 14};
+    static constexpr const char* kNames[4] = {"sun colour", "ambient", "fog colour", "water colour"};
+
+    void Compare(const float (&values)[15][4], ULONGLONG now)
+    {
+        float luma[4];
+        bool jumped = false;
+        for (int i = 0; i < 4; ++i)
+        {
+            const auto& v = values[kWatched[i]];
+            luma[i] = 0.2125f * v[0] + 0.7154f * v[1] + 0.0721f * v[2];
+            if (average_[i] > 1e-4f && luma[i] > average_[i] * 1.3f + 0.02f)
+                jumped = true;
+        }
+        if (jumped && now - logged_ >= 2000)
+        {
+            logged_ = now;
+            char line[256];
+            std::snprintf(line, sizeof(line), "Lightning flash in the water constants: %s %.3f (average %.3f), %s %.3f "
+                "(%.3f), %s %.3f (%.3f), %s %.3f (%.3f).", kNames[0], luma[0], average_[0], kNames[1], luma[1], average_[1],
+                kNames[2], luma[2], average_[2], kNames[3], luma[3], average_[3]);
+            Write(line);
+        }
+        for (int i = 0; i < 4; ++i)
+            average_[i] = average_[i] > 0.0f ? average_[i] + (luma[i] - average_[i]) * 0.025f : luma[i];
+    }
+
+    ComPtr<ID3D10Buffer> ring_[kRing];
+    unsigned next_{};
+    ULONGLONG last_{}, logged_{};
+    float average_[4]{};
+};
+
+FlashWatch flashWatch;
+
 /// <summary>Device slots the enhanced water binds for one draw, and what they held before.</summary>
 struct WaterSlots
 {
@@ -408,6 +487,7 @@ void BindWater(ID3D10Device* device, WaterSlots& saved)
     device->VSSetConstantBuffers(kVertexMaterialSlot, 1, &terms);
     device->VSSetConstantBuffers(kOceanSlot, 1, &constants);
     device->PSSetConstantBuffers(kOceanSlot, 1, &constants);
+    flashWatch.Sample(device);
     device->PSGetShaderResources(water::kFirstSlot, water::kCount, saved.packViews);
     device->PSGetSamplers(water::kSamplerSlot, 1, &saved.packSampler);
     water::Bind(device);
