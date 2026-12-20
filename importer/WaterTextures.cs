@@ -25,6 +25,12 @@ public static class WaterTextures
     static readonly Source Godrays = new Source("textures/water/water_godrays_dif.ddsc", "CBA2F485B19D0EF2EDE5EFD257B71BF4A014D39CEB8B295CED5F46E6C063BB6A");
     static readonly Source Ripple = new Source("textures/ripple_alpha_mpm.ddsc", "07AF125D6C64EA761737751E049F20BF25A56440C7AD8E06FC5FDB85FAA0A119");
 
+    /// <summary>Number of files <see cref="Build"/> writes.</summary>
+    public const int FileCount = 10;
+
+    static int written;
+    static Action<int, int> report;
+
     /// <summary>RGBA image with channels in 0..1, row-major.</summary>
     sealed class Image
     {
@@ -36,9 +42,12 @@ public static class WaterTextures
     /// <summary>Writes every contract texture JC3 has an equivalent for into <paramref name="output"/>.</summary>
     /// <param name="game">The Just Cause 3 folder.</param>
     /// <param name="output">The pack folder. It must exist.</param>
-    /// <param name="log">Receives one line per file.</param>
-    public static void Build(string game, string output, Action<string> log)
+    /// <param name="log">Receives one line per source read and per file written.</param>
+    /// <param name="progress">Receives the number of files written so far and <see cref="FileCount"/>.</param>
+    public static void Build(string game, string output, Action<string> log, Action<int, int> progress)
     {
+        written = 0;
+        report = progress;
         var archive = new Archive(game);
         var bump = Load(archive, WaterBump, log);
         Write(Path.Combine(output, "normal_detail_a.dds"), DxgiBc5, Levels(bump, false), new[] { 0, 1 }, log);
@@ -370,7 +379,9 @@ public static class WaterTextures
                             writer.Write(EncodeBc4Block(level, bx, by, channel));
             }
         }
-        log($"Wrote {Path.GetFileName(path)} ({top.Width}x{top.Height}, {levels.Count} mips).");
+        ++written;
+        log($"[{written}/{FileCount}] {Path.GetFileName(path)} ({top.Width}x{top.Height}, {levels.Count} mips)");
+        report?.Invoke(written, FileCount);
     }
 
     static byte ToByte(float value) => (byte)Math.Clamp((int)MathF.Round(value * 255f), 0, 255);
