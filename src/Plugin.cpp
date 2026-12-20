@@ -165,7 +165,8 @@ extern "C" __declspec(dllexport) int __cdecl GraphicsOptionsSetAtmosphere(const 
         Log("Another mod restored the stock atmosphere.");
         return 1;
     }
-    if (atmosphere->size != sizeof(GraphicsOptionsAtmosphereV1) && atmosphere->size != sizeof(GraphicsOptionsAtmosphereV2))
+    if (atmosphere->size != sizeof(GraphicsOptionsAtmosphereV1) && atmosphere->size != sizeof(GraphicsOptionsAtmosphereV2) &&
+        atmosphere->size != sizeof(GraphicsOptionsAtmosphereV3))
         return 0;
     graphics::AtmosphereOverride value;
     value.fogDensity = atmosphere->fogDensity;
@@ -174,17 +175,29 @@ extern "C" __declspec(dllexport) int __cdecl GraphicsOptionsSetAtmosphere(const 
     value.fogColorWeight = atmosphere->fogColorWeight;
     value.cloudCoverage = atmosphere->cloudCoverage;
     value.haze = atmosphere->haze;
-    if (atmosphere->size == sizeof(GraphicsOptionsAtmosphereV2))
+    if (atmosphere->size >= sizeof(GraphicsOptionsAtmosphereV2))
         value.fogHeight = reinterpret_cast<const GraphicsOptionsAtmosphereV2*>(atmosphere)->fogHeight;
+    if (atmosphere->size == sizeof(GraphicsOptionsAtmosphereV3))
+    {
+        const auto* v3 = reinterpret_cast<const GraphicsOptionsAtmosphereV3*>(atmosphere);
+        value.precipitation = v3->precipitation;
+        value.snowShare = v3->snowShare;
+        value.dustShare = v3->dustShare;
+        value.windSpeed = v3->windSpeed;
+        value.windDirection[0] = v3->windDirection[0];
+        value.windDirection[1] = v3->windDirection[1];
+    }
     graphics::SetAtmosphereOverride(&value);
     static std::atomic<bool> logged{};
     if (!logged.exchange(true))
     {
-        char line[224];
+        char line[384];
         sprintf_s(line, "Another mod set the atmosphere: fog density x%.2f, fog height x%.2f, fog colour %.2f %.2f %.2f "
-            "at %.0f%%, cloud coverage %.2f, haze x%.2f. Later calls are not logged.", value.fogDensity, value.fogHeight,
-            value.fogColor[0], value.fogColor[1], value.fogColor[2], value.fogColorWeight * 100.0f, value.cloudCoverage,
-            value.haze);
+            "at %.0f%%, cloud coverage %.2f, haze x%.2f, precipitation %.2f with %.0f%% snow and %.0f%% dust, wind %.1f m/s "
+            "towards %.2f %.2f. Later calls are not logged.", value.fogDensity, value.fogHeight, value.fogColor[0],
+            value.fogColor[1], value.fogColor[2], value.fogColorWeight * 100.0f, value.cloudCoverage, value.haze,
+            value.precipitation, value.snowShare * 100.0f, value.dustShare * 100.0f, value.windSpeed,
+            value.windDirection[0], value.windDirection[1]);
         Log(line);
     }
     return 1;

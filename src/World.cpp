@@ -135,6 +135,32 @@ bool ReadSun(const BYTE* image, float (&sun)[3]) noexcept
     }
 }
 
+bool ReadPrecipitation(const BYTE* image, float& intensity, float& snowShare) noexcept
+{
+    intensity = snowShare = 0.0f;
+    if (!image)
+        return false;
+    __try
+    {
+        const auto* world = At<const BYTE*>(image, kGameWorld);
+        const auto* environment = world ? At<const BYTE*>(world, kEnvironment) : nullptr;
+        const auto* weather = environment ? At<const BYTE*>(environment, kWeather) : nullptr;
+        const auto* precipitation = weather ? At<const BYTE*>(weather, kPrecipitation) : nullptr;
+        if (!precipitation)
+            return false;
+        const float values[2]{At<float>(precipitation, kPrecipitationIntensity), At<float>(precipitation, kPrecipitationMix)};
+        if (!Finite(values, 2))
+            return false;
+        intensity = values[0] < 0.0f ? 0.0f : values[0] > 1.0f ? 1.0f : values[0];
+        snowShare = values[1] < 0.0f ? 0.0f : values[1] > 1.0f ? 1.0f : values[1];
+        return true;
+    }
+    __except (GetExceptionCode() == EXCEPTION_ACCESS_VIOLATION ? EXCEPTION_EXECUTE_HANDLER : EXCEPTION_CONTINUE_SEARCH)
+    {
+        return false;
+    }
+}
+
 ViewStatus ReadView(const BYTE* image, float aspect, View& view) noexcept
 {
     view = {};

@@ -1,4 +1,5 @@
 #include "Shaders.h"
+#include "Ocean.h"
 #include "Scene.h"
 #include "ShaderSources.h"
 #include "Wake.h"
@@ -21,9 +22,12 @@ using Microsoft::WRL::ComPtr;
 
 // ID3D10Device1 vtable indices.
 constexpr unsigned kTableSlots = 101;
-constexpr unsigned kPSSetShader = 5, kVSSetShader = 7, kOMSetRenderTargets = 24, kCreateVertexShader = 79, kCreatePixelShader = 82;
+constexpr unsigned kPSSetShader = 5, kVSSetShader = 7, kDrawIndexed = 8, kDraw = 9, kOMSetRenderTargets = 24,
+                   kCreateVertexShader = 79, kCreatePixelShader = 82;
 constexpr unsigned kThunkBytes = 8;
 constexpr UINT kDepthSlot = 15, kSkySlot = 5;
+// Enhanced water slots: the hardware depth copy and the pixel shader's material for the vertex shader, and the sea.
+constexpr UINT kWaterDepthSlot = 7, kWaterMaterialSlot = 1, kVertexMaterialSlot = 4, kOceanSlot = 6;
 
 /// <summary>DXBC checksum, bytes 4 to 19 of a shader blob.</summary>
 struct Checksum
@@ -73,6 +77,8 @@ using PSSetShaderFn = void(STDMETHODCALLTYPE*)(ID3D10Device*, ID3D10PixelShader*
 using VSSetShaderFn = void(STDMETHODCALLTYPE*)(ID3D10Device*, ID3D10VertexShader*);
 using OMSetRenderTargetsFn = void(STDMETHODCALLTYPE*)(ID3D10Device*, UINT, ID3D10RenderTargetView* const*,
                                                       ID3D10DepthStencilView*);
+using DrawIndexedFn = void(STDMETHODCALLTYPE*)(ID3D10Device*, UINT, UINT, INT);
+using DrawFn = void(STDMETHODCALLTYPE*)(ID3D10Device*, UINT, UINT);
 
 ShaderLog logLine{};
 const BYTE* gameImage{};
@@ -82,6 +88,8 @@ CreatePixelShaderFn createPixelShader{};
 PSSetShaderFn psSetShader{};
 VSSetShaderFn vsSetShader{};
 OMSetRenderTargetsFn omSetRenderTargets{};
+DrawIndexedFn drawIndexed{};
+DrawFn draw{};
 void** privateTable{};
 void** baseTable{};
 
@@ -91,6 +99,14 @@ ID3D10VertexShader* glowVs{};
 ID3D10PixelShader* skyPs{};
 ID3D10VertexShader* skyVs{};
 ID3D10PixelShader* waterPs{};
+ID3D10VertexShader* waterVs{};
+ComPtr<ID3D10Buffer> oceanConstants;
+ocean::Sea sea;
+ULONGLONG seaTick{};
+// The sea is logged on its first draw, then every kSeaLogGap.
+constexpr ULONGLONG kSeaLogGap = 30000;
+ULONGLONG seaLogTime{};
+bool loggedSea{};
 // Enhanced water binds counted over the first kWaterCountTime after the first one, then logged once.
 constexpr ULONGLONG kWaterCountTime = 10000;
 ULONGLONG waterCountStart{};
@@ -321,6 +337,108 @@ void BindWake(ID3D10Device* device)
     skyBound = true;
 }
 
+/// <summary>Moves the sea to the current time and weather once per tick and returns its constants, or null.</summary>
+ID3D10Buffer* OceanConstants(ID3D10Device* device)
+{
+    if (!oceanConstants)
+    {
+        const D3D10_BUFFER_DESC desc{sizeof(ocean::Constants), D3D10_USAGE_DYNAMIC, D3D10_BIND_CONSTANT_BUFFER,
+            D3D10_CPU_ACCESS_WRITE, 0};
+        if (FAILED(device->CreateBuffer(&desc, nullptr, &oceanConstants)))
+        {
+            Write("Could not create the sea constants. Water draws without waves.");
+            return nullptr;
+        }
+    }
+    const ULONGLONG now = GetTickCount64();
+    if (now == seaTick)
+        return oceanConstants.Get();
+    seaTick = now;
+    const auto weather = CurrentWeather(gameImage);
+    const float rain = weather.precipitation * (1.0f - weather.snowShare - weather.dustShare);
+    sea.Update(static_cast<double>(now) / 1000.0,
+        {weather.windSpeed, {weather.windDirection[0], weather.windDirection[1]}, rain, weather.precipitation * weather.snowShare});
+    ocean::Constants constants;
+    sea.Fill(constants);
+    void* data{};
+    if (SUCCEEDED(oceanConstants->Map(D3D10_MAP_WRITE_DISCARD, 0, &data)))
+    {
+        std::memcpy(data, &constants, sizeof(constants));
+        oceanConstants->Unmap();
+    }
+    if (!loggedSea || now - seaLogTime >= kSeaLogGap)
+    {
+        char line[224];
+        std::snprintf(line, sizeof(line), "%s the sea: wind %.1f m/s towards %.2f, %.2f, significant wave height %.2f m, "
+            "storm %.2f, rain %.2f, snow %.2f.", loggedSea ? "Drawing" : "Started drawing", constants.wind[2],
+            constants.wind[0], constants.wind[1], ocean::SignificantHeight(constants.wind[2]), constants.wind[3],
+            constants.weather[0], constants.weather[1]);
+        Write(line);
+        loggedSea = true;
+        seaLogTime = now;
+    }
+    return oceanConstants.Get();
+}
+
+/// <summary>Device slots the enhanced water binds for one draw, and what they held before.</summary>
+struct WaterSlots
+{
+    ComPtr<ID3D10ShaderResourceView> vertexDepth;
+    ComPtr<ID3D10Buffer> vertexMaterial, vertexOcean, pixelOcean;
+};
+
+/// <summary>Gives the enhanced water vertex shader the depth copy and depth terms the pixel shader reads, and both the sea.</summary>
+void BindWater(ID3D10Device* device, WaterSlots& saved)
+{
+    device->VSGetShaderResources(kWaterDepthSlot, 1, &saved.vertexDepth);
+    device->VSGetConstantBuffers(kVertexMaterialSlot, 1, &saved.vertexMaterial);
+    device->VSGetConstantBuffers(kOceanSlot, 1, &saved.vertexOcean);
+    device->PSGetConstantBuffers(kOceanSlot, 1, &saved.pixelOcean);
+    ComPtr<ID3D10ShaderResourceView> depth;
+    ComPtr<ID3D10Buffer> material;
+    device->PSGetShaderResources(kWaterDepthSlot, 1, &depth);
+    device->PSGetConstantBuffers(kWaterMaterialSlot, 1, &material);
+    ID3D10ShaderResourceView* view = depth.Get();
+    ID3D10Buffer* terms = material.Get();
+    ID3D10Buffer* constants = OceanConstants(device);
+    device->VSSetShaderResources(kWaterDepthSlot, 1, &view);
+    device->VSSetConstantBuffers(kVertexMaterialSlot, 1, &terms);
+    device->VSSetConstantBuffers(kOceanSlot, 1, &constants);
+    device->PSSetConstantBuffers(kOceanSlot, 1, &constants);
+}
+
+void RestoreWater(ID3D10Device* device, const WaterSlots& saved)
+{
+    ID3D10ShaderResourceView* view = saved.vertexDepth.Get();
+    ID3D10Buffer* material = saved.vertexMaterial.Get();
+    ID3D10Buffer* vertexOcean = saved.vertexOcean.Get();
+    ID3D10Buffer* pixelOcean = saved.pixelOcean.Get();
+    device->VSSetShaderResources(kWaterDepthSlot, 1, &view);
+    device->VSSetConstantBuffers(kVertexMaterialSlot, 1, &material);
+    device->VSSetConstantBuffers(kOceanSlot, 1, &vertexOcean);
+    device->PSSetConstantBuffers(kOceanSlot, 1, &pixelOcean);
+}
+
+void STDMETHODCALLTYPE DrawIndexed(ID3D10Device* device, UINT count, UINT start, INT base)
+{
+    if (!waterVs || currentVs != waterVs)
+        return drawIndexed(device, count, start, base);
+    WaterSlots saved;
+    BindWater(device, saved);
+    drawIndexed(device, count, start, base);
+    RestoreWater(device, saved);
+}
+
+void STDMETHODCALLTYPE Draw(ID3D10Device* device, UINT count, UINT start)
+{
+    if (!waterVs || currentVs != waterVs)
+        return draw(device, count, start);
+    WaterSlots saved;
+    BindWater(device, saved);
+    draw(device, count, start);
+    RestoreWater(device, saved);
+}
+
 /// <summary>Returns the enhanced sky pixel shader in place of any pixel shader drawn with the enhanced sky vertex shader.</summary>
 ID3D10PixelShader* SkyPixel(ID3D10PixelShader* shader)
 {
@@ -433,6 +551,8 @@ void Replaced(const Swap& swap, void* shader)
         skyVs = static_cast<ID3D10VertexShader*>(shader);
     else if (swap.stock == &waterShader)
         waterPs = static_cast<ID3D10PixelShader*>(shader);
+    else if (swap.stock == &waterVertexShader)
+        waterVs = static_cast<ID3D10VertexShader*>(shader);
     else if (swap.stock == &occlusionShader)
         occlusionPs = static_cast<ID3D10PixelShader*>(shader);
     char line[96];
@@ -541,6 +661,10 @@ void** BuildTable(void** base)
     psSetShader = reinterpret_cast<PSSetShaderFn>(table[kPSSetShader]);
     vsSetShader = reinterpret_cast<VSSetShaderFn>(table[kVSSetShader]);
     omSetRenderTargets = reinterpret_cast<OMSetRenderTargetsFn>(table[kOMSetRenderTargets]);
+    drawIndexed = reinterpret_cast<DrawIndexedFn>(table[kDrawIndexed]);
+    draw = reinterpret_cast<DrawFn>(table[kDraw]);
+    table[kDrawIndexed] = reinterpret_cast<void*>(&DrawIndexed);
+    table[kDraw] = reinterpret_cast<void*>(&Draw);
     table[kPSSetShader] = reinterpret_cast<void*>(&PSSetShader);
     table[kVSSetShader] = reinterpret_cast<void*>(&VSSetShader);
     table[kOMSetRenderTargets] = reinterpret_cast<void*>(&OMSetRenderTargets);

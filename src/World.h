@@ -46,6 +46,9 @@ enum class ViewStatus
 /// </remarks>
 ViewStatus ReadView(const BYTE* image, float aspect, View& view) noexcept;
 
+/// <summary>Reads the weather's precipitation intensity and its snow share, 0 to 1. Returns false while no environment is loaded.</summary>
+bool ReadPrecipitation(const BYTE* image, float& intensity, float& snowShare) noexcept;
+
 /// <summary>Reads the unit direction from the camera towards the sun. Returns false while no environment is loaded.</summary>
 bool ReadSun(const BYTE* image, float (&sun)[3]) noexcept;
 }

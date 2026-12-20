@@ -28,7 +28,10 @@ struct SceneFilters
 /// <remarks>
 /// fogDensity multiplies the Height Fog density and fogHeight its scale height. fogColor tints the fog and the volumetric cloud ambient by
 /// fogColorWeight, 0 to 1. cloudCoverage replaces the weather's base coverage of the volumetric clouds, 0 to 1, or
-/// follows the weather when negative. haze multiplies the haze of the enhanced sky. The defaults change nothing.
+/// follows the weather when negative. haze multiplies the haze of the enhanced sky. precipitation, 0 to 1, with its
+/// snowShare and dustShare, sets the enhanced precipitation and the sea's rain, or follows the game's weather when
+/// negative. windSpeed in m/s sets the sea state, or follows the game's rain when negative. windDirection is the world x
+/// and z the wind blows towards. The defaults change nothing.
 /// </remarks>
 struct AtmosphereOverride
 {
@@ -38,11 +41,35 @@ struct AtmosphereOverride
     float fogColorWeight{};
     float cloudCoverage = -1.0f;
     float haze = 1.0f;
+    float precipitation = -1.0f;
+    float snowShare{};
+    float dustShare{};
+    float windSpeed = -1.0f;
+    float windDirection[2]{0.8f, 0.6f};
 };
+
+/// <summary>Precipitation and wind for the water and the enhanced precipitation.</summary>
+/// <remarks>
+/// precipitation is 0 to 1; snowShare and dustShare split it into snow and sand dust, the rest is rain. windSpeed is in
+/// m/s and windDirection the unit world x and z the wind blows towards.
+/// </remarks>
+struct Weather
+{
+    float precipitation{};
+    float snowShare{};
+    float dustShare{};
+    float windSpeed{};
+    float windDirection[2]{0.8f, 0.6f};
+};
+
+/// <summary>Returns the weather another mod set, with the game's own precipitation and wind for values it left unset.</summary>
+/// <remarks>image is the game executable. Wind follows the game's rain: 4.5 m/s when dry, 14.5 m/s in the heaviest rain.</remarks>
+Weather CurrentWeather(const BYTE* image);
 
 /// <summary>Sets the atmosphere override, or restores the defaults when null. Thread safe.</summary>
 /// <remarks>
-/// Values are clamped to fogDensity 0 to 50, fogHeight 0.05 to 10, weights 0 to 1, coverage up to 1 and haze 0 to 10.
+/// Values are clamped to fogDensity 0 to 50, fogHeight 0.05 to 10, weights 0 to 1, coverage up to 1, haze 0 to 10,
+/// precipitation and its shares up to 1 and wind speed up to 40 m/s.
 /// </remarks>
 void SetAtmosphereOverride(const AtmosphereOverride* value);
 

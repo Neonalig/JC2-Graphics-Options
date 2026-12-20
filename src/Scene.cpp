@@ -969,6 +969,17 @@ void SetAtmosphereOverride(const AtmosphereOverride* value)
         next.fogColorWeight = Clamped(value->fogColorWeight, 0.0f, 1.0f, 0.0f);
         next.cloudCoverage = Clamped(value->cloudCoverage, -1.0f, 1.0f, -1.0f);
         next.haze = Clamped(value->haze, 0.0f, 10.0f, 1.0f);
+        next.precipitation = Clamped(value->precipitation, -1.0f, 1.0f, -1.0f);
+        next.snowShare = Clamped(value->snowShare, 0.0f, 1.0f, 0.0f);
+        next.dustShare = Clamped(value->dustShare, 0.0f, 1.0f - next.snowShare, 0.0f);
+        next.windSpeed = Clamped(value->windSpeed, -1.0f, 40.0f, -1.0f);
+        const float x = Clamped(value->windDirection[0], -1e6f, 1e6f, 0.0f), z = Clamped(value->windDirection[1], -1e6f, 1e6f, 0.0f);
+        const float length = std::sqrt(x * x + z * z);
+        if (length > 1e-6f)
+        {
+            next.windDirection[0] = x / length;
+            next.windDirection[1] = z / length;
+        }
     }
     AcquireSRWLockExclusive(&overrideLock);
     currentOverride = next;
@@ -981,6 +992,26 @@ AtmosphereOverride CurrentAtmosphereOverride()
     const auto value = currentOverride;
     ReleaseSRWLockShared(&overrideLock);
     return value;
+}
+
+Weather CurrentWeather(const BYTE* image)
+{
+    const auto value = CurrentAtmosphereOverride();
+    Weather weather;
+    if (value.precipitation >= 0.0f)
+    {
+        weather.precipitation = value.precipitation;
+        weather.snowShare = value.snowShare;
+        weather.dustShare = value.dustShare;
+    }
+    else
+        ReadPrecipitation(image, weather.precipitation, weather.snowShare);
+    const float rain = weather.precipitation * (1.0f - weather.snowShare - weather.dustShare);
+    weather.windSpeed = value.windSpeed >= 0.0f ? value.windSpeed :
+        4.5f + 10.0f * rain + 6.0f * weather.precipitation * weather.dustShare;
+    weather.windDirection[0] = value.windDirection[0];
+    weather.windDirection[1] = value.windDirection[1];
+    return weather;
 }
 
 float FogAtCamera()

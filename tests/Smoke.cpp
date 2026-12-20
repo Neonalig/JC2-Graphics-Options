@@ -3,6 +3,7 @@
 #include "../src/Scene.cpp"
 #include "../src/World.cpp"
 #include "../src/Wake.cpp"
+#include "../src/Ocean.cpp"
 #include "../src/Shaders.cpp"
 #include <cmath>
 #include <cstdio>
