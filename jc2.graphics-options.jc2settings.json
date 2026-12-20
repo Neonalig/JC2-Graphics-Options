@@ -999,7 +999,7 @@
       "default": "0",
       "group": "Atmosphere",
       "apply": "restart",
-      "description": "How rain and snow particles are drawn.",
+      "description": "How rain, snow and blowing dust are drawn.",
       "choices": [
         {
           "value": "0",
@@ -1011,7 +1011,7 @@
           "value": "1",
           "label": "Enhanced",
           "chip": "Recommended",
-          "description": "Thinner, clearer rain streaks that lengthen with the fall speed, and small round snowflakes."
+          "description": "Lit rain drops with splashes and distant rain sheets, drifting snowflakes and sand dust in sandstorms."
         }
       ]
     },
