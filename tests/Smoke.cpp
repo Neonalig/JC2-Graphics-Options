@@ -301,15 +301,21 @@ int AtmosphereMaths()
     const auto behind = graphics::MakeAtmosphere(view, filters, 160.0f, 90.0f, 160.0f, 90.0f);
     if (behind.sunScreen[2] != 0.0f || behind.sun[3] != 0.0f)
         return 34;
-    // Rain triples the fog density and pushes cloud coverage towards overcast.
+    // Rain triples the fog density and pushes cloud coverage towards overcast. Less scales the weather's coverage.
     filters.fog = 2;
-    filters.clouds = 1;
+    filters.clouds = 2;
     const auto dry = graphics::MakeAtmosphere(view, filters, 160.0f, 90.0f, 160.0f, 90.0f);
     view.precipitation = 1.0f;
     const auto wet = graphics::MakeAtmosphere(view, filters, 160.0f, 90.0f, 160.0f, 90.0f);
-    if (std::fabs(wet.fog[0] - 3.0f * dry.fog[0]) > 1e-9f || dry.clouds[2] != 0.35f || std::fabs(wet.clouds[2] - 0.9f) > 1e-6f ||
+    if (std::fabs(wet.fog[0] - 3.0f * dry.fog[0]) > 1e-9f || std::fabs(dry.clouds[2] - 0.5f) > 1e-6f || std::fabs(wet.clouds[2] - 0.9f) > 1e-6f ||
         wet.clouds[0] >= wet.clouds[1])
         return 37;
+    filters.clouds = 1;
+    const auto less = graphics::MakeAtmosphere(view, filters, 160.0f, 90.0f, 160.0f, 90.0f);
+    filters.clouds = 0;
+    const auto off = graphics::MakeAtmosphere(view, filters, 160.0f, 90.0f, 160.0f, 90.0f);
+    if (!(less.clouds[2] < wet.clouds[2]) || off.clouds[2] != 0.0f)
+        return 38;
     graphics::Options wild;
     wild.fog = 4;
     wild.clouds = 9;

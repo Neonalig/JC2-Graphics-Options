@@ -40,10 +40,10 @@
     },
     {
       "key": "FrameLimit",
-      "label": "Frame Rate Limit (FPS)",
+      "label": "Frame Rate Cap (FPS)",
       "default": "0",
       "group": "Display",
-      "description": "Cap the frame rate to reduce heat, noise and frame time spikes. 0 = Off.",
+      "description": "Caps frames per second in every window mode. Lowers heat, noise and stutter. Works with or without V-Sync. 0 = Off.",
       "control": "number",
       "min": 0,
       "max": 1000,
@@ -78,10 +78,10 @@
     },
     {
       "key": "RefreshRate",
-      "label": "Refresh Rate (Hz)",
+      "label": "Fullscreen Refresh Rate (Hz)",
       "default": "0",
       "group": "Display",
-      "description": "Exclusive fullscreen refresh rate. The display must support it. Windowed and borderless modes use the desktop rate. 0 = Game Setting.",
+      "description": "How often the display redraws in exclusive fullscreen. Does not cap the frame rate. Windowed and borderless use the desktop rate. 0 = Game Setting.",
       "control": "number",
       "min": 0,
       "max": 500,
@@ -361,7 +361,7 @@
       "label": "Shadow Distance (%)",
       "default": "100",
       "group": "Effects",
-      "description": "Scale how far from the camera shadows are drawn. Higher values cost performance and spread shadow resolution thinner.",
+      "description": "How far from the camera shadows are drawn. Longer distances spread the same shadow map over more ground, so raise Shadow Resolution with it.",
       "control": "slider",
       "min": 50,
       "max": 400,
@@ -604,28 +604,28 @@
     },
     {
       "key": "RoadMips",
-      "label": "Road Texture Mips",
+      "label": "Texture Mips",
       "default": "0",
       "group": "Textures",
       "apply": "restart",
-      "description": "Rebuilds the distant detail levels of the road textures. The dirt road atlas stops at 128x32, which makes distant dirt roads shimmer.",
+      "description": "Rebuilds the missing distant detail levels of every game texture that stops short, such as the dirt road atlas and many building textures. Stops distant shimmer. Also applies to loose texture mods.",
       "choices": [
         {
           "value": "0",
           "label": "Off",
           "chip": "Vanilla",
-          "description": "Stock road textures."
+          "description": "Stock textures."
         },
         {
           "value": "1",
           "label": "Complete",
-          "description": "Adds the missing smaller levels to the dirt road atlas. Near roads look the same."
+          "description": "Adds the missing smaller levels. Near textures look the same."
         },
         {
           "value": "2",
           "label": "Fade Detail",
           "chip": "Recommended",
-          "description": "Complete, and fades road texture detail toward each surface's average colour in the distance to stop shimmer."
+          "description": "Complete, and fades road texture detail toward each surface's average colour in the distance."
         }
       ]
     },
@@ -726,7 +726,7 @@
       "default": "0",
       "group": "Atmosphere",
       "apply": "restart",
-      "description": "A layer of 3D clouds between 1,500 and 2,700 m, lit by the sun and drifting with the wind, over the game's own clouds. Rain thickens it to overcast. You can fly through it.",
+      "description": "A layer of 3D clouds between 1,500 and 2,700 m, lit by the sun and drifting with the wind. Coverage follows the weather, from broken in dry weather to overcast in rain. You can fly through it.",
       "choices": [
         {
           "value": "0",
@@ -736,19 +736,19 @@
         },
         {
           "value": "1",
-          "label": "Scattered",
-          "description": "Small separate clouds."
+          "label": "Less",
+          "description": "Fewer, smaller clouds than the weather calls for."
         },
         {
           "value": "2",
-          "label": "Broken",
+          "label": "Default",
           "chip": "Recommended",
-          "description": "Large clouds with clear gaps."
+          "description": "Coverage set by the weather."
         },
         {
           "value": "3",
-          "label": "Overcast",
-          "description": "Mostly covered sky with a few breaks."
+          "label": "More",
+          "description": "Heavier coverage than the weather calls for."
         }
       ]
     },

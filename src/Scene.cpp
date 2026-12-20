@@ -807,8 +807,10 @@ AtmosphereConstants MakeAtmosphere(const View& view, const SceneFilters& filters
     constexpr float kFogDensity[] = {0.0f, 0.00004f, 0.00009f, 0.0002f};
     constexpr float kFogHeight[] = {1.0f, 500.0f, 400.0f, 300.0f};
     constexpr float kShaftStrength[] = {0.0f, 0.25f, 0.4f, 0.6f};
-    // Cloud presets: coverage of the layer between 1,500 and 2,700 m above the sea. Rain pushes coverage to overcast.
-    constexpr float kCloudCoverage[] = {0.0f, 0.35f, 0.55f, 0.8f};
+    // Coverage of the layer between 1,500 and 2,700 m above the sea follows the weather: broken in dry weather and
+    // overcast in heavy rain. The setting scales it.
+    constexpr float kCloudAmount[] = {0.0f, 0.6f, 1.0f, 1.4f};
+    constexpr float kDryCoverage = 0.5f, kRainCoverage = 0.9f;
     constexpr float kCloudBase = 1500.0f, kCloudTop = 2700.0f, kWind = 6.0f;
     AtmosphereConstants constants{};
     const auto& p = view.projection;
@@ -839,7 +841,7 @@ AtmosphereConstants MakeAtmosphere(const View& view, const SceneFilters& filters
     constants.sunColor[3] = kShaftStrength[shafts];
     constants.clouds[0] = kSeaLevel + kCloudBase;
     constants.clouds[1] = kSeaLevel + kCloudTop;
-    constants.clouds[2] = clouds ? kCloudCoverage[clouds] + (0.9f - kCloudCoverage[clouds]) * rain : 0.0f;
+    constants.clouds[2] = std::min(0.95f, (kDryCoverage + (kRainCoverage - kDryCoverage) * rain) * kCloudAmount[clouds]);
     constants.clouds[3] = std::fmod(seconds * kWind, 100000.0f);
     constants.size[0] = width;
     constants.size[1] = height;

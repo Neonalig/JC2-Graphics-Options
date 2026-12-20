@@ -146,8 +146,8 @@ extern "C" __declspec(dllexport) void __cdecl InitializeASI()
         Log("Could not set the display output. Render Scale and HDR need Asset Composition 0.15.0 or later.");
     const int roadMips = Setting(ini.c_str(), L"RoadMips", 0);
     if (roadMips > 0)
-        Log(roadMips == 1 ? "Road Texture Mips: Complete. Asset Composition publishes the road textures."
-                          : "Road Texture Mips: Fade Detail. Asset Composition publishes the road textures.");
+        Log(roadMips == 1 ? "Texture Mips: Complete. Asset Composition publishes the rebuilt textures."
+                          : "Texture Mips: Fade Detail. Asset Composition publishes the rebuilt textures.");
     if (options.mipBias > 0)
     {
         char line[64];

@@ -19,7 +19,7 @@ enum class WindowMode { Game, Fullscreen, Windowed, Borderless };
 /// Swap chain buffers is the DXGI back buffer count, 1 to 3. Zero leaves the game's choice.
 /// Input smoothing is a percentage of the game's /inputsmoothing exponent, 100 for stock.
 /// Mip bias is in hundredths of a mip level and sharpening in hundredths of full strength. Anti-aliasing is 0 for off,
-/// 1 for FXAA Low and 2 for FXAA High. Fog, sun shafts and clouds are 0 for off, then three strengths. None of these
+/// 1 for FXAA Low and 2 for FXAA High. Fog, sun shafts and clouds are 0 for off, then three strengths; clouds scale the weather's coverage. None of these
 /// six is a launch option.
 /// Render scale is the 3D resolution in percent of the window, 50 to 200. Native HUD draws the HUD at the window
 /// resolution. HDR paper white and peak are in nits; zero peak uses the display's own. Asset Composition applies these

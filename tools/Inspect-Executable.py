@@ -16,8 +16,8 @@ import pefile
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from importlib import import_module
 
-_road = import_module("Build-RoadMips")
-pe = pefile.PE(str(_road.find_game() / "JustCause2.exe"), fast_load=True)
+_mips = import_module("Build-TextureMips")
+pe = pefile.PE(str(_mips.find_game() / "JustCause2.exe"), fast_load=True)
 BASE = pe.OPTIONAL_HEADER.ImageBase
 image = pe.get_memory_mapped_image()
 text = next(section for section in pe.sections if section.Name.rstrip(b"\0") == b".text")
