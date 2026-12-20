@@ -270,7 +270,7 @@
       "default": "0",
       "group": "Display",
       "apply": "restart",
-      "description": "Output HDR with brighter highlights. Needs Use HDR on in Windows display settings.",
+      "description": "Output HDR with brighter highlights. Needs Use HDR on in Windows display settings. Steam and Game Bar capture need HDR10.",
       "choices": [
         {
           "value": "0",
@@ -280,8 +280,14 @@
         },
         {
           "value": "1",
-          "label": "On",
-          "description": "HDR output. Sky, sun, lights and explosions expand towards the peak brightness. The HUD stays at paper white."
+          "label": "HDR10",
+          "chip": "Recommended",
+          "description": "10-bit HDR. Sky, sun, lights and explosions expand towards the peak brightness. The HUD stays at paper white. Works with Steam and Game Bar capture."
+        },
+        {
+          "value": "2",
+          "label": "scRGB",
+          "description": "16-bit float HDR with finer gradients. Steam and Game Bar capture do not record it."
         }
       ]
     },

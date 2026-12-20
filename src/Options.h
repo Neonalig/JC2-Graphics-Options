@@ -54,7 +54,7 @@ struct Options
     int clouds{};
     int renderScale{100};
     bool nativeHud{true};
-    bool hdr{};
+    int hdr{}; // 0 off, 1 HDR10, 2 scRGB.
     int hdrPaperWhite{200};
     int hdrPeak{};
 };
@@ -94,6 +94,7 @@ inline Options Sanitized(Options options)
     options.sunShafts = Within(options.sunShafts, 0, 3, 0);
     options.clouds = Within(options.clouds, 0, 3, 0);
     options.renderScale = Within(options.renderScale, 50, 200, 100);
+    options.hdr = Within(options.hdr, 0, 2, 0);
     options.hdrPaperWhite = Within(options.hdrPaperWhite, 80, 500, 200);
     options.hdrPeak = Within(options.hdrPeak, 0, 10000, 0);
     return options;

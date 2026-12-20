@@ -332,12 +332,13 @@ int DisplayOptions()
     wild.renderScale = 10;
     wild.hdrPaperWhite = 9999;
     wild.hdrPeak = -5;
+    wild.hdr = 7;
     const auto safe = graphics::Sanitized(wild);
-    if (safe.renderScale != 100 || safe.hdrPaperWhite != 200 || safe.hdrPeak != 0)
+    if (safe.renderScale != 100 || safe.hdrPaperWhite != 200 || safe.hdrPeak != 0 || safe.hdr != 0)
         return 38;
     graphics::Options display;
     display.renderScale = 150;
-    display.hdr = true;
+    display.hdr = 2;
     display.nativeHud = false;
     if (!graphics::LaunchOptions(display, "JustCause2.exe", 0, 0).empty())
         return 39;
@@ -352,7 +353,7 @@ int DisplayOptions()
     const auto read = ReadOptions(ini);
     DeleteFileW(ini);
     const auto defaults = ReadOptions(ini);
-    if (read.renderScale != 75 || read.nativeHud || !read.hdr || read.hdrPaperWhite != 250 || read.hdrPeak != 1000 ||
+    if (read.renderScale != 75 || read.nativeHud || read.hdr != 1 || read.hdrPaperWhite != 250 || read.hdrPeak != 1000 ||
         defaults.renderScale != 100 || !defaults.nativeHud || defaults.hdr || defaults.hdrPaperWhite != 200 ||
         defaults.hdrPeak)
         return 40;

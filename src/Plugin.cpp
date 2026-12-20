@@ -66,7 +66,7 @@ graphics::Options ReadOptions(const wchar_t* ini)
     options.clouds = Setting(ini, L"VolumetricClouds", options.clouds);
     options.renderScale = Setting(ini, L"RenderScale", options.renderScale);
     options.nativeHud = Setting(ini, L"HudResolution", 0) == 0;
-    options.hdr = Setting(ini, L"Hdr", 0) == 1;
+    options.hdr = Setting(ini, L"Hdr", 0);
     options.hdrPaperWhite = Setting(ini, L"HdrPaperWhite", options.hdrPaperWhite);
     options.hdrPeak = Setting(ini, L"HdrPeak", options.hdrPeak);
     return graphics::Sanitized(options);
@@ -160,7 +160,7 @@ extern "C" __declspec(dllexport) void __cdecl InitializeASI()
     jc2::DisplayOptionsV1 display{};
     display.renderScale = static_cast<unsigned>(options.renderScale);
     display.nativeHud = options.nativeHud;
-    display.hdr = options.hdr;
+    display.hdr = static_cast<jc2::HdrMode>(options.hdr);
     display.paperWhite = static_cast<float>(options.hdrPaperWhite);
     display.peakBrightness = static_cast<float>(options.hdrPeak);
     display.log = &Log;
