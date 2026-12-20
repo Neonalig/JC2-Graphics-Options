@@ -1,0 +1,997 @@
+// Renders the enhanced water and precipitation over synthetic terrain on WARP and checks the properties a player sees:
+// waves taller offshore than near the shore, foam on the waterline, rivers flowing along their channel. With an output
+// folder argument, also writes the images.
+#include "../src/Plugin.cpp"
+#include "../src/Device.cpp"
+#include "../src/Scene.cpp"
+#include "../src/World.cpp"
+#include "../src/Wake.cpp"
+#include "../src/Ocean.cpp"
+#include "../src/Shaders.cpp"
+#include <algorithm>
+#include <cmath>
+#include <cstdio>
+#include <fstream>
+#include <functional>
+#include <string>
+#include <vector>
+
+namespace
+{
+using Microsoft::WRL::ComPtr;
+
+constexpr UINT kWidth = 960, kHeight = 540;
+constexpr float kNear = 0.5f, kFarTerm = 1e-5f;
+
+ComPtr<ID3D10Device1> device;
+ComPtr<ID3D10SamplerState> wrap, clamp;
+
+struct Float3
+{
+    float x, y, z;
+};
+
+Float3 operator-(Float3 a, Float3 b) { return {a.x - b.x, a.y - b.y, a.z - b.z}; }
+Float3 operator+(Float3 a, Float3 b) { return {a.x + b.x, a.y + b.y, a.z + b.z}; }
+Float3 operator*(Float3 a, float s) { return {a.x * s, a.y * s, a.z * s}; }
+float Dot(Float3 a, Float3 b) { return a.x * b.x + a.y * b.y + a.z * b.z; }
+Float3 Cross(Float3 a, Float3 b) { return {a.y * b.z - a.z * b.y, a.z * b.x - a.x * b.z, a.x * b.y - a.y * b.x}; }
+Float3 Normalize(Float3 a) { return a * (1.0f / std::sqrt(Dot(a, a))); }
+
+/// <summary>A test scene: camera, sun, sky, weather and a height field for the land and sea bed.</summary>
+struct Shot
+{
+    const char* name;
+    Float3 camera, forward;
+    float fieldOfView;
+    Float3 sun;
+    Float3 sunColor, skyTop, skyHorizon;
+    float wind, rain, snow, dust;
+    double time;
+    std::function<float(float, float)> height;
+    float centreX, centreZ, extent;
+};
+
+/// <summary>Row-vector view-projection matching the game: reversed depth, raw depth 0.5 / distance - 1e-5.</summary>
+struct Lens
+{
+    float rows[4][4];
+    float inverse[4][4];
+    Float3 right, up, forward;
+    float tanX, tanY;
+};
+
+bool Invert(const float (&m)[4][4], float (&out)[4][4])
+{
+    float a[4][8];
+    for (int i = 0; i < 4; ++i)
+        for (int j = 0; j < 8; ++j)
+            a[i][j] = j < 4 ? m[i][j] : (j - 4 == i ? 1.0f : 0.0f);
+    for (int c = 0; c < 4; ++c)
+    {
+        int pivot = c;
+        for (int r = c + 1; r < 4; ++r)
+            if (std::fabs(a[r][c]) > std::fabs(a[pivot][c]))
+                pivot = r;
+        for (int j = 0; j < 8; ++j)
+            std::swap(a[c][j], a[pivot][j]);
+        if (std::fabs(a[c][c]) < 1e-12f)
+            return false;
+        const float d = a[c][c];
+        for (int j = 0; j < 8; ++j)
+            a[c][j] /= d;
+        for (int r = 0; r < 4; ++r)
+            if (r != c)
+            {
+                const float f = a[r][c];
+                for (int j = 0; j < 8; ++j)
+                    a[r][j] -= f * a[c][j];
+            }
+    }
+    for (int i = 0; i < 4; ++i)
+        for (int j = 0; j < 4; ++j)
+            out[i][j] = a[i][j + 4];
+    return true;
+}
+
+Lens MakeCamera(const Shot& setting)
+{
+    Lens camera{};
+    camera.forward = Normalize(setting.forward);
+    camera.right = Normalize(Cross({0, 1, 0}, camera.forward));
+    camera.up = Cross(camera.forward, camera.right);
+    camera.tanY = std::tan(setting.fieldOfView * 0.5f * 0.0174533f);
+    camera.tanX = camera.tanY * kWidth / kHeight;
+    const float c[3]{setting.camera.x, setting.camera.y, setting.camera.z};
+    const float world[3][3]{{camera.right.x, camera.right.y, camera.right.z}, {camera.up.x, camera.up.y, camera.up.z},
+        {camera.forward.x, camera.forward.y, camera.forward.z}};
+    for (int i = 0; i < 3; ++i)
+    {
+        camera.rows[i][0] = world[0][i] / camera.tanX;
+        camera.rows[i][1] = world[1][i] / camera.tanY;
+        camera.rows[i][2] = -kFarTerm * world[2][i];
+        camera.rows[i][3] = world[2][i];
+    }
+    const float x = world[0][0] * c[0] + world[0][1] * c[1] + world[0][2] * c[2];
+    const float y = world[1][0] * c[0] + world[1][1] * c[1] + world[1][2] * c[2];
+    const float z = world[2][0] * c[0] + world[2][1] * c[1] + world[2][2] * c[2];
+    camera.rows[3][0] = -x / camera.tanX;
+    camera.rows[3][1] = -y / camera.tanY;
+    camera.rows[3][2] = kFarTerm * z + kNear;
+    camera.rows[3][3] = -z;
+    Invert(camera.rows, camera.inverse);
+    return camera;
+}
+
+ComPtr<ID3DBlob> Compile(const char* source, const char* entry, const char* profile, std::initializer_list<D3D_SHADER_MACRO> macros)
+{
+    std::vector<D3D_SHADER_MACRO> list(macros);
+    list.push_back({nullptr, nullptr});
+    ComPtr<ID3DBlob> code, errors;
+    if (FAILED(D3DCompile(source, std::strlen(source), "Showcase", list.data(), nullptr, entry, profile,
+            D3DCOMPILE_OPTIMIZATION_LEVEL3, 0, &code, &errors)))
+    {
+        std::printf("  %s\n", errors ? static_cast<const char*>(errors->GetBufferPointer()) : "compile failed");
+        return nullptr;
+    }
+    return code;
+}
+
+ComPtr<ID3D10Buffer> Constants(const void* data, size_t bytes)
+{
+    std::vector<std::uint8_t> padded((bytes + 15) / 16 * 16 + 16);
+    std::memcpy(padded.data(), data, bytes);
+    const D3D10_BUFFER_DESC desc{static_cast<UINT>(padded.size()), D3D10_USAGE_DEFAULT, D3D10_BIND_CONSTANT_BUFFER, 0, 0};
+    const D3D10_SUBRESOURCE_DATA init{padded.data(), 0, 0};
+    ComPtr<ID3D10Buffer> buffer;
+    device->CreateBuffer(&desc, &init, &buffer);
+    return buffer;
+}
+
+ComPtr<ID3D10Buffer> Constants(const std::vector<float>& values)
+{
+    return Constants(values.data(), values.size() * 4);
+}
+
+std::uint16_t Half(float value)
+{
+    std::uint32_t bits;
+    std::memcpy(&bits, &value, 4);
+    const std::uint32_t sign = (bits >> 16) & 0x8000, exponent = (bits >> 23) & 0xFF, mantissa = bits & 0x7FFFFF;
+    return static_cast<std::uint16_t>(exponent < 113 ? sign : sign | ((std::min(exponent, 142u) - 112) << 10) | (mantissa >> 13));
+}
+
+/// <summary>A 256 x 256 tiling texture with mips, from a function of texel coordinates 0 to 1.</summary>
+ComPtr<ID3D10ShaderResourceView> Texture(const std::function<void(float, float, float*)>& texel)
+{
+    constexpr UINT size = 256;
+    std::vector<std::uint16_t> texels(size * size * 4);
+    for (UINT y = 0; y < size; ++y)
+        for (UINT x = 0; x < size; ++x)
+        {
+            float value[4]{};
+            texel((x + 0.5f) / size, (y + 0.5f) / size, value);
+            for (int c = 0; c < 4; ++c)
+                texels[(y * size + x) * 4 + c] = Half(value[c]);
+        }
+    const D3D10_TEXTURE2D_DESC desc{size, size, 0, 1, DXGI_FORMAT_R16G16B16A16_FLOAT, {1, 0}, D3D10_USAGE_DEFAULT,
+        D3D10_BIND_SHADER_RESOURCE | D3D10_BIND_RENDER_TARGET, 0, D3D10_RESOURCE_MISC_GENERATE_MIPS};
+    ComPtr<ID3D10Texture2D> texture;
+    ComPtr<ID3D10ShaderResourceView> view;
+    device->CreateTexture2D(&desc, nullptr, &texture);
+    device->UpdateSubresource(texture.Get(), 0, nullptr, texels.data(), size * 8, 0);
+    device->CreateShaderResourceView(texture.Get(), nullptr, &view);
+    device->GenerateMips(view.Get());
+    return view;
+}
+
+// Tiling sum of sines with whole-number frequencies: height, and its slope in x and y.
+void Waves(float u, float v, int seed, float& height, float& dx, float& dy)
+{
+    height = dx = dy = 0.0f;
+    for (int i = 0; i < 12; ++i)
+    {
+        const float fx = static_cast<float>((i * 7 + seed * 3) % 9 + 1) * (i % 2 ? 1.0f : -1.0f);
+        const float fy = static_cast<float>((i * 5 + seed) % 8 + 1);
+        const float a = 1.0f / (std::fabs(fx) + fy);
+        const float phase = 6.2831853f * (fx * u + fy * v) + i * 1.7f + seed;
+        height += a * std::sin(phase);
+        dx += a * fx * std::cos(phase);
+        dy += a * fy * std::cos(phase);
+    }
+}
+
+struct Target
+{
+    ComPtr<ID3D10Texture2D> texture;
+    ComPtr<ID3D10RenderTargetView> target;
+    ComPtr<ID3D10ShaderResourceView> view;
+};
+
+Target MakeTarget(DXGI_FORMAT format)
+{
+    Target target;
+    const D3D10_TEXTURE2D_DESC desc{kWidth, kHeight, 1, 1, format, {1, 0}, D3D10_USAGE_DEFAULT,
+        D3D10_BIND_RENDER_TARGET | D3D10_BIND_SHADER_RESOURCE, 0, 0};
+    device->CreateTexture2D(&desc, nullptr, &target.texture);
+    device->CreateRenderTargetView(target.texture.Get(), nullptr, &target.target);
+    device->CreateShaderResourceView(target.texture.Get(), nullptr, &target.view);
+    return target;
+}
+
+std::vector<float> Read(ID3D10Texture2D* texture)
+{
+    D3D10_TEXTURE2D_DESC desc{};
+    texture->GetDesc(&desc);
+    desc.Usage = D3D10_USAGE_STAGING;
+    desc.BindFlags = 0;
+    desc.CPUAccessFlags = D3D10_CPU_ACCESS_READ;
+    desc.MiscFlags = 0;
+    ComPtr<ID3D10Texture2D> staging;
+    device->CreateTexture2D(&desc, nullptr, &staging);
+    device->CopyResource(staging.Get(), texture);
+    D3D10_MAPPED_TEXTURE2D mapped{};
+    std::vector<float> values;
+    if (FAILED(staging->Map(0, D3D10_MAP_READ, 0, &mapped)))
+        return values;
+    const UINT channels = desc.Format == DXGI_FORMAT_R32_FLOAT ? 1 : 4;
+    values.resize(static_cast<size_t>(desc.Width) * desc.Height * channels);
+    for (UINT y = 0; y < desc.Height; ++y)
+        std::memcpy(&values[static_cast<size_t>(y) * desc.Width * channels],
+            static_cast<const std::uint8_t*>(mapped.pData) + y * mapped.RowPitch, desc.Width * channels * 4);
+    staging->Unmap(0);
+    return values;
+}
+
+void WriteImage(const std::string& path, const std::vector<float>& rgba)
+{
+    const int rowBytes = (kWidth * 3 + 3) & ~3;
+    const int size = 54 + rowBytes * kHeight;
+    std::vector<std::uint8_t> file(size);
+    auto put = [&](int offset, std::uint32_t value, int bytes) {
+        for (int i = 0; i < bytes; ++i)
+            file[offset + i] = static_cast<std::uint8_t>(value >> (8 * i));
+    };
+    file[0] = 'B', file[1] = 'M';
+    put(2, size, 4), put(10, 54, 4), put(14, 40, 4), put(18, kWidth, 4), put(22, kHeight, 4), put(26, 1, 2), put(28, 24, 2);
+    for (UINT y = 0; y < kHeight; ++y)
+        for (UINT x = 0; x < kWidth; ++x)
+        {
+            const float* p = &rgba[(static_cast<size_t>(kHeight - 1 - y) * kWidth + x) * 4];
+            for (int c = 0; c < 3; ++c)
+            {
+                // ACES filmic fit at a fixed exposure.
+                const float v = std::max(p[2 - c], 0.0f) * 0.6f;
+                const float mapped = std::clamp((v * (2.51f * v + 0.03f)) / (v * (2.43f * v + 0.59f) + 0.14f), 0.0f, 1.0f);
+                file[54 + y * rowBytes + x * 3 + c] = static_cast<std::uint8_t>(std::pow(mapped, 1.0f / 2.2f) * 255.0f + 0.5f);
+            }
+        }
+    std::ofstream(path, std::ios::binary).write(reinterpret_cast<const char*>(file.data()), file.size());
+}
+
+constexpr char kWorldShaders[] = R"(
+cbuffer Camera : register(b0)
+{
+    float4 rows[4];
+    float4 mirror;     // x: 1 to mirror about the plane y = mirror.y.
+    float4 axes[3];    // Lens right, up, forward.
+    float4 lens;       // tan of the half field of view in x and y, target size.
+    float4 sun;
+    float4 sunColor;
+    float4 skyTop;
+    float4 skyHorizon;
+};
+
+struct Land
+{
+    float4 position : SV_Position;
+    float3 color : COLOR0;
+    float height : TEXCOORD0;
+};
+
+Land LandVs(float3 position : POSITION, float3 color : COLOR0)
+{
+    float3 p = position;
+    if (mirror.x > 0.0)
+        p.y = 2.0 * mirror.y - p.y;
+    Land land;
+    land.position = p.x * rows[0] + p.y * rows[1] + p.z * rows[2] + rows[3];
+    land.color = color;
+    land.height = position.y - mirror.y;
+    return land;
+}
+
+float4 LandPs(Land land) : SV_Target
+{
+    if (mirror.x > 0.0 && land.height < 0.0)
+        discard;
+    return float4(land.color, 1.0);
+}
+
+float4 SkyVs(uint id : SV_VertexID) : SV_Position
+{
+    float2 uv = float2((id << 1) & 2, id & 2);
+    return float4(uv * float2(2, -2) + float2(-1, 1), 0, 1);
+}
+
+float3 Sky(float3 ray)
+{
+    float up = saturate(ray.y);
+    float3 color = lerp(skyHorizon.rgb, skyTop.rgb, pow(up, 0.5));
+    float toSun = saturate(dot(ray, sun.xyz));
+    color += sunColor.rgb * (pow(toSun, 600.0) * 20.0 + pow(toSun, 12.0) * 0.25);
+    return ray.y < 0.0 ? skyHorizon.rgb * 0.8 : color;
+}
+
+float4 SkyPs(float4 position : SV_Position) : SV_Target
+{
+    float2 ndc = position.xy / lens.zw * float2(2, -2) + float2(-1, 1);
+    float3 ray = normalize(axes[0].xyz * ndc.x * lens.x + axes[1].xyz * ndc.y * lens.y + axes[2].xyz);
+    if (mirror.x > 0.0)
+        ray.y = -ray.y;
+    return float4(Sky(ray), 0.0);
+}
+
+// Linear distance along the camera axis from the reversed hardware depth.
+Texture2D<float> hardware : register(t0);
+float LinearPs(float4 position : SV_Position) : SV_Target
+{
+    return 1.0 / (hardware.Load(int3(position.xy, 0)) * 2.0 + 2e-5);
+}
+
+float CopyPs(float4 position : SV_Position) : SV_Target
+{
+    return hardware.Load(int3(position.xy, 0));
+}
+
+float4 MaskPs(float4 position : SV_Position) : SV_Target
+{
+    return 1.0;
+}
+)";
+
+/// <summary>Lens constants for the world shaders.</summary>
+std::vector<float> WorldConstants(const Shot& setting, const Lens& camera, bool mirrored, float water)
+{
+    std::vector<float> values;
+    for (auto& row : camera.rows)
+        values.insert(values.end(), row, row + 4);
+    values.insert(values.end(), {mirrored ? 1.0f : 0.0f, water, 0, 0});
+    for (const auto& axis : {camera.right, camera.up, camera.forward})
+        values.insert(values.end(), {axis.x, axis.y, axis.z, 0});
+    values.insert(values.end(), {camera.tanX, camera.tanY, static_cast<float>(kWidth), static_cast<float>(kHeight)});
+    const auto sun = Normalize(setting.sun);
+    values.insert(values.end(), {sun.x, sun.y, sun.z, 0, setting.sunColor.x, setting.sunColor.y, setting.sunColor.z, 0,
+        setting.skyTop.x, setting.skyTop.y, setting.skyTop.z, 0, setting.skyHorizon.x, setting.skyHorizon.y,
+        setting.skyHorizon.z, 0});
+    return values;
+}
+
+struct Pipeline
+{
+    ComPtr<ID3D10VertexShader> landVs, skyVs, waterVs;
+    ComPtr<ID3D10PixelShader> landPs, skyPs, linearPs, copyPs, maskPs, waterPs;
+    ComPtr<ID3D10InputLayout> landLayout, waterLayout;
+    ComPtr<ID3D10DepthStencilState> depthTest, noDepth;
+    ComPtr<ID3D10RasterizerState> raster;
+    ComPtr<ID3D10ShaderResourceView> waveNormals, detailNormals, rippleNormals, foam, caustics;
+    ComPtr<ID3DBlob> waterVsCode;
+};
+
+Pipeline pipeline;
+
+bool CreatePipeline()
+{
+    const auto landVs = Compile(kWorldShaders, "LandVs", "vs_4_0", {});
+    const auto skyVs = Compile(kWorldShaders, "SkyVs", "vs_4_0", {});
+    const auto landPs = Compile(kWorldShaders, "LandPs", "ps_4_0", {});
+    const auto skyPs = Compile(kWorldShaders, "SkyPs", "ps_4_0", {});
+    const auto linearPs = Compile(kWorldShaders, "LinearPs", "ps_4_0", {});
+    const auto maskPs = Compile(kWorldShaders, "MaskPs", "ps_4_0", {});
+    const auto copyPs = Compile(kWorldShaders, "CopyPs", "ps_4_0", {});
+    pipeline.waterVsCode = Compile(graphics::sources::kWater, "VertexMain", "vs_4_0", {{"WATER", "2"}, {"VERTEX", "1"}});
+    const auto waterPs = Compile(graphics::sources::kWater, "main", "ps_4_0", {{"WATER", "2"}});
+    if (!landVs || !skyVs || !landPs || !skyPs || !linearPs || !maskPs || !pipeline.waterVsCode || !waterPs)
+        return false;
+    const D3D10_INPUT_ELEMENT_DESC land[]{{"POSITION", 0, DXGI_FORMAT_R32G32B32_FLOAT, 0, 0, D3D10_INPUT_PER_VERTEX_DATA, 0},
+        {"COLOR", 0, DXGI_FORMAT_R32G32B32_FLOAT, 0, 12, D3D10_INPUT_PER_VERTEX_DATA, 0}};
+    const D3D10_INPUT_ELEMENT_DESC water[]{{"POSITION", 0, DXGI_FORMAT_R32G32_FLOAT, 0, 0, D3D10_INPUT_PER_VERTEX_DATA, 0}};
+    D3D10_DEPTH_STENCIL_DESC depth{};
+    depth.DepthEnable = TRUE;
+    depth.DepthWriteMask = D3D10_DEPTH_WRITE_MASK_ALL;
+    depth.DepthFunc = D3D10_COMPARISON_GREATER_EQUAL;
+    D3D10_DEPTH_STENCIL_DESC none{};
+    D3D10_RASTERIZER_DESC raster{};
+    raster.FillMode = D3D10_FILL_SOLID;
+    raster.CullMode = D3D10_CULL_NONE;
+    raster.DepthClipEnable = TRUE;
+    if (FAILED(device->CreateVertexShader(landVs->GetBufferPointer(), landVs->GetBufferSize(), &pipeline.landVs)) ||
+        FAILED(device->CreateVertexShader(skyVs->GetBufferPointer(), skyVs->GetBufferSize(), &pipeline.skyVs)) ||
+        FAILED(device->CreateVertexShader(pipeline.waterVsCode->GetBufferPointer(), pipeline.waterVsCode->GetBufferSize(),
+            &pipeline.waterVs)) ||
+        FAILED(device->CreatePixelShader(landPs->GetBufferPointer(), landPs->GetBufferSize(), &pipeline.landPs)) ||
+        FAILED(device->CreatePixelShader(skyPs->GetBufferPointer(), skyPs->GetBufferSize(), &pipeline.skyPs)) ||
+        FAILED(device->CreatePixelShader(linearPs->GetBufferPointer(), linearPs->GetBufferSize(), &pipeline.linearPs)) ||
+        FAILED(device->CreatePixelShader(maskPs->GetBufferPointer(), maskPs->GetBufferSize(), &pipeline.maskPs)) ||
+        !copyPs || FAILED(device->CreatePixelShader(copyPs->GetBufferPointer(), copyPs->GetBufferSize(), &pipeline.copyPs)) ||
+        FAILED(device->CreatePixelShader(waterPs->GetBufferPointer(), waterPs->GetBufferSize(), &pipeline.waterPs)) ||
+        FAILED(device->CreateInputLayout(land, 2, landVs->GetBufferPointer(), landVs->GetBufferSize(), &pipeline.landLayout)) ||
+        FAILED(device->CreateInputLayout(water, 1, pipeline.waterVsCode->GetBufferPointer(), pipeline.waterVsCode->GetBufferSize(),
+            &pipeline.waterLayout)) ||
+        FAILED(device->CreateDepthStencilState(&depth, &pipeline.depthTest)) ||
+        FAILED(device->CreateDepthStencilState(&none, &pipeline.noDepth)) ||
+        FAILED(device->CreateRasterizerState(&raster, &pipeline.raster)))
+        return false;
+    // Stand-ins for the game's water textures: small slopes in its normal map units, foam in y, caustics in w.
+    pipeline.waveNormals = Texture([](float u, float v, float* out) {
+        float h, dx, dy;
+        Waves(u, v, 1, h, dx, dy);
+        out[0] = dx * 0.0025f, out[1] = dy * 0.0025f;
+    });
+    pipeline.detailNormals = Texture([](float u, float v, float* out) {
+        float h, dx, dy;
+        Waves(u, v, 2, h, dx, dy);
+        out[0] = dx * 0.08f, out[1] = dy * 0.08f;
+    });
+    pipeline.rippleNormals = Texture([](float u, float v, float* out) {
+        float h, dx, dy;
+        Waves(u, v, 3, h, dx, dy);
+        out[0] = dx * 0.1f, out[1] = dy * 0.1f;
+    });
+    pipeline.foam = Texture([](float u, float v, float* out) {
+        float a, b, dx, dy;
+        Waves(u, v, 4, a, dx, dy);
+        Waves(u * 3.0f, v * 3.0f, 5, b, dx, dy);
+        out[1] = std::clamp(0.5f + a * 0.9f + b * 0.5f, 0.0f, 1.0f);
+    });
+    pipeline.caustics = Texture([](float u, float v, float* out) {
+        float h, dx, dy;
+        Waves(u, v, 6, h, dx, dy);
+        out[3] = std::clamp(0.5f - std::fabs(h) * 1.5f, 0.0f, 1.0f);
+    });
+    return true;
+}
+
+/// <summary>Land mesh over the setting's square, coloured and lit on the CPU.</summary>
+void DrawLand(const Shot& setting)
+{
+    constexpr int kSide = 320;
+    std::vector<float> vertices;
+    vertices.reserve(kSide * kSide * 6);
+    const auto sun = Normalize(setting.sun);
+    const float step = setting.extent * 2.0f / (kSide - 1);
+    for (int j = 0; j < kSide; ++j)
+        for (int i = 0; i < kSide; ++i)
+        {
+            // Denser near the camera: squared spacing from the middle.
+            const float u = (i / float(kSide - 1)) * 2.0f - 1.0f, v = (j / float(kSide - 1)) * 2.0f - 1.0f;
+            const float x = setting.centreX + u * std::fabs(u) * setting.extent;
+            const float z = setting.centreZ + v * std::fabs(v) * setting.extent;
+            const float h = setting.height(x, z);
+            const float e = std::max(step * 0.05f, 0.25f);
+            const Float3 normal = Normalize({setting.height(x - e, z) - setting.height(x + e, z), 2.0f * e,
+                setting.height(x, z - e) - setting.height(x, z + e)});
+            const float slope = 1.0f - normal.y;
+            Float3 albedo = h < 202.5f ? Float3{0.55f, 0.48f, 0.36f} : Float3{0.18f, 0.28f, 0.1f};
+            if (slope > 0.25f)
+                albedo = {0.3f, 0.28f, 0.26f};
+            if (h < 200.0f)
+                albedo = albedo * 0.7f;
+            const float light = std::max(Dot(normal, sun), 0.0f);
+            const Float3 color{albedo.x * (setting.sunColor.x * light * 0.5f + setting.skyHorizon.x * 0.5f),
+                albedo.y * (setting.sunColor.y * light * 0.5f + setting.skyHorizon.y * 0.5f),
+                albedo.z * (setting.sunColor.z * light * 0.5f + setting.skyHorizon.z * 0.5f)};
+            vertices.insert(vertices.end(), {x, h, z, color.x, color.y, color.z});
+        }
+    std::vector<std::uint32_t> indices;
+    for (int j = 0; j + 1 < kSide; ++j)
+        for (int i = 0; i + 1 < kSide; ++i)
+        {
+            const std::uint32_t a = j * kSide + i;
+            indices.insert(indices.end(), {a, a + 1, a + kSide, a + 1, a + kSide + 1, a + kSide});
+        }
+    const D3D10_BUFFER_DESC vbDesc{static_cast<UINT>(vertices.size() * 4), D3D10_USAGE_DEFAULT, D3D10_BIND_VERTEX_BUFFER, 0, 0};
+    const D3D10_BUFFER_DESC ibDesc{static_cast<UINT>(indices.size() * 4), D3D10_USAGE_DEFAULT, D3D10_BIND_INDEX_BUFFER, 0, 0};
+    const D3D10_SUBRESOURCE_DATA vbData{vertices.data(), 0, 0}, ibData{indices.data(), 0, 0};
+    ComPtr<ID3D10Buffer> vb, ib;
+    device->CreateBuffer(&vbDesc, &vbData, &vb);
+    device->CreateBuffer(&ibDesc, &ibData, &ib);
+    const UINT stride = 24, offset = 0;
+    ID3D10Buffer* buffer = vb.Get();
+    device->IASetVertexBuffers(0, 1, &buffer, &stride, &offset);
+    device->IASetIndexBuffer(ib.Get(), DXGI_FORMAT_R32_UINT, 0);
+    device->IASetInputLayout(pipeline.landLayout.Get());
+    device->IASetPrimitiveTopology(D3D10_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+    device->VSSetShader(pipeline.landVs.Get());
+    device->PSSetShader(pipeline.landPs.Get());
+    device->DrawIndexed(static_cast<UINT>(indices.size()), 0, 0);
+}
+
+void DrawSky()
+{
+    device->IASetInputLayout(nullptr);
+    device->IASetPrimitiveTopology(D3D10_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+    device->VSSetShader(pipeline.skyVs.Get());
+    device->PSSetShader(pipeline.skyPs.Get());
+    device->Draw(3, 0);
+}
+
+/// <summary>Everything the water draw needs for one setting.</summary>
+struct Frame
+{
+    Lens camera;
+    Target color, reflection, copy, linear;
+    Target hardware;
+    ComPtr<ID3D10Texture2D> depth;
+    ComPtr<ID3D10DepthStencilView> depthView;
+    ComPtr<ID3D10ShaderResourceView> depthRead, depthCopyView;
+    std::vector<ComPtr<ID3D10Buffer>> vertexConstants, pixelConstants;
+};
+
+constexpr float kWater = 200.0f;
+
+void Bind(UINT slot, ID3D10Buffer* buffer, bool vertex)
+{
+    if (vertex)
+        device->VSSetConstantBuffers(slot, 1, &buffer);
+    else
+        device->PSSetConstantBuffers(slot, 1, &buffer);
+}
+
+/// <summary>Renders the sky and land, the planar reflection and the depth copies, and fills the water constants.</summary>
+Frame Prepare(const Shot& setting)
+{
+    Frame frame;
+    frame.camera = MakeCamera(setting);
+    frame.color = MakeTarget(DXGI_FORMAT_R32G32B32A32_FLOAT);
+    frame.reflection = MakeTarget(DXGI_FORMAT_R32G32B32A32_FLOAT);
+    frame.copy = MakeTarget(DXGI_FORMAT_R32G32B32A32_FLOAT);
+    frame.linear = MakeTarget(DXGI_FORMAT_R32_FLOAT);
+    const D3D10_TEXTURE2D_DESC depthDesc{kWidth, kHeight, 1, 1, DXGI_FORMAT_R32_TYPELESS, {1, 0}, D3D10_USAGE_DEFAULT,
+        D3D10_BIND_DEPTH_STENCIL | D3D10_BIND_SHADER_RESOURCE, 0, 0};
+    device->CreateTexture2D(&depthDesc, nullptr, &frame.depth);
+    D3D10_DEPTH_STENCIL_VIEW_DESC dsv{};
+    dsv.Format = DXGI_FORMAT_D32_FLOAT;
+    dsv.ViewDimension = D3D10_DSV_DIMENSION_TEXTURE2D;
+    device->CreateDepthStencilView(frame.depth.Get(), &dsv, &frame.depthView);
+    D3D10_SHADER_RESOURCE_VIEW_DESC srv{};
+    srv.Format = DXGI_FORMAT_R32_FLOAT;
+    srv.ViewDimension = D3D10_SRV_DIMENSION_TEXTURE2D;
+    srv.Texture2D.MipLevels = 1;
+    device->CreateShaderResourceView(frame.depth.Get(), &srv, &frame.depthRead);
+    frame.hardware = MakeTarget(DXGI_FORMAT_R32_FLOAT);
+    frame.depthCopyView = frame.hardware.view;
+
+    const D3D10_VIEWPORT viewport{0, 0, kWidth, kHeight, 0.0f, 1.0f};
+    device->RSSetViewports(1, &viewport);
+    device->RSSetState(pipeline.raster.Get());
+    ID3D10SamplerState* samplers[16];
+    for (int i = 0; i < 16; ++i)
+        samplers[i] = (i == 1 || i == 5 || i == 7) ? clamp.Get() : wrap.Get();
+    device->PSSetSamplers(0, 16, samplers);
+    device->VSSetSamplers(0, 16, samplers);
+    const float black[4]{};
+    for (bool mirrored : {true, false})
+    {
+        auto& target = mirrored ? frame.reflection : frame.color;
+        ID3D10RenderTargetView* rtv = target.target.Get();
+        device->ClearRenderTargetView(rtv, black);
+        device->ClearDepthStencilView(frame.depthView.Get(), D3D10_CLEAR_DEPTH, 0.0f, 0);
+        device->OMSetRenderTargets(1, &rtv, frame.depthView.Get());
+        device->OMSetDepthStencilState(pipeline.depthTest.Get(), 0);
+        const auto world = Constants(WorldConstants(setting, frame.camera, mirrored, kWater));
+        Bind(0, world.Get(), true);
+        Bind(0, world.Get(), false);
+        DrawSky();
+        DrawLand(setting);
+    }
+    device->OMSetRenderTargets(0, nullptr, nullptr);
+    device->CopyResource(frame.copy.texture.Get(), frame.color.texture.Get());
+    // The hardware depth copy the water reads, and linear depth for the scene filters.
+    device->OMSetDepthStencilState(pipeline.noDepth.Get(), 0);
+    device->IASetInputLayout(nullptr);
+    device->VSSetShader(pipeline.skyVs.Get());
+    ID3D10ShaderResourceView* hardware = frame.depthRead.Get();
+    device->PSSetShaderResources(0, 1, &hardware);
+    for (const auto& [target, shader] : {std::pair{frame.hardware.target.Get(), pipeline.copyPs.Get()},
+             std::pair{frame.linear.target.Get(), pipeline.linearPs.Get()}})
+    {
+        ID3D10RenderTargetView* rtv = target;
+        device->OMSetRenderTargets(1, &rtv, nullptr);
+        device->PSSetShader(shader);
+        device->Draw(3, 0);
+    }
+    ID3D10ShaderResourceView* noView{};
+    device->PSSetShaderResources(0, 1, &noView);
+    device->OMSetRenderTargets(0, nullptr, nullptr);
+
+    // Water constants in the game's layouts.
+    const auto& c = frame.camera;
+    const auto sun = Normalize(setting.sun);
+    std::vector<float> vertexGlobals(14 * 4);
+    for (int i = 0; i < 4; ++i)
+        std::copy(c.rows[i], c.rows[i] + 4, &vertexGlobals[i * 4]);
+    vertexGlobals[16] = setting.camera.x, vertexGlobals[17] = setting.camera.y, vertexGlobals[18] = setting.camera.z;
+    std::vector<float> mirror{sun.x, sun.y, sun.z, 0};
+    for (int i = 0; i < 4; ++i)
+    {
+        // Rows for world x, y (up), z and 1 map to the projected reflection coordinates.
+        const float* r = c.rows[i];
+        mirror.insert(mirror.end(), {0.5f * r[0] + 0.5f * r[3], -0.5f * r[1] + 0.5f * r[3], 0.0f, r[3]});
+    }
+    const std::vector<float> vertexWaves{setting.camera.x, setting.camera.z, setting.camera.y, 1.0f / 40.0f, 0, 1, 0, 0,
+        -0.01f, 1, 0, 0.05f, 0, 0, 0, 0};
+    const std::vector<float> world{1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, kWater};
+    std::vector<float> globals{0, 30, 28.14345f, 1, 2.165606f, 2.454581f, 2.243836f, 1.99998f, 1, 1, 1, -5.0001E-06f,
+        setting.sunColor.x, setting.sunColor.y, setting.sunColor.z, 1, -sun.x, -sun.y, -sun.z, 1, setting.camera.x,
+        setting.camera.y, setting.camera.z, 1, -0.6829226f, 0.09611977f, 0.7241393f, 1, 12196, 244.7525f, -9180, 0, 0.25f,
+        64, 1.0f / kWidth, 1.0f / kHeight, 1, 0, 0.9f, 0.1f, setting.skyHorizon.x * 0.05f, setting.skyHorizon.y * 0.05f,
+        setting.skyHorizon.z * 0.05f, 0.15f, 0.5674564f, 0.4832467f, 0.2929851f, 1, 0.5707276f, 0.5737008f, 0.3354715f,
+        0.0004882812f, 0.01266372f, 0.2697079f, 0.6277983f, 0.001f, 0.01517524f, 0.09387587f, 0.124741f, 0.3f};
+    const float spec = 4.1556f / std::max(setting.sunColor.y, 1e-3f);
+    std::vector<float> material{setting.sunColor.x * spec * 0.2f, setting.sunColor.y * spec * 0.2f,
+        setting.sunColor.z * spec * 0.2f, 256, 2, 2E-05f, 0.24f, 0.045f, sun.x, sun.y, sun.z, 0};
+    for (int i = 0; i < 4; ++i)
+        material.insert(material.end(), c.inverse[i], c.inverse[i] + 4);
+    const std::vector<float> pixelWaves{0.019531f, 1, -1.6184f, -1.2138f, -0.010526f, 1.0526f, 0.05f, 0.025f, 0, 0.0097656f,
+        0.0036316f, 0};
+    graphics::ocean::Sea sea;
+    // Settle the wind: the sea eases to it over 20 s.
+    for (double t = setting.time - 120.0; t <= setting.time; t += 0.5)
+        sea.Update(t, {setting.wind, {0.8f, 0.6f}, setting.rain, setting.snow});
+    graphics::ocean::Constants ocean;
+    sea.Fill(ocean);
+    const auto materialBuffer = Constants(material);
+    const auto oceanBuffer = Constants(&ocean, sizeof(ocean));
+    frame.vertexConstants = {Constants(vertexGlobals), Constants(mirror), Constants(vertexWaves), Constants(world),
+        materialBuffer, Constants(std::vector<float>(4)), oceanBuffer};
+    frame.pixelConstants = {Constants(globals), materialBuffer, Constants(pixelWaves), nullptr, nullptr,
+        Constants(std::vector<float>(68)), oceanBuffer};
+    return frame;
+}
+
+void BindWater(Frame& frame)
+{
+    for (UINT i = 0; i < frame.vertexConstants.size(); ++i)
+        Bind(i, frame.vertexConstants[i].Get(), true);
+    for (UINT i = 0; i < frame.pixelConstants.size(); ++i)
+        Bind(i, frame.pixelConstants[i].Get(), false);
+    ID3D10ShaderResourceView* zero{};
+    ID3D10ShaderResourceView* vertexViews[8]{zero, zero, zero, zero, zero, zero, zero, frame.depthCopyView.Get()};
+    device->VSSetShaderResources(0, 8, vertexViews);
+    ID3D10ShaderResourceView* pixelViews[12]{nullptr, frame.reflection.view.Get(), pipeline.caustics.Get(), nullptr, nullptr,
+        frame.copy.view.Get(), pipeline.foam.Get(), frame.depthCopyView.Get(), nullptr, pipeline.waveNormals.Get(),
+        pipeline.detailNormals.Get(), pipeline.rippleNormals.Get()};
+    device->PSSetShaderResources(0, 12, pixelViews);
+}
+
+void UnbindViews()
+{
+    ID3D10ShaderResourceView* none[12]{};
+    device->VSSetShaderResources(0, 12, none);
+    device->PSSetShaderResources(0, 12, none);
+}
+
+/// <summary>Grid of water vertices around the camera, dense near it and reaching kReach metres.</summary>
+void DrawWaterGrid(const Shot& setting)
+{
+    constexpr int kSide = 512;
+    constexpr float kReach = 6000.0f;
+    static ComPtr<ID3D10Buffer> vb, ib;
+    static UINT indexCount{};
+    static Float3 builtAt{1e9f, 0, 0};
+    if (!vb || builtAt.x != setting.camera.x || builtAt.z != setting.camera.z)
+    {
+        builtAt = setting.camera;
+        std::vector<float> vertices;
+        for (int j = 0; j < kSide; ++j)
+            for (int i = 0; i < kSide; ++i)
+            {
+                const float u = (i / float(kSide - 1)) * 2.0f - 1.0f, v = (j / float(kSide - 1)) * 2.0f - 1.0f;
+                vertices.push_back(setting.camera.x + u * u * u * u * u * kReach * 0.5f + u * 60.0f);
+                vertices.push_back(setting.camera.z + v * v * v * v * v * kReach * 0.5f + v * 60.0f);
+            }
+        std::vector<std::uint32_t> indices;
+        for (int j = 0; j + 1 < kSide; ++j)
+            for (int i = 0; i + 1 < kSide; ++i)
+            {
+                const std::uint32_t a = j * kSide + i;
+                indices.insert(indices.end(), {a, a + 1, a + kSide, a + 1, a + kSide + 1, a + kSide});
+            }
+        indexCount = static_cast<UINT>(indices.size());
+        const D3D10_BUFFER_DESC vbDesc{static_cast<UINT>(vertices.size() * 4), D3D10_USAGE_DEFAULT, D3D10_BIND_VERTEX_BUFFER, 0, 0};
+        const D3D10_BUFFER_DESC ibDesc{static_cast<UINT>(indices.size() * 4), D3D10_USAGE_DEFAULT, D3D10_BIND_INDEX_BUFFER, 0, 0};
+        const D3D10_SUBRESOURCE_DATA vbData{vertices.data(), 0, 0}, ibData{indices.data(), 0, 0};
+        vb.Reset();
+        ib.Reset();
+        device->CreateBuffer(&vbDesc, &vbData, &vb);
+        device->CreateBuffer(&ibDesc, &ibData, &ib);
+    }
+    const UINT stride = 8, offset = 0;
+    ID3D10Buffer* buffer = vb.Get();
+    device->IASetVertexBuffers(0, 1, &buffer, &stride, &offset);
+    device->IASetIndexBuffer(ib.Get(), DXGI_FORMAT_R32_UINT, 0);
+    device->IASetInputLayout(pipeline.waterLayout.Get());
+    device->IASetPrimitiveTopology(D3D10_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+    device->DrawIndexed(indexCount, 0, 0);
+}
+
+/// <summary>Draws the water over the frame's colour, or a mask of where it draws.</summary>
+std::vector<float> DrawWater(const Shot& setting, Frame& frame, bool mask)
+{
+    Target target = mask ? MakeTarget(DXGI_FORMAT_R32G32B32A32_FLOAT) : frame.color;
+    Target second = MakeTarget(DXGI_FORMAT_R32G32B32A32_FLOAT);
+    const float black[4]{};
+    if (mask)
+        device->ClearRenderTargetView(target.target.Get(), black);
+    ID3D10RenderTargetView* targets[2]{target.target.Get(), second.target.Get()};
+    device->OMSetRenderTargets(2, targets, frame.depthView.Get());
+    device->OMSetDepthStencilState(pipeline.depthTest.Get(), 0);
+    BindWater(frame);
+    device->VSSetShader(pipeline.waterVs.Get());
+    device->PSSetShader(mask ? pipeline.maskPs.Get() : pipeline.waterPs.Get());
+    DrawWaterGrid(setting);
+    device->OMSetRenderTargets(0, nullptr, nullptr);
+    UnbindViews();
+    return Read(target.texture.Get());
+}
+
+float Luma(const float* p)
+{
+    return 0.2126f * p[0] + 0.7152f * p[1] + 0.0722f * p[2];
+}
+
+/// <summary>Runs rest points through the water vertex shader and returns TEXCOORD3, 6 and 7 per point.</summary>
+std::vector<float> WaterVertices(Frame& frame, const std::vector<float>& points)
+{
+    const D3D10_SO_DECLARATION_ENTRY outputs[]{{"TEXCOORD", 3, 0, 4, 0}, {"TEXCOORD", 6, 0, 4, 0}, {"TEXCOORD", 7, 0, 4, 0}};
+    ComPtr<ID3D10GeometryShader> streamOut;
+    const UINT bytes = static_cast<UINT>(points.size() / 2 * 48);
+    const D3D10_BUFFER_DESC soDesc{bytes, D3D10_USAGE_DEFAULT, D3D10_BIND_STREAM_OUTPUT, 0, 0};
+    const D3D10_BUFFER_DESC vbDesc{static_cast<UINT>(points.size() * 4), D3D10_USAGE_DEFAULT, D3D10_BIND_VERTEX_BUFFER, 0, 0};
+    const D3D10_SUBRESOURCE_DATA vbData{points.data(), 0, 0};
+    ComPtr<ID3D10Buffer> so, vb, staging;
+    const D3D10_BUFFER_DESC stagingDesc{bytes, D3D10_USAGE_STAGING, 0, D3D10_CPU_ACCESS_READ, 0};
+    if (FAILED(device->CreateGeometryShaderWithStreamOutput(pipeline.waterVsCode->GetBufferPointer(),
+            pipeline.waterVsCode->GetBufferSize(), outputs, 3, 48, &streamOut)) ||
+        FAILED(device->CreateBuffer(&soDesc, nullptr, &so)) || FAILED(device->CreateBuffer(&vbDesc, &vbData, &vb)) ||
+        FAILED(device->CreateBuffer(&stagingDesc, nullptr, &staging)))
+        return {};
+    BindWater(frame);
+    const UINT stride = 8, offset = 0;
+    ID3D10Buffer* buffer = vb.Get();
+    device->IASetVertexBuffers(0, 1, &buffer, &stride, &offset);
+    device->IASetInputLayout(pipeline.waterLayout.Get());
+    device->IASetPrimitiveTopology(D3D10_PRIMITIVE_TOPOLOGY_POINTLIST);
+    device->VSSetShader(pipeline.waterVs.Get());
+    device->GSSetShader(streamOut.Get());
+    device->PSSetShader(nullptr);
+    ID3D10Buffer* target = so.Get();
+    device->SOSetTargets(1, &target, &offset);
+    device->Draw(static_cast<UINT>(points.size() / 2), 0);
+    ID3D10Buffer* none{};
+    device->SOSetTargets(1, &none, &offset);
+    device->GSSetShader(nullptr);
+    UnbindViews();
+    device->CopyResource(staging.Get(), so.Get());
+    std::vector<float> values(bytes / 4);
+    void* data{};
+    if (SUCCEEDED(staging->Map(D3D10_MAP_READ, 0, &data)))
+    {
+        std::memcpy(values.data(), data, bytes);
+        staging->Unmap();
+    }
+    return values;
+}
+
+float Noise(float x, float z)
+{
+    return std::sin(x * 0.05f + std::sin(z * 0.031f) * 2.0f) * std::sin(z * 0.043f + 1.3f) * 0.5f +
+        std::sin(x * 0.13f + z * 0.11f) * 0.25f;
+}
+
+const Float3 kSunColor{5.47f, 5.05f, 4.05f}, kSkyTop{0.25f, 0.45f, 0.85f}, kSkyHorizon{0.8f, 0.88f, 0.95f};
+
+// Open sea with an island on the horizon, looking towards a low sun.
+Shot Calm()
+{
+    return {"calm-sea", {0, 207, 0}, {0, -0.07f, 1}, 55, {0.15f, 0.22f, 1}, kSunColor, kSkyTop, kSkyHorizon, 4.0f, 0, 0, 0,
+        100.0, [](float x, float z) {
+            const float island = 140.0f * std::exp(-((x - 400) * (x - 400) + (z - 3200) * (z - 3200)) / (500.0f * 500.0f));
+            return 150.0f + island + Noise(x, z) * 4.0f;
+        }, 0, 2500, 3200};
+}
+
+Shot Storm()
+{
+    auto setting = Calm();
+    setting.name = "storm-sea";
+    setting.camera = {0, 214, 0};
+    setting.wind = 18.0f;
+    setting.rain = 0.7f;
+    setting.sunColor = {1.6f, 1.6f, 1.7f};
+    setting.skyTop = {0.32f, 0.35f, 0.4f};
+    setting.skyHorizon = {0.45f, 0.48f, 0.52f};
+    setting.sun = {0.4f, 0.5f, 1.0f};
+    return setting;
+}
+
+// Signed distance seawards from a coastline running across the view at an angle.
+float Seawards(float x, float z)
+{
+    return (120.0f + 0.35f * x - z) / std::sqrt(1.0f + 0.35f * 0.35f);
+}
+
+// Beach shelving into the sea, from the sand looking out.
+Shot Shore()
+{
+    return {"shoreline", {-10, 205.5f, 132}, {0.25f, -0.22f, -1}, 60, {0.6f, 0.5f, -0.3f}, kSunColor, kSkyTop, kSkyHorizon,
+        7.0f, 0, 0, 0, 100.0, [](float x, float z) {
+            const float s = Seawards(x, z);
+            return std::max(200.0f - 0.12f * s - 0.0015f * s * s * (s > 0 ? 1.0f : 0.0f), 150.0f) + Noise(x, z) * 0.4f;
+        }, 0, 0, 1500};
+}
+
+// A river channel 40 m wide between grassy banks, running away from the camera.
+Shot River()
+{
+    return {"river", {4, 211, 2530}, {0.0f, -0.22f, 1}, 60, {-0.5f, 0.6f, 0.4f}, kSunColor, kSkyTop, kSkyHorizon, 6.0f, 0,
+        0, 0, 100.0, [](float x, float z) {
+            const float wander = 12.0f * std::sin(z * 0.006f);
+            const float across = std::fabs(x - wander);
+            const float t = std::clamp((across - 14.0f) / 14.0f, 0.0f, 1.0f);
+            return 196.5f + 10.0f * t * t * (3.0f - 2.0f * t) + Noise(x, z) * (0.3f + t);
+        }, 0, 3000, 1200};
+}
+
+// Close over the water in heavy rain.
+Shot Rain()
+{
+    auto setting = Storm();
+    setting.name = "rain-on-water";
+    setting.camera = {0, 203, 0};
+    setting.forward = {0, -0.45f, 1};
+    setting.wind = 6.0f;
+    setting.rain = 1.0f;
+    return setting;
+}
+
+/// <summary>At equal distance from the camera, waves over the deepest water are taller than over the shallowest.</summary>
+/// <remarks>Compares the RMS height over 24 s of the six shallowest and six deepest of 24 points 40 m away.</remarks>
+int OffshoreTaller()
+{
+    // Look along the coast, so the ring runs from the shallows beside the beach out to deeper water.
+    auto setting = Shore();
+    setting.forward = {1.0f, -0.25f, -0.45f};
+    constexpr int kPoints = 24, kGroup = 6;
+    constexpr float kDistance = 30.0f;
+    float squares[kPoints]{}, depth[kPoints]{};
+    int samples = 0;
+    std::vector<float> points;
+    for (int i = 0; i < kPoints; ++i)
+    {
+        const float angle = 0.45f + 1.4f * i / (kPoints - 1);
+        points.insert(points.end(), {setting.camera.x + kDistance * std::sin(angle), setting.camera.z - kDistance * std::cos(angle)});
+    }
+    for (double time = 100.0; time < 124.0; time += 0.3, ++samples)
+    {
+        setting.time = time;
+        auto frame = Prepare(setting);
+        const auto out = WaterVertices(frame, points);
+        if (out.size() < kPoints * 12)
+            return 1;
+        for (int i = 0; i < kPoints; ++i)
+        {
+            squares[i] += out[i * 12 + 1] * out[i * 12 + 1];
+            depth[i] = out[i * 12 + 7];
+        }
+    }
+    std::vector<int> order(kPoints);
+    for (int i = 0; i < kPoints; ++i)
+        order[i] = i;
+    std::sort(order.begin(), order.end(), [&](int a, int b) { return depth[a] < depth[b]; });
+    float shallow[2]{}, deep[2]{};
+    for (int i = 0; i < kGroup; ++i)
+    {
+        shallow[0] += std::sqrt(squares[order[i]] / samples) / kGroup, shallow[1] += depth[order[i]] / kGroup;
+        deep[0] += std::sqrt(squares[order[kPoints - 1 - i]] / samples) / kGroup, deep[1] += depth[order[kPoints - 1 - i]] / kGroup;
+    }
+    std::printf("  Waves %.0f m away: RMS height %.3f m over %.1f m of water, %.3f m over %.1f m.\n", kDistance, shallow[0],
+        shallow[1], deep[0], deep[1]);
+    return deep[1] > shallow[1] + 2.0f && deep[0] > 1.25f * shallow[0] ? 0 : 1;
+}
+
+/// <summary>Near the camera, nearly every water pixel touching the beach is foam.</summary>
+int FoamAtWaterline(const char* folder)
+{
+    const auto setting = Shore();
+    auto frame = Prepare(setting);
+    const auto linear = Read(frame.linear.texture.Get());
+    const auto mask = DrawWater(setting, frame, true);
+    const auto image = DrawWater(setting, frame, false);
+    // A water pixel on the beach line is foam when it is at least as bright as the water 20 rows further out and close
+    // to the brightness of the sand beside it: no dark gap between the foam and the beach.
+    int edges = 0, foamy = 0;
+    for (UINT y = 21; y + 1 < kHeight; ++y)
+        for (UINT x = 1; x + 1 < kWidth; ++x)
+        {
+            const size_t i = static_cast<size_t>(y) * kWidth + x;
+            if (mask[i * 4] < 0.5f || mask[(i - 20 * kWidth) * 4] < 0.5f)
+                continue;
+            size_t sand = 0;
+            for (const size_t j : {i - 1, i + 1, i + kWidth})
+                sand = mask[j * 4] < 0.5f && linear[j] < 150.0f ? j : sand;
+            if (!sand)
+                continue;
+            ++edges;
+            const float line = Luma(&image[i * 4]), open = Luma(&image[(i - 20 * kWidth) * 4]), beach = Luma(&image[sand * 4]);
+            foamy += line >= open && line > beach * 0.85f;
+        }
+    std::printf("  %d of %d water pixels on the beach line are foam.\n", foamy, edges);
+    if (folder)
+        WriteImage(std::string(folder) + "/water-shoreline.bmp", image);
+    return edges > 200 && foamy >= edges * 0.8 ? 0 : 1;
+}
+
+/// <summary>River vertices flow along the channel, away from the map's middle; open sea has no channel.</summary>
+int RiverFlows()
+{
+    auto setting = River();
+    auto frame = Prepare(setting);
+    std::vector<float> points{-0.0f + 12.0f * std::sin(2640 * 0.006f), 2640.0f, 12.0f * std::sin(2700 * 0.006f), 2700.0f};
+    const auto river = WaterVertices(frame, points);
+    auto sea = Shore();
+    auto seaFrame = Prepare(sea);
+    const auto open = WaterVertices(seaFrame, {0.0f, 60.0f});
+    if (river.size() < 24 || open.size() < 12)
+        return 1;
+    bool along = true;
+    for (int i = 0; i < 2; ++i)
+    {
+        const float* r = &river[i * 12 + 4];
+        const float channel = std::sqrt(r[0] * r[0] + r[1] * r[1]);
+        std::printf("  River point %d: flow %.2f, %.2f with channel share %.2f over %.1f m of water.\n", i, r[0] / channel,
+            r[1] / channel, channel, r[3]);
+        along &= channel > 0.5f && r[1] / channel > 0.9f;
+    }
+    const float seaChannel = std::sqrt(open[4] * open[4] + open[5] * open[5]);
+    std::printf("  Open sea channel share %.2f.\n", seaChannel);
+    return along && seaChannel < 0.1f ? 0 : 1;
+}
+
+int RenderWater(const Shot& setting, const char* folder)
+{
+    auto frame = Prepare(setting);
+    const auto image = DrawWater(setting, frame, false);
+    if (image.empty())
+        return 1;
+    if (folder)
+        WriteImage(std::string(folder) + "/water-" + setting.name + ".bmp", image);
+    return 0;
+}
+}
+
+int main(int argc, char** argv)
+{
+    const char* folder = argc > 1 ? argv[1] : nullptr;
+    if (FAILED(D3D10CreateDevice1(nullptr, D3D10_DRIVER_TYPE_WARP, nullptr, 0, D3D10_FEATURE_LEVEL_10_0,
+            D3D10_1_SDK_VERSION, &device)))
+        return 2;
+    D3D10_SAMPLER_DESC sampler{};
+    sampler.Filter = D3D10_FILTER_MIN_MAG_MIP_LINEAR;
+    sampler.AddressU = sampler.AddressV = sampler.AddressW = D3D10_TEXTURE_ADDRESS_WRAP;
+    sampler.MaxLOD = D3D10_FLOAT32_MAX;
+    device->CreateSamplerState(&sampler, &wrap);
+    sampler.AddressU = sampler.AddressV = sampler.AddressW = D3D10_TEXTURE_ADDRESS_CLAMP;
+    device->CreateSamplerState(&sampler, &clamp);
+    if (!CreatePipeline())
+        return 3;
+    int failures = 0;
+    failures += OffshoreTaller();
+    failures += FoamAtWaterline(folder);
+    failures += RiverFlows();
+    for (const auto& setting : {Calm(), Storm(), River(), Rain()})
+        failures += RenderWater(setting, folder);
+    std::printf(failures ? "Showcase failed.\n" : "Water and precipitation behave.\n");
+    return failures ? 1 : 0;
+}

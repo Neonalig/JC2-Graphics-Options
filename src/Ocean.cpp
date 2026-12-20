@@ -16,6 +16,8 @@ constexpr float kLongest = 240.0f, kShortest = 1.8f;
 constexpr float kHeightScale = 0.6f;
 // Calm seas still roll with a little swell, as from a distant storm.
 constexpr float kCalmWind = 3.5f;
+// Seas between islands are fetch limited: the dominant waves stop lengthening above this wind, and grow steeper.
+constexpr float kFetchWind = 9.0f;
 constexpr float kEaseSeconds = 20.0f;
 constexpr float kTurnDegrees = 40.0f;
 
@@ -95,7 +97,7 @@ void Sea::Fill(Constants& constants) const
     constants.weather[2] = static_cast<float>(std::fmod(time, kClockPeriod));
     constants.weather[3] = 0.5f + 0.4f * storm;
     // Pierson-Moskowitz spectrum: energy per band, then scaled to the significant height.
-    const float peak = 0.877f * kGravity / speed;
+    const float peak = 0.877f * kGravity / std::min(speed, kFetchWind);
     float amplitude[kWaves]{}, energy = 0.0f;
     for (int i = 0; i < kWaves; ++i)
     {

@@ -144,7 +144,7 @@ Sea Ocean(float2 position, float depth, float still, float size)
 // NVIDIA water surface, nvwatershader_lod0, pixel shader by default and vertex shader with VERTEX 1. WATER 0 compiles
 // the stock pair. 1 is a new surface: the vertex shader moves the grid by the sea in ocean::Constants at b6, shrinking
 // the waves over the water depth it reads from the hardware depth copy at t7 and the depth terms of the pixel
-// shader's material bound at b4, and finds river channels from the banks around each vertex. The pixel shader lights
+// shader's material bound at b4 and probed around each vertex, and finds river channels from the banks around it. The pixel shader lights
 // it with GGX sun specular, Schlick fresnel and roughness from the weather and the waves lost to distance, absorbs
 // and scatters light through the water depth, lights thin crests from behind, rings rain drops, runs flowing ripples
 // along rivers, and draws whitecaps, shore foam that washes in from the waterline and the wake in the Wake constants
@@ -208,47 +208,50 @@ float BedDepth(float3 p, out bool seen)
     return (scene - surface) * max(waves[0].z - p.z, 0.5) / max(surface, 1e-3);
 }
 
-// Water depth below a rest point, or the deepest water beside it where something stands in front.
-float DepthBelow(float3 p)
+// The water around a rest point, from probes on three rings in eight directions. Returns the water depth below the
+// point: the depth read along the view, bounded by each probe's depth plus a steep sea bed's drop over the distance,
+// which keeps shallows shallow where the view skims a shelving beach. river receives the flow direction along a channel
+// with banks on both sides of the inner or middle ring, and the channel share. Rivers run away from the middle of the map,
+// towards the coast.
+float Surroundings(float3 p, float distance, out float3 river)
 {
+    static const float kRings[3] = {8.0, 25.0, 60.0};
+    static const float kBedSlope = 0.15;
     bool seen;
     float depth = BedDepth(p, seen);
-    [branch]
-    if (depth < 0.0)
-    {
-        [unroll]
-        for (int i = 0; i < 4; ++i)
-        {
-            float2 side = float2(i == 0 ? 6.0 : i == 1 ? -6.0 : 0.0, i == 2 ? 6.0 : i == 3 ? -6.0 : 0.0);
-            depth = max(depth, BedDepth(p + float3(side, 0.0), seen));
-        }
-    }
-    return clamp(depth, 0.0, 200.0);
-}
-
-// River channel at a rest point: banks within kBank on both sides along any of four axes. Returns the flow direction
-// along the channel and the channel share. Rivers run away from the middle of the map, towards the coast.
-float3 River(float3 p, float distance)
-{
-    static const float kBank = 30.0;
-    static const float2 kAxes[4] = {float2(1.0, 0.0), float2(0.7071, 0.7071), float2(0.0, 1.0), float2(-0.7071, 0.7071)};
+    float bound = 200.0;
     float2 doubled = 0;
     float channel = 0;
     [unroll]
-    for (int i = 0; i < 4; ++i)
+    for (int ring = 0; ring < 3; ++ring)
     {
-        bool seenA, seenB;
-        float a = BedDepth(p + float3(kAxes[i] * kBank, 0.0), seenA);
-        float b = BedDepth(p - float3(kAxes[i] * kBank, 0.0), seenB);
-        float banks = (seenA ? saturate(1.0 - a / 0.6) : 0.0) * (seenB ? saturate(1.0 - b / 0.6) : 0.0);
-        float2 along = float2(-kAxes[i].y, kAxes[i].x);
-        doubled += float2(along.x * along.x - along.y * along.y, 2.0 * along.x * along.y) * banks;
-        channel = max(channel, banks);
+        float land[8];
+        [unroll]
+        for (int i = 0; i < 8; ++i)
+        {
+            float angle = i * 0.7853982;
+            float probe = BedDepth(p + float3(cos(angle), sin(angle), 0.0) * kRings[ring], seen);
+            bound = seen ? min(bound, max(probe, 0.0) + kBedSlope * kRings[ring]) : bound;
+            land[i] = seen ? saturate(1.0 - probe / 0.6) : 0.0;
+        }
+        if (ring < 2)
+        {
+            [unroll]
+            for (int j = 0; j < 4; ++j)
+            {
+                float banks = land[j] * land[j + 4];
+                float angle = j * 0.7853982 + 1.5707963;
+                doubled += float2(cos(2.0 * angle), sin(2.0 * angle)) * banks;
+                channel = max(channel, banks);
+            }
+        }
     }
     float angle = 0.5 * atan2(doubled.y, doubled.x + 1e-6);
     float2 flow = float2(cos(angle), sin(angle));
     flow *= dot(flow, p.xy) < 0.0 ? -1.0 : 1.0;
-    return float3(flow, channel * saturate((800.0 - distance) / 200.0));
+    river = float3(flow, channel * saturate((800.0 - distance) / 200.0));
+    // Something standing in front of the point hides it: the probes beside it carry the depth.
+    return clamp(depth < 0.0 ? bound : min(depth, bound), 0.0, 200.0);
 }
 #endif
 
@@ -275,8 +278,8 @@ Surface VertexMain(float4 vertex : POSITION)
 #if WATER >= 1
     float3 rest = p;
     float far = length(waves[0].xy - p.xy);
-    float depth = DepthBelow(rest);
-    float3 river = River(rest, far);
+    float3 river;
+    float depth = Surroundings(rest, far, river);
     float lake = saturate((rest.z - kSeaLevel - 2.0) / 3.0);
     float still = max(river.z, lake);
     // The grid coarsens with distance; past 2 km the waves ease to half height so the horizon stays calm.
@@ -463,6 +466,17 @@ float2 RainRings(float2 position, float rain, float clock)
     }
     return slope;
 }
+
+// The game's wave and ripple normal textures at a wave and ripple coordinate, blended as the stock shader does.
+float2 Detail(float2 waveUv, float2 rippleUv, float waveWeight)
+{
+    float2 wave = waves[1].w * detailNormals.Sample(detailSampler, waveUv * waves[1].z + waves[2].x).xy +
+        waveNormals.Sample(waveSampler, waveUv).xy;
+    float2 ripple = rippleNormals.Sample(rippleSampler, rippleUv * 0.59 + waves[0].zw).xy * 0.42227;
+    ripple = rippleNormals.Sample(rippleSampler, rippleUv * 1.12 + waves[0].zw).xy * 0.36948 + ripple;
+    ripple = rippleNormals.Sample(rippleSampler, rippleUv * 0.23 + waves[0].zw).xy * 0.58062 + ripple;
+    return waveWeight * (wave - ripple * waves[2].y) + ripple * waves[2].y;
+}
 #endif
 
 #if WATER >= 2
@@ -547,25 +561,20 @@ Output main(Surface input)
     float reach = waves[1].x * length(input.view.xy) + waves[1].y;
     float waveWeight = min(max(reach * (reach * reach), 0.0), 0.8);
     float2 waveUv = (waveWeight > 0.0 ? 1.0 : 0.0) * input.uv;
-    float2 wave = waves[1].w * detailNormals.Sample(detailSampler, waveUv * waves[1].z + waves[2].x).xy +
-        waveNormals.Sample(waveSampler, waveUv).xy;
-    float2 rippleUv = input.uv * waves[0].y;
-    float2 ripple = rippleNormals.Sample(rippleSampler, rippleUv * 0.59 + waves[0].zw).xy * 0.42227;
-    ripple = rippleNormals.Sample(rippleSampler, rippleUv * 1.12 + waves[0].zw).xy * 0.36948 + ripple;
-    ripple = rippleNormals.Sample(rippleSampler, rippleUv * 0.23 + waves[0].zw).xy * 0.58062 + ripple;
-    float2 detail = (waveWeight * (wave - ripple * waves[2].y) + ripple * waves[2].y) * lerp(0.7, 1.4, storm);
-    // Rivers: ripples carried along the channel, two phases half a cycle apart so the stretch never shows.
+    float2 detail = Detail(waveUv, input.uv * waves[0].y, waveWeight);
+    // Rivers carry the same ripples along the channel, two phases half a cycle apart so the stretch never shows.
     [branch]
     if (channel > 0.01)
     {
-        float cycle = clock * 0.25;
-        float2 flowA = rippleNormals.Sample(rippleSampler, input.foamUv.xy * 0.17 - flow * frac(cycle) * 6.0).xy +
-            waveNormals.Sample(waveSampler, input.foamUv.xy * 0.045 - flow * frac(cycle) * 1.5).xy;
-        float2 flowB = rippleNormals.Sample(rippleSampler, input.foamUv.xy * 0.17 - flow * frac(cycle + 0.5) * 6.0 + 0.5).xy +
-            waveNormals.Sample(waveSampler, input.foamUv.xy * 0.045 - flow * frac(cycle + 0.5) * 1.5 + 0.5).xy;
-        float blendA = abs(1.0 - 2.0 * frac(cycle));
-        detail = lerp(detail, (flowA * (1.0 - blendA) + flowB * blendA) * 0.8, channel);
+        float metre = length(ddx(input.uv)) / max(length(ddx(input.foamUv.xy)), 1e-6);
+        float cycle = frac(clock * 0.5);
+        float2 travel = flow * 1.6 * 2.0 * metre;
+        float2 shiftA = travel * cycle, shiftB = travel * frac(cycle + 0.5) + 0.37;
+        float2 flowing = lerp(Detail(waveUv - shiftA, (input.uv - shiftA) * waves[0].y, waveWeight),
+            Detail(waveUv - shiftB, (input.uv - shiftB) * waves[0].y, waveWeight), abs(1.0 - 2.0 * cycle));
+        detail = lerp(detail, flowing, channel);
     }
+    detail *= lerp(0.7, 1.4, storm);
     float2 wakeSlope = 0;
     float wakeFoam = Wake(input.foamUv.xy, wakeSlope);
     gradient -= (detail + wakeSlope) / waves[0].x;
@@ -640,18 +649,25 @@ Output main(Surface input)
 
     // Foam: whitecaps where crests bunch up, a band that washes in from the waterline, river bank streaks and wakes.
     float breakup = foam.Sample(foamSampler, input.foamUv.xy * 0.21).y * 0.6 + foam.Sample(foamSampler, input.foamUv.xy * 0.067 + 0.3).y * 0.6;
-    float whitecap = saturate((input.rest.w - lerp(0.7, 0.2, storm)) * 3.0) * smoothstep(0.25, 0.9, breakup);
+    float whitecap = saturate(max((input.rest.w - lerp(0.6, 0.05, storm)) * 4.0, (input.rest.z - 0.35) * 3.0 * storm)) *
+        smoothstep(0.2, 0.8, breakup);
+    // Gales draw foam out in streaks along the wind.
+    float2 downwind = oceanWind.xy, crosswind = float2(-oceanWind.y, oceanWind.x);
+    float gust = foam.Sample(foamSampler, float2(dot(input.foamUv.xy, downwind) * 0.012, dot(input.foamUv.xy, crosswind) * 0.15)).y;
+    whitecap = max(whitecap, smoothstep(0.55, 0.95, gust) * saturate(storm * 1.5 - 0.5) * 0.6);
     float swash = 0.5 + 0.5 * sin(below * 6.0 + clock * 0.785398);
     float shoreBand = exp(-below / lerp(0.35, 0.9, storm));
     float shoreFoam = shoreBand * saturate(breakup * 1.3 + 0.2) * lerp(0.6, 1.0, swash);
     float waterline = saturate(1.0 - below / 0.06);
     float2 across = float2(-flow.y, flow.x);
-    float streak = foam.Sample(foamSampler, float2(dot(input.foamUv.xy, flow) * 0.03 - frac(clock * 0.0625) * 0.5,
-        dot(input.foamUv.xy, across) * 0.3)).y;
-    float riverFoam = channel * smoothstep(0.55, 0.95, streak) * exp(-below / 1.5);
+    float streak = foam.Sample(foamSampler, float2(dot(input.foamUv.xy, flow) * 0.05 - frac(clock * 0.0625) * 2.0,
+        dot(input.foamUv.xy, across) * 0.2)).y;
+    float riverFoam = channel * smoothstep(0.6, 1.0, streak) * exp(-below / 0.8) * 0.7;
     float foamAmount = saturate(max(max(whitecap, shoreFoam), max(waterline, riverFoam)));
     foamAmount = max(foamAmount, wakeFoam * smoothstep(0.1, 0.7, wakeFoam * (0.6 + breakup * 0.5)));
-    float3 foamColor = globals[3].xyz * saturate(-globals[4].y) * (0.3 + 0.4 * nl) + globals[10].xyz;
+    // Foam is lit by the sun and by the whole sky above it.
+    float3 skyLight = reflection.SampleLevel(reflectionSampler, input.projected.xy / input.projected.z, 8.0).rgb;
+    float3 foamColor = globals[3].xyz * saturate(-globals[4].y) * (0.3 + 0.4 * nl) + max(globals[10].xyz, skyLight * 0.95);
 
     float3 result = lerp(color + glint, foamColor, foamAmount);
     result = (result - globals[13].xyz) * min(exp2(-input.foamUv.w), 1.0) + globals[13].xyz;
