@@ -5,6 +5,7 @@
 #include "../src/Wake.cpp"
 #include "../src/Ocean.cpp"
 #include "../src/Shaders.cpp"
+#include "../src/WaterMap.cpp"
 #include "../src/WaterTextures.cpp"
 #include <cmath>
 #include <cstdio>

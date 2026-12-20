@@ -1,6 +1,7 @@
-// Renders the enhanced water and precipitation over synthetic terrain on WARP and checks the properties a player sees:
-// waves taller offshore than near the shore, foam on the waterline, calm rivers, water that stays put as the camera walks. With an output
-// folder argument, also writes the images.
+// Renders the enhanced water and precipitation over synthetic terrain and the game's own terrain on WARP and checks the
+// properties a player sees: waves taller offshore than near the shore, foam on the waterline, calm rivers, water that
+// stays put as the camera walks, water colour that follows the light. With an output folder argument, also writes the
+// images.
 #include "../src/Plugin.cpp"
 #include "../src/Device.cpp"
 #include "../src/Scene.cpp"
@@ -8,6 +9,7 @@
 #include "../src/Wake.cpp"
 #include "../src/Ocean.cpp"
 #include "../src/Shaders.cpp"
+#include "../src/WaterMap.cpp"
 #include "../src/WaterTextures.cpp"
 #include <algorithm>
 #include <cmath>
@@ -15,6 +17,8 @@
 #include <fstream>
 #include <functional>
 #include <string>
+#include <deque>
+#include <tuple>
 #include <vector>
 
 namespace
@@ -52,6 +56,10 @@ struct Shot
     std::function<float(float, float)> height;
     float centreX, centreZ, extent;
     bool desert{};
+    Float3 fogColor{0.01266372f, 0.2697079f, 0.6277983f};
+    Float3 waterColor{0.01517524f, 0.09387587f, 0.124741f};
+    // The world water map the shot draws with, or null to bake one from the height field.
+    const graphics::watermap::Map* map{};
 };
 
 /// <summary>Row-vector view-projection matching the game: reversed depth, raw depth 0.5 / distance - 1e-5.</summary>
@@ -540,9 +548,34 @@ void Bind(UINT slot, ID3D10Buffer* buffer, bool vertex)
         device->PSSetConstantBuffers(slot, 1, &buffer);
 }
 
+/// <summary>Publishes the shot's world water map, baking one from its height field when it brings none.</summary>
+/// <remarks>Bakes again only when the shot's name changes.</remarks>
+void UseMap(const Shot& setting)
+{
+    using namespace graphics::watermap;
+    static std::string current;
+    static Map fromHeight;
+    const std::string key = setting.map ? "game" : setting.name;
+    if (key == current)
+        return;
+    current = key;
+    if (setting.map)
+    {
+        Publish(*setting.map);
+        return;
+    }
+    std::vector<float> bed(static_cast<size_t>(kSize) * kSize);
+    for (int y = 0; y < kSize; ++y)
+        for (int x = 0; x < kSize; ++x)
+            bed[static_cast<size_t>(y) * kSize + x] = setting.height(kOrigin + (x + 0.5f) * kTexel, kOrigin + (y + 0.5f) * kTexel);
+    Derive(bed, fromHeight);
+    Publish(fromHeight);
+}
+
 /// <summary>Renders the sky and land, the planar reflection and the depth copies, and fills the water constants.</summary>
 Frame Prepare(const Shot& setting)
 {
+    UseMap(setting);
     Frame frame;
     frame.camera = MakeCamera(setting);
     frame.color = MakeTarget(DXGI_FORMAT_R32G32B32A32_FLOAT);
@@ -629,7 +662,8 @@ Frame Prepare(const Shot& setting)
         setting.camera.y, setting.camera.z, 1, -0.6829226f, 0.09611977f, 0.7241393f, 1, 12196, 244.7525f, -9180, 0, 0.25f,
         64, 1.0f / kWidth, 1.0f / kHeight, 1, 0, 0.9f, 0.1f, setting.skyHorizon.x * 0.05f, setting.skyHorizon.y * 0.05f,
         setting.skyHorizon.z * 0.05f, 0.15f, 0.5674564f, 0.4832467f, 0.2929851f, 1, 0.5707276f, 0.5737008f, 0.3354715f,
-        0.0004882812f, 0.01266372f, 0.2697079f, 0.6277983f, 0.001f, 0.01517524f, 0.09387587f, 0.124741f, 0.3f};
+        0.0004882812f, setting.fogColor.x, setting.fogColor.y, setting.fogColor.z, 0.001f, setting.waterColor.x,
+        setting.waterColor.y, setting.waterColor.z, 0.3f};
     const float spec = 4.1556f / std::max(setting.sunColor.y, 1e-3f);
     std::vector<float> material{setting.sunColor.x * spec * 0.2f, setting.sunColor.y * spec * 0.2f,
         setting.sunColor.z * spec * 0.2f, 256, 2, 2E-05f, 0.24f, 0.045f, sun.x, sun.y, sun.z, 0};
@@ -687,7 +721,7 @@ bool InstallGameWater(const std::filesystem::path& folder)
 }
 
 /// <summary>Binds what the water draw reads. game binds only what the game itself binds and leaves the rest, the
-/// sea, the vertex shader's depth and material and the pack textures, to the shader swaps' draw hook.</summary>
+/// sea, the pack textures and the world water map, to the shader swaps' draw hook.</summary>
 void BindWater(Frame& frame, bool game = false)
 {
     for (UINT i = 0; i < frame.vertexConstants.size(); ++i)
@@ -707,15 +741,16 @@ void BindWater(Frame& frame, bool game = false)
     if (game)
         return;
     waterPack->Bind(device.Get());
+    graphics::watermap::Bind(device.Get());
     ID3D10ShaderResourceView* distance = frame.linear.view.Get();
     device->PSSetShaderResources(23, 1, &distance);
 }
 
 void UnbindViews()
 {
-    ID3D10ShaderResourceView* none[24]{};
-    device->VSSetShaderResources(0, 12, none);
-    device->PSSetShaderResources(0, 24, none);
+    ID3D10ShaderResourceView* none[25]{};
+    device->VSSetShaderResources(0, 25, none);
+    device->PSSetShaderResources(0, 25, none);
 }
 
 /// <summary>Grid of water vertices around the camera, dense near it and reaching kReach metres.</summary>
@@ -997,14 +1032,14 @@ Shot Rain()
 }
 
 /// <summary>At equal distance from the camera, waves over the deepest water are taller than over the shallowest.</summary>
-/// <remarks>Compares the RMS height over 24 s of the six shallowest and six deepest of 24 points 40 m away.</remarks>
+/// <remarks>Compares the RMS height over 24 s of the six shallowest and six deepest of 24 points 60 m away.</remarks>
 int OffshoreTaller()
 {
     // Look along the coast, so the ring runs from the shallows beside the beach out to deeper water.
     auto setting = Shore();
     setting.forward = {1.0f, -0.25f, -0.45f};
     constexpr int kPoints = 24, kGroup = 6;
-    constexpr float kDistance = 30.0f;
+    constexpr float kDistance = 60.0f;
     float squares[kPoints]{}, depth[kPoints]{};
     int samples = 0;
     std::vector<float> points;
@@ -1471,6 +1506,152 @@ int RenderWater(const Shot& setting, const char* folder)
         WriteImage(std::string(folder) + "/water-" + setting.name + ".bmp", image);
     return 0;
 }
+
+// The world water map baked from the installed game.
+graphics::watermap::Map panau;
+
+// Terrain height of the baked map, filtered between texels.
+float PanauHeight(float x, float z)
+{
+    using namespace graphics::watermap;
+    const float u = std::clamp((x - kOrigin) / kTexel - 0.5f, 0.0f, kSize - 1.001f);
+    const float v = std::clamp((z - kOrigin) / kTexel - 0.5f, 0.0f, kSize - 1.001f);
+    const int i = static_cast<int>(u), j = static_cast<int>(v);
+    const float a = u - i, b = v - j;
+    const auto at = [](int x, int y) { return panau.texels[(static_cast<size_t>(y) * kSize + x) * 4]; };
+    return (at(i, j) * (1 - a) + at(i + 1, j) * a) * (1 - b) + (at(i, j + 1) * (1 - a) + at(i + 1, j + 1) * a) * b;
+}
+
+/// <summary>A camera standing back from the water point on its nearest land, up metres above the ground.</summary>
+Float3 OnShore(float x, float z, float back, float up)
+{
+    float landX = x, landZ = z, nearest = 1e12f;
+    for (float dz = -1500; dz <= 1500; dz += 8)
+        for (float dx = -1500; dx <= 1500; dx += 8)
+            if (dx * dx + dz * dz < nearest && PanauHeight(x + dx, z + dz) > 201.0f)
+                nearest = dx * dx + dz * dz, landX = x + dx, landZ = z + dz;
+    const float length = std::max(std::sqrt(nearest), 1.0f);
+    const float cx = landX + (landX - x) / length * back, cz = landZ + (landZ - z) / length * back;
+    return {cx, std::max(PanauHeight(cx, cz), 200.0f) + up, cz};
+}
+
+std::deque<std::string> panauNames;
+
+/// <summary>A shot of the game's world from camera towards target, at midday or under the named light.</summary>
+Shot Panau(const char* name, Float3 camera, Float3 target, const char* light)
+{
+    panauNames.push_back(std::string("panau-") + name + "-" + light);
+    const Float3 forward = target - camera;
+    Shot setting{"", camera, forward, 60, {0.4f, 0.8f, 0.5f}, kSunColor, kSkyTop, kSkyHorizon, 5.0f, 0, 0, 0, 100.0,
+        PanauHeight, target.x, target.z, 3000};
+    setting.name = panauNames.back().c_str();
+    setting.map = &panau;
+    const Float3 ahead = Normalize({forward.x, 0.0f, forward.z});
+    if (!std::strcmp(light, "sunset"))
+    {
+        setting.sun = {ahead.x, 0.08f, ahead.z};
+        setting.sunColor = {1.6f, 0.8f, 0.35f};
+        setting.skyTop = {0.12f, 0.15f, 0.3f};
+        setting.skyHorizon = {0.55f, 0.38f, 0.3f};
+        setting.fogColor = {0.45f, 0.3f, 0.25f};
+        setting.waterColor = {0.03f, 0.05f, 0.06f};
+    }
+    else if (!std::strcmp(light, "night"))
+    {
+        setting.sun = {ahead.x, -0.15f, ahead.z};
+        setting.sunColor = {0.02f, 0.025f, 0.05f};
+        setting.skyTop = {0.02f, 0.025f, 0.06f};
+        setting.skyHorizon = {0.07f, 0.075f, 0.12f};
+        setting.fogColor = {0.008f, 0.01f, 0.02f};
+        setting.waterColor = {0.002f, 0.008f, 0.012f};
+    }
+    else if (!std::strcmp(light, "overcast"))
+    {
+        setting.sunColor = {1.2f, 1.2f, 1.25f};
+        setting.skyTop = {0.35f, 0.38f, 0.42f};
+        setting.skyHorizon = {0.5f, 0.52f, 0.55f};
+        setting.fogColor = {0.3f, 0.32f, 0.34f};
+        setting.waterColor = {0.01f, 0.04f, 0.05f};
+        setting.wind = 10.0f;
+    }
+    return setting;
+}
+
+/// <summary>Draws the shot's water and returns its mean colour and the mean of its chroma over luma.</summary>
+int WaterMean(const Shot& setting, const char* folder, float (&mean)[3], float& chroma)
+{
+    auto frame = Prepare(setting);
+    const auto image = DrawWater(setting, frame, false);
+    auto masked = Prepare(setting);
+    const auto mask = DrawWater(setting, masked, true);
+    if (image.empty() || mask.empty())
+        return 1;
+    if (folder)
+        WriteImage(std::string(folder) + "/water-" + setting.name + ".bmp", image);
+    double sum[3]{}, colourful = 0;
+    int count = 0;
+    for (size_t i = 0; i < mask.size() / 4; ++i)
+    {
+        if (mask[i * 4] < 0.5f)
+            continue;
+        const float* p = &image[i * 4];
+        for (int c = 0; c < 3; ++c)
+            sum[c] += p[c];
+        colourful += (std::max({p[0], p[1], p[2]}) - std::min({p[0], p[1], p[2]})) / std::max(Luma(p), 1e-5f);
+        ++count;
+    }
+    for (int c = 0; c < 3; ++c)
+        mean[c] = static_cast<float>(sum[c] / std::max(count, 1));
+    chroma = static_cast<float>(colourful / std::max(count, 1));
+    std::printf("  %s: %d water pixels, mean %.4f %.4f %.4f, chroma %.2f.\n", setting.name, count, mean[0], mean[1], mean[2],
+        chroma);
+    return count > 1000 ? 0 : 1;
+}
+
+/// <summary>Bakes the world water map from the installed game, then renders a beach and an aerial coastline at
+/// midday, sunset, at night and overcast, and an estuary, a river channel and a lake at midday.</summary>
+/// <remarks>At night the water is under a tenth as bright as at midday and bluer, with no turquoise left; overcast it
+/// is less colourful than at midday.</remarks>
+int RenderPanau(const char* folder)
+{
+    std::string error;
+    if (!graphics::watermap::Bake(JC2_GAME, panau, error))
+    {
+        std::printf("  Could not bake the water map: %s.\n", error.c_str());
+        return 1;
+    }
+    size_t water = 0, open = 0;
+    for (size_t i = 0; i < panau.texels.size() / 4; ++i)
+        water += panau.texels[i * 4] < 200.0f, open += panau.texels[i * 4] < 200.0f && panau.texels[i * 4 + 2] <= 0.0f;
+    std::printf("  Baked the water map in %.1f s from %d terrain patches: %.1f%% water, %.1f%% open sea.\n", panau.seconds,
+        panau.patches, 100.0 * water / (panau.texels.size() / 4), 100.0 * open / (panau.texels.size() / 4));
+    int failures = 0;
+    const Float3 beach{-13624, 200, -15272}, island{-1504, 210, 896};
+    const Float3 coast{island.x - 650, 640, island.z - 650};
+    float day[2][3]{}, dayChroma[2]{};
+    for (const char* light : {"midday", "sunset", "night", "overcast"})
+    {
+        const Shot shots[2]{Panau("beach", OnShore(beach.x, beach.z, 20, 2.5f), beach, light), Panau("coast", coast, island, light)};
+        for (int s = 0; s < 2; ++s)
+        {
+            float mean[3], chroma;
+            failures += WaterMean(shots[s], folder, mean, chroma);
+            if (!std::strcmp(light, "midday"))
+                std::copy(mean, mean + 3, day[s]), dayChroma[s] = chroma;
+            else if (!std::strcmp(light, "night"))
+                failures += Luma(mean) < 0.1f * Luma(day[s]) && mean[1] / mean[2] < 0.9f * day[s][1] / day[s][2] ? 0 : 1;
+            else if (!std::strcmp(light, "overcast"))
+                failures += chroma < dayChroma[s] ? 0 : 1;
+        }
+    }
+    for (const auto& [name, x, z, back, up] : {std::tuple{"estuary", 504.0f, -3128.0f, 30.0f, 8.0f},
+             std::tuple{"river", -7992.0f, 7320.0f, 20.0f, 6.0f}, std::tuple{"lake", 52.0f, 6444.0f, 30.0f, 10.0f}})
+    {
+        float mean[3], chroma;
+        failures += WaterMean(Panau(name, OnShore(x, z, back, up), {x, 200, z}, "midday"), folder, mean, chroma);
+    }
+    return failures;
+}
 }
 
 int main(int argc, char** argv)
@@ -1511,6 +1692,7 @@ int main(int argc, char** argv)
     for (const auto& setting : {StormHills(), Dusk(), Desert(), DesertSandstorm(), JungleNoon()})
         failures += RenderLook(setting, folder);
     failures += RenderFlash(folder);
+    failures += RenderPanau(folder);
     std::printf(failures ? "Showcase failed.\n" : "Water and precipitation behave.\n");
     waterPack.reset();
     return failures ? 1 : 0;

@@ -1,6 +1,7 @@
 #pragma once
 
 #include "Ocean.h"
+#include "WaterMap.h"
 
 namespace graphics
 {
@@ -143,19 +144,45 @@ Sea Ocean(float2 position, float depth, float still, float size)
 
 // NVIDIA water surface, nvwatershader_lod0, pixel shader by default and vertex shader with VERTEX 1. WATER 0 compiles
 // the stock pair. 1 is a new surface: the vertex shader moves the grid by the sea in ocean::Constants at b6, shrinking
-// the waves over the water depth it reads from the hardware depth copy at t7 and the depth terms of the pixel
-// shader's material bound at b4 and probed around each vertex, and holds the swell back over shallow water and lakes.
-// The pixel shader lights it with GGX sun specular, Schlick fresnel and roughness from the weather and the waves lost
-// to distance, absorbs and scatters light through the water depth, lights thin crests from behind, rings rain drops,
-// drifts slow ripples on fixed world axes, and draws whitecaps, shore foam that washes in from the waterline and the wake in the Wake constants
-// at b5. 2 also traces screen-space reflections through the scene copy. Textures: t1 planar sky reflection, t2
-// caustics in alpha, t5 scene copy, t6 foam, t7 hardware depth copy, t9 and t10 wave normals, t11 ripple normals.
+// the waves over the water depth from the world water map at t24, and holds the swell back away from open sea and on
+// lakes. The pixel shader lights it with GGX sun specular, Schlick fresnel and roughness from the weather and the waves
+// lost to distance, colours it by the map's depth in the game's light, absorbs and scatters light through the water
+// seen behind it, lights thin crests from behind, rings rain drops, drifts slow ripples on fixed world axes, and draws
+// whitecaps, surf that runs in to the shore, and the wake in the Wake constants at b5. 2 also traces screen-space
+// reflections through the scene copy. Textures: t1 planar sky reflection, t2 caustics in alpha, t5 scene copy, t6
+// foam, t7 hardware depth copy, t9 and t10 wave normals, t11 ripple normals, t24 world water map.
 constexpr char kWater[] = R"(
 #if WATER >= 1
 static const float kSeaLevel = 200.0;
 // The sea clock in oceanWeather.z wraps every kClockPeriod seconds.
 static const float kClockPeriod = )" JC2_STRINGIFY(GRAPHICS_CLOCK_PERIOD) R"(;
 )" JC2_WATER_OCEAN R"(
+// The world water map baked from the game's terrain: per texel the terrain height, the distance to land and the
+// distance through water to open sea, in metres. Until the map is ready the water reads as deep open sea everywhere.
+Texture2D worldWater : register(t)" JC2_STRINGIFY(GRAPHICS_WATER_MAP_SLOT) R"();
+static const float kMapSize = )" JC2_STRINGIFY(GRAPHICS_WATER_MAP_SIZE) R"(.0;
+static const float kMapTexel = )" JC2_STRINGIFY(GRAPHICS_WATER_MAP_TEXEL) R"(.0;
+
+// The water map at a world x and z, filtered between texels.
+float3 WorldWater(float2 position)
+{
+    uint width, height;
+    worldWater.GetDimensions(width, height);
+    if (width == 0)
+        return float3(-1000.0, 10000.0, 0.0);
+    float2 texel = (position + kMapSize * kMapTexel * 0.5) / kMapTexel - 0.5;
+    float2 base = floor(texel), along = texel - base;
+    int2 i = int2(clamp(base, 0.0, kMapSize - 2.0));
+    float3 a = worldWater.Load(int3(i, 0)).xyz, b = worldWater.Load(int3(i + int2(1, 0), 0)).xyz;
+    float3 c = worldWater.Load(int3(i + int2(0, 1), 0)).xyz, d = worldWater.Load(int3(i + int2(1, 1), 0)).xyz;
+    return lerp(lerp(a, b, along.x), lerp(c, d, along.x), along.y);
+}
+
+// Share of the sea's swell that reaches water this far through water from open sea, in metres.
+float OpenSea(float seaDistance)
+{
+    return exp(-seaDistance / 1500.0);
+}
 #endif
 #if VERTEX
 cbuffer Globals : register(b0) { float4 globals[14]; };
@@ -179,64 +206,10 @@ struct Surface
     float4 halfway : TEXCOORD4;
     float3 projected : TEXCOORD5;
 #if WATER >= 1
-    float4 water : TEXCOORD6; // Lake share, shallow share, swell-free share, water depth in metres.
+    float4 water : TEXCOORD6; // Lake share, distance to land in metres, swell-free share, water depth in metres.
     float4 rest : TEXCOORD7;  // Rest position, crest height from -1 to 1, crest folding.
 #endif
 };
-
-#if WATER >= 1
-cbuffer WaterMaterial : register(b4) { float4 waterMaterial[2]; };
-Texture2D bedDepth : register(t7);
-
-float4 Project(float3 p)
-{
-    return p.z * globals[1] + p.x * globals[0] + p.y * globals[2] + globals[3];
-}
-
-// Water depth in metres below a point on the rest surface, from the scene depth behind it along the view: the drop of
-// the view ray between the surface and the bed. Negative where something stands in front of the point. seen is 1 well
-// inside the screen and falls to 0 over the outer quarter, so what a probe reports never switches between neighbouring
-// vertices.
-float BedDepth(float3 p, out float seen)
-{
-    float4 clip = Project(p);
-    float2 ndc = clip.xy / max(clip.w, 1e-3);
-    seen = clip.w > 0.0 ? saturate((1.0 - max(abs(ndc.x), abs(ndc.y))) * 4.0) : 0.0;
-    uint width, height;
-    bedDepth.GetDimensions(width, height);
-    float2 size = float2(width, height);
-    float2 texel = min(saturate(ndc * float2(0.5, -0.5) + 0.5) * size, size - 1.0);
-    float raw = bedDepth.Load(int3(texel, 0)).x;
-    float scene = 1.0 / (raw * waterMaterial[1].x + waterMaterial[1].y);
-    float surface = clip.w - clip.z;
-    return (scene - surface) * max(waves[0].z - p.z, 0.5) / max(surface, 1e-3);
-}
-
-// Water depth in metres below a rest point: the depth read along the view, bounded by each probe's depth on three
-// rings around the point plus a steep sea bed's drop over the distance, which keeps shallows shallow where the view
-// skims a shelving beach. Probes near the screen edge count for less, so the bound never switches between frames.
-float WaterDepth(float3 p)
-{
-    static const float kBedSlope = 0.15;
-    static const float kRings[3] = {8.0, 25.0, 60.0};
-    float seen;
-    float depth = BedDepth(p, seen);
-    float bound = 200.0;
-    [unroll]
-    for (int ring = 0; ring < 3; ++ring)
-    {
-        [unroll]
-        for (int i = 0; i < 8; ++i)
-        {
-            float angle = i * 0.7853982;
-            float probe = BedDepth(p + float3(cos(angle), sin(angle), 0.0) * kRings[ring], seen);
-            bound = min(bound, lerp(200.0, max(probe, 0.0) + kBedSlope * kRings[ring], seen));
-        }
-    }
-    // Something standing in front of the point hides it: the probes beside it carry the depth.
-    return clamp(depth < 0.0 ? bound : min(depth, bound), 0.0, 200.0);
-}
-#endif
 
 Surface VertexMain(float4 vertex : POSITION)
 {
@@ -261,16 +234,16 @@ Surface VertexMain(float4 vertex : POSITION)
 #if WATER >= 1
     float3 rest = p;
     float far = length(waves[0].xy - p.xy);
-    float depth = WaterDepth(rest);
+    float3 map = WorldWater(rest.xy);
+    float depth = max(rest.z - map.x, 0.0);
     float lake = saturate((rest.z - kSeaLevel - 2.0) / 3.0);
-    // Swell needs open water: it fades out over shallow rivers and flats, and lakes above the sea carry none.
-    float calm = 1.0 - smoothstep(3.0, 15.0, depth);
-    float still = max(lake, calm);
+    // Swell comes in from open sea: it fades up estuaries and into sheltered bays, and lakes above the sea carry none.
+    float still = 1.0 - OpenSea(map.z) * (1.0 - lake);
     // The grid coarsens with distance; past 2 km the waves ease to half height so the horizon stays calm.
     Sea sea = Ocean(rest.xy, depth, still, max(1.5, far * 0.01));
     float easing = lerp(1.0, 0.5, saturate((far - 2000.0) / 4000.0));
     offset += sea.offset * easing;
-    output.water = float4(lake, calm, still, depth);
+    output.water = float4(lake, map.y, still, depth);
     output.rest = float4(rest.xy, sea.offset.z / max(sea.amplitude, 0.05), sea.fold * easing);
 #endif
     p += offset;
@@ -607,7 +580,8 @@ Output main(Surface input)
     float3 sun = normalize(material[2].xzy);
     float footprint = max(length(fwidth(input.foamUv.xy)), 1e-3);
     float storm = oceanWind.w, rain = oceanWeather.x, clock = oceanWeather.z;
-    float lake = input.water.x, calm = input.water.y, still = input.water.z, waterDepth = input.water.w;
+    float lake = input.water.x, still = input.water.z, waterDepth = input.water.w;
+    float3 map = WorldWater(input.rest.xy);
 
     // Swell and wind waves, per pixel at the rest position.
     Sea sea = Ocean(input.rest.xy, waterDepth, still, footprint * 2.0);
@@ -679,14 +653,25 @@ Output main(Surface input)
     float toSurface = max(surfaceDepth, 1e-3);
     float path = max(bedDistance - surfaceDepth, 0.0) * distance / toSurface;
     float below = max(thickness, 0.0) * max(toEye.z, 0.5) / toSurface;
-    // Lakes above the sea carry silt: they absorb faster and scatter green-brown at the sea body's brightness.
-    float inland = lake;
+    // Lakes above the sea and river channels far up from open sea carry silt: they absorb faster and scatter green-brown.
+    float river = smoothstep(600.0, 2000.0, map.z) * (1.0 - smoothstep(150.0, 400.0, map.y));
+    float inland = max(lake, river);
     float turbidity = lerp(1.6, 2.2, inland);
     float3 transmit = exp2(-path * globals[14].w * turbidity * lerp(float3(3.5, 1.0, 0.7), float3(2.0, 1.1, 1.1), inland));
-    float waterLuma = dot(globals[14].xyz, kLuma);
-    float3 shallow = lerp(float3(0.24, 0.72, 0.62), float3(0.45, 0.66, 0.5), inland) * waterLuma * 1.3;
-    float3 deep = lerp(float3(0.03, 0.16, 0.3), float3(0.08, 0.17, 0.2), inland) * waterLuma;
-    float3 scatter = lerp(shallow, deep, saturate(below / lerp(8.0, 5.0, inland)));
+    // The game's water colour sets the brightness and the sun and ambient light set the hue. The share of the light that
+    // is direct sun sets how vivid the water is, so it greys and dims at night, under cloud and in storms.
+    float3 sunLit = globals[3].xyz * saturate(-globals[4].y);
+    float3 light = sunLit + globals[10].xyz;
+    float lightLuma = max(dot(light, kLuma), 1e-4);
+    float sunShare = saturate(dot(sunLit, kLuma) / lightLuma) * (1.0 - 0.6 * storm);
+    float3 tint = lerp(1.0, light / lightLuma, 0.6) * dot(globals[14].xyz, kLuma);
+    // The bed depth from the world map grades the colour: turquoise over sand, teal by 10 m, navy past 40 m.
+    float3 shallow = lerp(float3(0.24, 0.72, 0.62), float3(0.45, 0.66, 0.5), inland) * lerp(0.8, 1.3, sunShare) * tint;
+    float3 middle = lerp(float3(0.05, 0.36, 0.44), float3(0.2, 0.3, 0.22), inland) * tint;
+    float3 deep = lerp(float3(0.02, 0.09, 0.22), float3(0.08, 0.17, 0.2), inland) * tint;
+    float3 scatter = lerp(lerp(shallow, middle, smoothstep(0.0, lerp(10.0, 5.0, inland), waterDepth)), deep,
+        smoothstep(8.0, 40.0, waterDepth));
+    scatter = lerp(dot(scatter, kLuma).xxx, scatter, lerp(0.35, 1.0, sunShare));
     // Storms stir the water grey-green.
     scatter = lerp(scatter, dot(scatter, kLuma) * float3(0.85, 1.0, 1.0), 0.4 * storm);
     float3 under = bedColor * transmit + scatter * (1.0 - transmit);
@@ -741,21 +726,19 @@ Output main(Surface input)
     float crestZone = smoothstep(0.45, 0.8, input.rest.z * 0.5 + 0.5) * (0.6 + 0.4 * saturate(input.rest.w * 2.0));
     float whitecap = smoothstep(1.0 - cover, 1.0 - cover + 0.25, clumps * crestZone);
     whitecap *= smoothstep(1.1 - whitecap, 1.5 - whitecap, breakup);
-    // Shore foam: fronts that run up the shelving bed to the waterline, torn into lace by the foam texture, thinning
-    // where the cover is light. The fronts and the waterline share one depth term, so the foam never parts from the edge.
-    // The shore textures run along the shore and from open water to the wave front: across comes from the phase of the
-    // front running in, along from world x where the shore runs east-west and world z where it runs north-south,
-    // blended by the direction in which the depth changes. Projecting the world position onto that direction instead
-    // would shear the texture into teeth wherever the direction wavers.
-    float2x2 toScreen = float2x2(ddx(input.foamUv.xy), ddy(input.foamUv.xy));
-    float2 depthStep = float2(ddx(below), ddy(below));
-    float determinant = toScreen[0].x * toScreen[1].y - toScreen[0].y * toScreen[1].x;
-    float2 seaward = float2(toScreen[1].y * depthStep.x - toScreen[0].y * depthStep.y,
-        -toScreen[1].x * depthStep.x + toScreen[0].x * depthStep.y) / (abs(determinant) > 1e-8 ? determinant : 1e-8);
-    seaward = dot(seaward, seaward) > 1e-8 ? normalize(seaward) : float2(0.0, 1.0);
+    // Shore foam: fronts that run in to the waterline, torn into lace by the foam texture, thinning where the cover is
+    // light. The fronts run parallel to the shore in the world map, so they stay put as the camera moves. Beaches facing
+    // open sea carry a band of rolling surf out to where the bed drops below about 5 m.
+    // The shore textures run along the shore and across it: along from world x where the shore runs east-west and world
+    // z where it runs north-south, blended by the direction away from land. Projecting the world position onto that
+    // direction instead would shear the texture into teeth wherever the direction wavers.
+    float2 seaward = float2(WorldWater(input.rest.xy + float2(8.0, 0.0)).y - WorldWater(input.rest.xy - float2(8.0, 0.0)).y,
+        WorldWater(input.rest.xy + float2(0.0, 8.0)).y - WorldWater(input.rest.xy - float2(0.0, 8.0)).y);
+    seaward = dot(seaward, seaward) > 1e-6 ? normalize(seaward) : float2(0.0, 1.0);
     float2 alongShare = seaward.yx * seaward.yx;
+    float surf = OpenSea(map.z) * (1.0 - inland) * (1.0 - smoothstep(30.0, 90.0, map.y)) * (1.0 - smoothstep(1.5, 5.0, waterDepth));
     // Surf runs in at sea, 45 fronts per clock period; lakes only lap, 10 per period.
-    float phase = below * lerp(6.0, 3.5, storm) + clock * (6.2832 / kClockPeriod) * lerp(45.0, 10.0, inland);
+    float phase = map.y * lerp(0.45, 0.3, storm) + clock * (6.2832 / kClockPeriod) * lerp(45.0, 10.0, inland);
     float across = 1.0 - frac(phase / 6.2832);
     float wave = packShoreWave.Sample(packSampler, float2(input.foamUv.x * 0.06, across)).x * alongShare.x +
         packShoreWave.Sample(packSampler, float2(input.foamUv.y * 0.06, across)).x * alongShare.y;
@@ -764,7 +747,7 @@ Output main(Surface input)
         packFoam.Sample(packSampler, input.foamUv.xy * 0.37 + 0.13).x * 0.35 + breakup * 0.3;
     float shoreBand = exp(-below / lerp(0.8, 1.6, storm));
     // The waterline term stays below full cover, so the lace still tears the band at the edge.
-    float shoreCover = (shoreBand * (0.4 + 0.8 * wave) + 0.85 * saturate(1.0 - below / 0.5)) * lerp(1.0, 0.6, inland);
+    float shoreCover = (shoreBand * (0.4 + 0.8 * wave) + surf * wave * 0.5 + 0.85 * saturate(1.0 - below / 0.5)) * lerp(1.0, 0.6, inland);
     float shoreFoam = smoothstep(1.0 - shoreCover, 1.45 - shoreCover, lace);
     float foamAmount = saturate(max(whitecap, shoreFoam));
     foamAmount = max(foamAmount, wakeFoam * smoothstep(0.1, 0.7, wakeFoam * (0.6 + breakup * 0.5)));

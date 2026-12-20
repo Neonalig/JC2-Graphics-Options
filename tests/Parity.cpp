@@ -4,6 +4,7 @@
 // of random inputs and the outputs are compared. The stock bytecode is read from the installed game's shader bundle.
 #include "../src/ShaderSources.h"
 #include "../src/Ocean.cpp"
+#include "../src/WaterMap.cpp"
 #include "../src/WaterTextures.cpp"
 #include <Windows.h>
 #include <d3d10_1.h>

@@ -3,6 +3,7 @@
 #include "Scene.h"
 #include "ShaderSources.h"
 #include "Wake.h"
+#include "WaterMap.h"
 #include "WaterTextures.h"
 #include "World.h"
 #include <d3dcompiler.h>
@@ -29,7 +30,7 @@ constexpr unsigned kPSSetShader = 5, kVSSetShader = 7, kDrawIndexed = 8, kDraw =
 constexpr unsigned kThunkBytes = 8;
 constexpr UINT kDepthSlot = 15, kSkySlot = 5;
 // Enhanced water slots: the hardware depth copy and the pixel shader's material for the vertex shader, and the sea.
-constexpr UINT kWaterDepthSlot = 7, kWaterMaterialSlot = 1, kVertexMaterialSlot = 4, kOceanSlot = 6;
+constexpr UINT kOceanSlot = 6;
 // The full-size linear scene depth the water's reflections march through.
 constexpr UINT kWaterDistanceSlot = 23;
 
@@ -494,9 +495,8 @@ FlashWatch flashWatch;
 /// <summary>Device slots the enhanced water binds for one draw, and what they held before.</summary>
 struct WaterSlots
 {
-    ComPtr<ID3D10ShaderResourceView> vertexDepth;
-    ComPtr<ID3D10Buffer> vertexMaterial, vertexOcean, pixelOcean;
-    ComPtr<ID3D10ShaderResourceView> sceneDistance;
+    ComPtr<ID3D10Buffer> vertexOcean, pixelOcean;
+    ComPtr<ID3D10ShaderResourceView> sceneDistance, vertexMap, pixelMap;
     ID3D10ShaderResourceView* packViews[water::kCount]{};
     ID3D10SamplerState* packSampler{};
 };
@@ -547,22 +547,12 @@ void LogWaterInputs(ID3D10Device* device)
     Write(line);
 }
 
-/// <summary>Gives the enhanced water vertex shader the depth copy and depth terms the pixel shader reads, and both the sea.</summary>
+/// <summary>Gives the enhanced water shaders the sea, the scene's linear depth, the texture pack and the world water map.</summary>
 void BindWater(ID3D10Device* device, WaterSlots& saved)
 {
-    device->VSGetShaderResources(kWaterDepthSlot, 1, &saved.vertexDepth);
-    device->VSGetConstantBuffers(kVertexMaterialSlot, 1, &saved.vertexMaterial);
     device->VSGetConstantBuffers(kOceanSlot, 1, &saved.vertexOcean);
     device->PSGetConstantBuffers(kOceanSlot, 1, &saved.pixelOcean);
-    ComPtr<ID3D10ShaderResourceView> depth;
-    ComPtr<ID3D10Buffer> material;
-    device->PSGetShaderResources(kWaterDepthSlot, 1, &depth);
-    device->PSGetConstantBuffers(kWaterMaterialSlot, 1, &material);
-    ID3D10ShaderResourceView* view = depth.Get();
-    ID3D10Buffer* terms = material.Get();
     ID3D10Buffer* constants = OceanConstants(device);
-    device->VSSetShaderResources(kWaterDepthSlot, 1, &view);
-    device->VSSetConstantBuffers(kVertexMaterialSlot, 1, &terms);
     device->VSSetConstantBuffers(kOceanSlot, 1, &constants);
     device->PSSetConstantBuffers(kOceanSlot, 1, &constants);
     flashWatch.Sample(device);
@@ -574,23 +564,26 @@ void BindWater(ID3D10Device* device, WaterSlots& saved)
     device->PSGetShaderResources(water::kFirstSlot, water::kCount, saved.packViews);
     device->PSGetSamplers(water::kSamplerSlot, 1, &saved.packSampler);
     water::Bind(device, &Write);
+    device->VSGetShaderResources(watermap::kSlot, 1, &saved.vertexMap);
+    device->PSGetShaderResources(watermap::kSlot, 1, &saved.pixelMap);
+    watermap::Bind(device);
     LogWaterInputs(device);
 }
 
 void RestoreWater(ID3D10Device* device, const WaterSlots& saved)
 {
-    ID3D10ShaderResourceView* view = saved.vertexDepth.Get();
-    ID3D10Buffer* material = saved.vertexMaterial.Get();
     ID3D10Buffer* vertexOcean = saved.vertexOcean.Get();
     ID3D10Buffer* pixelOcean = saved.pixelOcean.Get();
-    device->VSSetShaderResources(kWaterDepthSlot, 1, &view);
-    device->VSSetConstantBuffers(kVertexMaterialSlot, 1, &material);
     device->VSSetConstantBuffers(kOceanSlot, 1, &vertexOcean);
     device->PSSetConstantBuffers(kOceanSlot, 1, &pixelOcean);
     ID3D10ShaderResourceView* distance = saved.sceneDistance.Get();
     device->PSSetShaderResources(kWaterDistanceSlot, 1, &distance);
     device->PSSetShaderResources(water::kFirstSlot, water::kCount, saved.packViews);
     device->PSSetSamplers(water::kSamplerSlot, 1, &saved.packSampler);
+    ID3D10ShaderResourceView* vertexMap = saved.vertexMap.Get();
+    ID3D10ShaderResourceView* pixelMap = saved.pixelMap.Get();
+    device->VSSetShaderResources(watermap::kSlot, 1, &vertexMap);
+    device->PSSetShaderResources(watermap::kSlot, 1, &pixelMap);
     for (auto* pack : saved.packViews)
         if (pack)
             pack->Release();

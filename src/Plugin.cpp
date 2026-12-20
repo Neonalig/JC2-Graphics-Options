@@ -7,6 +7,7 @@
 #include "Options.h"
 #include "Scene.h"
 #include "Shaders.h"
+#include "WaterMap.h"
 #include "WaterTextures.h"
 #include "JC2Window.h"
 #include "../include/GraphicsOptionsAtmosphere.h"
@@ -276,6 +277,7 @@ extern "C" __declspec(dllexport) void __cdecl InitializeASI()
         packRoot = root;
         if (!jc2::ScheduleStartup("GraphicsOptions::WaterTextures", [] { return graphics::water::RegisterPacks(packRoot, &Log); }))
             Log("Could not queue the water texture packs. Install Asset Composition 0.23.0 or later.");
+        graphics::watermap::Start(root, &Log);
     }
     const graphics::SceneFilters filters{options.antiAliasing, options.sharpening / 100.0f, options.fog, options.sunShafts,
         options.clouds, options.bounce, options.precipitation, options.cloudShadows > 0 && options.clouds > 0,
