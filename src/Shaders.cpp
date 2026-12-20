@@ -129,6 +129,7 @@ bool loggedSkyBind{};
 ID3D10PixelShader* depthPs{};
 ID3D10Resource* depthTexture{};
 ComPtr<ID3D10ShaderResourceView> depthView;
+unsigned depthDraws{};
 ComPtr<ID3D10Buffer> skyConstants;
 ComPtr<ID3D10Buffer> occlusionConstants;
 ID3D10PixelShader* occlusionPs{};
@@ -734,6 +735,7 @@ void STDMETHODCALLTYPE PSSetShader(ID3D10Device* device, ID3D10PixelShader* shad
         return;
     if (shader == depthPs)
     {
+        ++depthDraws;
         awaitingDepth = true;
         ComPtr<ID3D10RenderTargetView> target;
         device->OMGetRenderTargets(1, &target, nullptr);
@@ -1043,5 +1045,10 @@ bool InstallShaderSwaps(ID3D10Device* device, const ShaderOptions& options, cons
 ID3D10ShaderResourceView* SceneDepth()
 {
     return shaders::depthView.Get();
+}
+
+unsigned SceneDepthDraws()
+{
+    return shaders::depthDraws;
 }
 }

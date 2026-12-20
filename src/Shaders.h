@@ -42,4 +42,9 @@ bool InstallShaderSwaps(ID3D10Device* device, const ShaderOptions& options, cons
 /// frame. The view is owned by the shader swaps and stays valid until the game replaces the target.
 /// </remarks>
 ID3D10ShaderResourceView* SceneDepth();
+
+/// <summary>Returns how many times the game has drawn its linear depth pass.</summary>
+/// <remarks>Render thread only. A count that did not move since the last 3D frame means SceneDepth still holds an older
+/// frame.</remarks>
+unsigned SceneDepthDraws();
 }

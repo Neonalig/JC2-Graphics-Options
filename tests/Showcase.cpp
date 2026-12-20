@@ -1201,6 +1201,10 @@ int EstuaryWalk(const char* folder)
 }
 /// <summary>Draws the scene filters over a rendered shot and returns the image.</summary>
 /// <remarks>With keep, the filters' resources and their sky history carry over to the next call.</remarks>
+// What another mod sends as the atmosphere, under the shot's own weather, and whether the game skipped its depth pass.
+graphics::AtmosphereOverride sentWeather;
+bool staleDepth{};
+
 std::vector<float> DrawScene(const Shot& setting, Frame& frame, const graphics::SceneFilters& chosen, bool keep = false)
 {
     const auto& lens = frame.camera;
@@ -1225,9 +1229,10 @@ std::vector<float> DrawScene(const Shot& setting, Frame& frame, const graphics::
     view.sunColor[2] = setting.sunColor.z / 5.5f;
     view.hasSun = true;
     view.depth = frame.linear.view.Get();
+    view.depthCurrent = !staleDepth;
     const float total = setting.rain + setting.snow + setting.dust;
     view.precipitation = total;
-    graphics::AtmosphereOverride weather;
+    graphics::AtmosphereOverride weather = sentWeather;
     weather.precipitation = total;
     weather.snowShare = total > 0.0f ? setting.snow / total : 0.0f;
     weather.dustShare = total > 0.0f ? setting.dust / total : 0.0f;
@@ -1760,6 +1765,168 @@ int RenderDistantGrass(const char* folder)
     return failures;
 }
 
+/// <summary>Looking up from under the sea with the sea surface drawn, as the game draws it over the scene.</summary>
+/// <remarks>Writes each view with its contrast boosted. No five rows' medians may all be darker than both rows 16 px
+/// beyond them by more than 12% of their mean: a dark band across the view. A view drawn while the game skips its depth pass
+/// must stay within a third of the brightness of the same view with depth.</remarks>
+int RenderUnderwaterUp(const char* folder)
+{
+    if (!BakePanau())
+        return 1;
+    int failures = 0;
+    const Float3 island{-1504, 210, 896};
+    Float3 deep{island.x - 900, 185, island.z - 700};
+    while (deep.x > island.x - 6000 && PanauHeight(deep.x, deep.z) > 165.0f)
+        deep.x -= 100;
+    for (const char* light : {"midday", "sunset", "night"})
+        for (const float pitch : {0.15f, 0.5f, 1.2f})
+            for (const float down : {0.6f, 4.0f})
+            {
+                const Float3 eye{deep.x, 200.0f - down, deep.z};
+                char name[64];
+                std::snprintf(name, sizeof(name), "up-%.1f-%.1f", pitch, down);
+                auto shot = Panau(name, eye, eye + Float3{40, 40 * pitch, 30}, light);
+                graphics::SceneFilters chosen{};
+                chosen.fog = 1;
+                chosen.underwater = true;
+                // Each view follows a frame above the sea, so the sky history holds the sky.
+                const auto render = [&](bool stale) {
+                    auto above = shot;
+                    above.camera.y = 205.0f;
+                    auto primed = Prepare(above);
+                    DrawScene(above, primed, chosen, true);
+                    auto frame = Prepare(shot);
+                    DrawWater(shot, frame, false);
+                    staleDepth = stale;
+                    auto drawn = DrawScene(shot, frame, chosen, true);
+                    staleDepth = false;
+                    delete graphics::scene::resources;
+                    graphics::scene::resources = nullptr;
+                    return drawn;
+                };
+                const auto image = render(false);
+                if (image.empty())
+                {
+                    ++failures;
+                    continue;
+                }
+                // Each row's median, so the scattered bright specks do not count.
+                std::vector<float> rows(kHeight), row(kWidth);
+                for (UINT y = 0; y < kHeight; ++y)
+                {
+                    for (UINT x = 0; x < kWidth; ++x)
+                        row[x] = Luma(&image[(static_cast<size_t>(y) * kWidth + x) * 4]);
+                    std::nth_element(row.begin(), row.begin() + kWidth / 2, row.end());
+                    rows[y] = row[kWidth / 2];
+                }
+                int band = -1;
+                float worst = 0;
+                // A band: five rows in a row each darker than both rows 16 px beyond the band.
+                for (UINT y = 18; y + 18 < kHeight; ++y)
+                {
+                    const float around = 0.5f * (rows[y - 18] + rows[y + 18]);
+                    float dip = 1e9f;
+                    for (UINT k = y - 2; k <= y + 2; ++k)
+                        dip = std::min(dip, std::min(rows[y - 18], rows[y + 18]) - rows[k]);
+                    if (dip > 0.12f * around + 1e-4f && dip / std::max(around, 1e-4f) > worst)
+                        worst = dip / std::max(around, 1e-4f), band = static_cast<int>(y);
+                }
+                const auto guessed = render(true);
+                double fresh = 0, found = 0;
+                for (size_t i = 0; i < image.size() / 4 && guessed.size() == image.size(); ++i)
+                    fresh += Luma(&image[i * 4]), found += Luma(&guessed[i * 4]);
+                const double ratio = fresh > 0 ? found / fresh : 0;
+                std::printf("  %s: %s; without the game's depth %.0f%% as bright.\n", shot.name,
+                    band < 0 ? "no dark band" : "a dark band", ratio * 100.0);
+                failures += ratio > 0.67 && ratio < 1.5 ? 0 : 1;
+                if (band >= 0)
+                    std::printf("    Rows around %d are %.0f%% darker than the rows beyond them.\n", band, worst * 100.0f);
+                failures += band < 0 ? 0 : 1;
+                if (folder)
+                {
+                    float peak = 1e-4f;
+                    for (size_t i = 0; i < image.size() / 4; ++i)
+                        peak = std::max(peak, Luma(&image[i * 4]));
+                    auto boosted = image;
+                    for (size_t i = 0; i < boosted.size(); ++i)
+                        if (i % 4 != 3)
+                            boosted[i] = std::sqrt(std::min(boosted[i] / peak, 1.0f));
+                    WriteImage(std::string(folder) + "/" + (shot.name + 6) + ".bmp", boosted);
+                }
+            }
+    return failures;
+}
+
+/// <summary>Clouds at night under a blue night sky, with and without a weather mod's grey fog colour.</summary>
+/// <remarks>Writes the sky without and with the clouds side by side. Cloud pixels must keep at least 90% of the sky's blue
+/// share, 85% under the grey fog, and stay under twice its brightness, rather than reading as lit grey.</remarks>
+int RenderNightClouds(const char* folder)
+{
+    if (!BakePanau())
+        return 1;
+    int failures = 0;
+    const Float3 eye{-1504, PanauHeight(-1504, 896) + 30.0f, 896};
+    for (const bool fogged : {false, true})
+    {
+        auto shot = Panau(fogged ? "night-clouds-fog" : "night-clouds", eye, eye + Float3{60, 18, 40}, "night");
+        shot.skyTop = {0.03f, 0.06f, 0.16f};
+        shot.skyHorizon = {0.06f, 0.1f, 0.22f};
+        shot.sunColor = {0.41f, 0.69f, 1.0f};
+        sentWeather = {};
+        if (fogged)
+        {
+            sentWeather.fogColor[0] = 0.8f, sentWeather.fogColor[1] = 0.81f, sentWeather.fogColor[2] = 0.82f;
+            sentWeather.fogColorWeight = 1.0f;
+        }
+        graphics::SetCloudClock(37.0f);
+        graphics::SceneFilters chosen{};
+        chosen.fog = 1;
+        auto plain = Prepare(shot);
+        const auto sky = DrawScene(shot, plain, chosen);
+        chosen.clouds = 2;
+        auto clouded = Prepare(shot);
+        const auto with = DrawScene(shot, clouded, chosen);
+        graphics::SetCloudClock(-1.0f);
+        sentWeather = {};
+        if (sky.empty() || with.size() != sky.size())
+        {
+            ++failures;
+            continue;
+        }
+        double skySum[3]{}, cloudSum[3]{};
+        size_t skyCount = 0, cloudCount = 0;
+        const auto depth = Read(plain.linear.texture.Get());
+        for (size_t i = 0; i < sky.size() / 4; ++i)
+        {
+            if (depth[i] < 40000.0f)
+                continue;
+            const bool cloud = std::fabs(Luma(&with[i * 4]) - Luma(&sky[i * 4])) > 0.1f * Luma(&sky[i * 4]) + 0.002f;
+            for (int c = 0; c < 3; ++c)
+                (cloud ? cloudSum : skySum)[c] += (cloud ? with : sky)[i * 4 + c];
+            ++(cloud ? cloudCount : skyCount);
+        }
+        const auto share = [](const double* sum) { return sum[2] / std::max(sum[0] + sum[1] + sum[2], 1e-9); };
+        const auto luma = [](const double* sum, size_t n) {
+            return (0.2126 * sum[0] + 0.7152 * sum[1] + 0.0722 * sum[2]) / std::max<double>(static_cast<double>(n), 1.0);
+        };
+        const double skyBlue = share(skySum), cloudBlue = share(cloudSum);
+        const double skyLuma = luma(skySum, skyCount), cloudLuma = luma(cloudSum, cloudCount);
+        std::printf("  %s: clouds cover %zu sky pixels, blue share %.2f against the sky's %.2f, brightness %.3f against %.3f.\n",
+            shot.name, cloudCount, cloudBlue, skyBlue, cloudLuma, skyLuma);
+        failures += cloudCount > 1000 && cloudBlue >= (fogged ? 0.85 : 0.9) * skyBlue && cloudLuma < 2.0 * skyLuma ? 0 : 1;
+        if (folder)
+        {
+            auto boostedSky = sky, boostedWith = with;
+            for (auto* image : {&boostedSky, &boostedWith})
+                for (size_t i = 0; i < image->size(); ++i)
+                    if (i % 4 != 3)
+                        (*image)[i] = std::min((*image)[i] * 3.0f, 1.0f);
+            WritePair(std::string(folder) + "/" + (shot.name + 6) + ".bmp", boostedSky, boostedWith, kWidth / 4, kHeight / 4);
+        }
+    }
+    return failures;
+}
+
 /// <summary>Wake constants for a source at head moving along heading at speed in metres per second.</summary>
 /// <remarks>Sixteen samples a quarter second apart, as the wake tracker keeps them.</remarks>
 std::vector<float> Trail(Float3 head, Float3 heading, float speed, float halfWidth)
@@ -1975,6 +2142,10 @@ int main(int argc, char** argv)
     GetEnvironmentVariableA("SHOWCASE_ONLY", only, sizeof(only));
     if (!std::strcmp(only, "grass"))
         return RenderDistantGrass(folder) ? 1 : 0;
+    if (!std::strcmp(only, "under"))
+        return RenderUnderwaterUp(folder) ? 1 : 0;
+    if (!std::strcmp(only, "night"))
+        return RenderNightClouds(folder) ? 1 : 0;
     int failures = 0;
     failures += OffshoreTaller();
     failures += FoamAtWaterline(folder);
@@ -1992,6 +2163,8 @@ int main(int argc, char** argv)
     failures += Turn(RainOnBeach(), folder) + Turn(Sandstorm(), folder);
     failures += RenderPanau(folder);
     failures += RenderDistantGrass(folder);
+    failures += RenderUnderwaterUp(folder);
+    failures += RenderNightClouds(folder);
     std::printf(failures ? "Showcase failed.\n" : "Water and precipitation behave.\n");
     waterPack.reset();
     return failures ? 1 : 0;

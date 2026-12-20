@@ -26,6 +26,7 @@ struct View
     float fieldOfView{};
     ID3D10ShaderResourceView* depth{};
     bool hasSun{};
+    bool depthCurrent{true}; // False when the game skipped its depth pass this frame and depth holds an older frame.
 };
 
 /// <summary>Why a view read stopped, or Ready.</summary>

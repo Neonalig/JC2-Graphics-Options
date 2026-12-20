@@ -300,12 +300,26 @@ float SeaDistance(float3 ray)
     return above > 0.0 && ray.y < -1e-5 ? above / -ray.y : 1e9;
 }
 
+// The sky's horizon colour, averaged over the last frames.
+float3 HorizonSky()
+{
+    float4 history = horizonColor.Load(int3(0, 0, 0));
+    return history.a > 0.0 ? history.rgb : float3(0.62, 0.68, 0.75);
+}
+
+// Another mod's fog colour in the sky's light: it may be no brighter than the horizon, so a grey fog stays dark at night.
+float3 LitTint(float3 sky)
+{
+    float lit = dot(sky, float3(0.2126, 0.7152, 0.0722)) * 1.2;
+    float own = dot(tintTerms.rgb, float3(0.2126, 0.7152, 0.0722));
+    return tintTerms.rgb * min(1.0, lit / max(own, 1e-4));
+}
+
 // The haze colour: the sky's horizon colour, coloured by another mod's fog colour.
 float3 HazeColor()
 {
-    float4 history = horizonColor.Load(int3(0, 0, 0));
-    float3 sky = history.a > 0.0 ? history.rgb : float3(0.62, 0.68, 0.75);
-    return lerp(sky, tintTerms.rgb, tintTerms.w);
+    float3 sky = HorizonSky();
+    return lerp(sky, LitTint(sky), tintTerms.w);
 }
 
 float4 FogMain(float4 position : SV_Position) : SV_Target
@@ -434,14 +448,18 @@ float4 CloudMain(float4 position : SV_Position) : SV_Target
     if (end <= start)
         return float4(0.0, 0.0, 0.0, 1.0);
     // Clouds take another mod's fog colour only lightly; the sky and haze carry it.
-    float4 history = horizonColor.Load(int3(0, 0, 0));
-    float3 sky = history.a > 0.0 ? history.rgb : float3(0.62, 0.68, 0.75);
-    sky = lerp(sky, tintTerms.rgb, tintTerms.w * 0.25);
-    float3 ambient = lerp(sky, 1.0, 0.35);
+    float3 sky = HorizonSky();
+    sky = lerp(sky, LitTint(sky), tintTerms.w * 0.15);
+    // Daylight from above is a little whiter than the horizon, at the sky's own brightness; night skylight keeps its blue.
+    float3 ambient = lerp(sky, max(sky.r, max(sky.g, sky.b)) * 1.33, 0.2 * sunDirection.w);
     float cosine = dot(ray, sunDirection.xyz);
     // Forward scattering gives the silver lining towards the sun, back scattering the lit side away from it.
     float phase = min(lerp(Phase(cosine, 0.6), Phase(cosine, -0.25), 0.4) * 12.566371, 3.0);
     float3 sunLight = sunColor.rgb * sunDirection.w * 0.9;
+    // After sunset the game's light colour is the moon's, opposite the sun, here mostly in the sky's hue.
+    float3 moonLight = lerp(sunColor.rgb, sky / max(max(sky.r, max(sky.g, sky.b)), 1e-4) *
+        max(sunColor.r, max(sunColor.g, sunColor.b)), 0.75) * (1.0 - sunDirection.w) * saturate(-sunDirection.y * 4.0) * 0.12;
+    float moonPhase = min(Phase(-cosine, 0.6) * 12.566371, 3.0);
     float step = (end - start) / 32.0;
     // Interleaved gradient noise spreads the start over the step; the composite's filter averages it out.
     float t = start + step * frac(52.9829189 * frac(dot(position.xy, float2(0.06711056, 0.00583715))));
@@ -461,7 +479,7 @@ float4 CloudMain(float4 position : SV_Position) : SV_Target
             float beer = exp(-shadow * 2.2);
             float powder = 1.0 - exp(-density * 6.0);
             float3 lit = sunLight * beer * lerp(1.0, powder, 0.5 * saturate(1.0 - cosine)) * (0.45 + 0.55 * phase) +
-                ambient * lerp(0.4, 1.0, height);
+                ambient * lerp(0.4, 1.0, height) + moonLight * lerp(0.5, 1.0, height) * (0.45 + 0.55 * moonPhase);
             float opacity = 1.0 - exp(-density * 0.01 * step);
             color += transmittance * opacity * lit;
             transmittance *= 1.0 - opacity;
@@ -1040,11 +1058,34 @@ float3 Specks(float3 eye, float3 ray, float reach, float pixel, float share, flo
     return sum;
 }
 
+// The scene depth under the sea. When the game skipped its depth pass this frame, passTerms.x is 0 and the depth is
+// found along the view ray against the terrain of the world water map instead, so an older frame's depth never shows.
+float UnderwaterDepth(float2 uv)
+{
+    if (passTerms.x > 0.5)
+        return DepthAt(uv);
+    float3 ray = ViewRay(uv);
+    float3 eye = cameraOrigin.xyz;
+    float t = 0.0, step = 0.5;
+    [loop]
+    for (int i = 0; i < 32; ++i)
+    {
+        float3 p = eye + ray * (t + step);
+        if (p.y >= fogTerms.z)
+            break;
+        if (p.y <= SeaMap(p.xz).x)
+            return (t + step * 0.5) * dot(ray, -cameraBack.xyz);
+        t += step;
+        step *= 1.2;
+    }
+    return cameraOrigin.w;
+}
+
 float4 UnderwaterMain(float4 position : SV_Position) : SV_Target
 {
     float2 uv = position.xy / sizes.xy;
     float3 color = image.Load(int3(position.xy, 0)).rgb;
-    float depth = DepthAt(uv);
+    float depth = UnderwaterDepth(uv);
     float3 ray = ViewRay(uv);
     float sceneDistance = IsSky(depth) ? 1e6 : length(ViewOffset(uv, depth));
     float3 eye = cameraOrigin.xyz;
@@ -1075,8 +1116,10 @@ float4 UnderwaterMain(float4 position : SV_Position) : SV_Target
         float facing = dot(normalize(float3(tilt.x, 1.0, tilt.y)), ray);
         float window = smoothstep(0.63, 0.69, facing);
         // The mirror shows what lies below: the bed where the mirrored ray lands on screen, the water's colour elsewhere.
+        // Only a point under the sea counts as bed; the surface seen from below and the sky never do. The bed shows
+        // through at most half, as the water in front of it scatters.
         float3 mirrored = float3(ray.x, -ray.y, ray.z);
-        float3 mirror = scatter * scatter * lerp(0.7, 0.9, shallow);
+        float3 mirror = scatter * scatter;
         float reflected = 30.0;
         [unroll]
         for (int k = 0; k < 2; ++k)
@@ -1085,12 +1128,15 @@ float4 UnderwaterMain(float4 position : SV_Position) : SV_Target
             float2 back = clip.xy / max(clip.w, 1e-3) * float2(0.5, -0.5) + 0.5;
             if (clip.w < 0.3 || any(back < 0.0) || any(back > 1.0))
                 break;
-            float behind = DepthAt(back);
-            reflected = IsSky(behind) ? 200.0 : max(length(ViewOffset(back, behind)) - exit, 1.0);
+            float behind = UnderwaterDepth(back);
+            float3 seen = ViewOffset(back, behind);
+            if (IsSky(behind) || eye.y + seen.y > sea - 0.25)
+                break;
+            reflected = max(length(seen) - exit, 1.0);
             if (k == 1)
             {
                 float3 bedColor = image.SampleLevel(linearClamp, back, 0).rgb;
-                float3 kept = exp(-extinction * (exit + reflected));
+                float3 kept = min(exp(-extinction * (exit + reflected)), 0.5);
                 mirror = bedColor * bedColor * kept + mirror * (1.0 - kept);
             }
         }
@@ -1104,8 +1150,8 @@ float4 UnderwaterMain(float4 position : SV_Position) : SV_Target
         // Caustics on the bed, focused by the waves above it and fading out by 15 m down.
         float3 here = ViewOffset(uv, depth);
         float2 texel = 2.0 / sizes.zw;
-        float3 across = ViewOffset(uv + float2(texel.x, 0.0), DepthAt(uv + float2(texel.x, 0.0))) - here;
-        float3 down = ViewOffset(uv + float2(0.0, texel.y), DepthAt(uv + float2(0.0, texel.y))) - here;
+        float3 across = ViewOffset(uv + float2(texel.x, 0.0), UnderwaterDepth(uv + float2(texel.x, 0.0))) - here;
+        float3 down = ViewOffset(uv + float2(0.0, texel.y), UnderwaterDepth(uv + float2(0.0, texel.y))) - here;
         float3 normal = normalize(cross(across, down));
         normal *= normal.y < 0.0 ? -1.0 : 1.0;
         float3 spot = eye + here;
@@ -1383,6 +1429,9 @@ bool loggedDepth{};
 unsigned loggedWaits{};
 bool loggedView{};
 bool wasSubmerged{};
+// The game's depth pass count at the last 3D frame, and whether that frame had fresh depth.
+unsigned lastDepthDraws{};
+bool depthWasCurrent{true};
 ULONGLONG nextSkyLog{};
 ULONGLONG nextLookLog{};
 
@@ -1749,6 +1798,8 @@ struct PrecipitationState
     bool started{};
 };
 PrecipitationState precipitationState;
+// Set by an instant atmosphere change: the ground takes its wet or dry state at once on the next frame.
+std::atomic<bool> snapWetness{};
 
 double Wrapped(double value, double period)
 {
@@ -1794,7 +1845,8 @@ void DrawPrecipitation(Resources& current, const View& view, ID3D10RenderTargetV
     state.sheets[1] = Wrapped(state.sheets[1] + kKinds[1].fall * seconds, kSheetPeriod);
     state.sheets[2] = Wrapped(state.sheets[2] + weather.windSpeed * seconds, kSheetPeriod);
     // Ground soaks through over about 45 s of heavy rain and dries over 3 minutes.
-    state.wetness = std::clamp(state.wetness + seconds * (rain > 0.05f ? rain / 45.0f : -1.0f / 180.0f), 0.0f, 1.0f);
+    state.wetness = snapWetness.exchange(false) ? (rain > 0.05f ? 1.0f : 0.0f) :
+        std::clamp(state.wetness + seconds * (rain > 0.05f ? rain / 45.0f : -1.0f / 180.0f), 0.0f, 1.0f);
     if (total <= 0.0f)
         state.started = false;
     if (total <= 0.0f && state.wetness <= 0.0f)
@@ -2146,6 +2198,7 @@ void DrawAtmosphere(Resources& current, const View& view, ID3D10RenderTargetView
     if (submerged)
     {
         CopyBack(current, backTexture, backDesc);
+        constants.pass[0] = view.depthCurrent ? 1.0f : 0.0f;
         SetConstants(current, constants);
         watermap::Bind(device);
         Pass(device, current.underwater.Get(), back, backDesc.Width, backDesc.Height, nullptr,
@@ -2256,6 +2309,8 @@ void SetAtmosphereOverride(const AtmosphereOverride* value, bool instant)
     currentOverride = next;
     transition.snap |= instant;
     ReleaseSRWLockExclusive(&overrideLock);
+    if (instant)
+        scene::snapWetness = true;
 }
 
 AtmosphereOverride CurrentAtmosphereOverride()
@@ -2483,6 +2538,18 @@ void __cdecl BeforeHud(ID3D10Device* device, ID3D10Texture2D* sceneImage)
         sceneImage->GetDesc(&desc);
         const auto status = ReadView(gameImage, desc.Height ? static_cast<float>(desc.Width) / desc.Height : 0.0f, view);
         view.depth = SceneDepth();
+        const unsigned depthDraws = SceneDepthDraws();
+        view.depthCurrent = depthDraws != lastDepthDraws;
+        lastDepthDraws = depthDraws;
+        if (view.depth && view.depthCurrent != depthWasCurrent)
+        {
+            depthWasCurrent = view.depthCurrent;
+            char line[200];
+            std::snprintf(line, sizeof(line), view.depthCurrent ? "The game drew its scene depth again, at %.1f m above "
+                "the sea." : "The game skipped its scene depth pass at %.1f m above the sea; the underwater view finds "
+                "depths from the water map while it does.", view.origin[1] - kSeaLevel);
+            Write(line);
+        }
         hasView = status == ViewStatus::Ready && view.depth;
         static const char* const kWaits[] = {"", "The atmosphere waits for the camera manager.",
             "The atmosphere waits for a current camera.", "The atmosphere skips a camera with a broken transform.",
