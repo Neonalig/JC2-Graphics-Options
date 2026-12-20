@@ -68,15 +68,15 @@ def with_tilt(slopes, target):
 
 
 def normal_detail_a():
-    """Small wind ripples: choppy crescent wavelets in calm and active patches, over a soft swell and fine grain."""
+    """Small wind ripples: bold crescent wavelets aligned to a diagonal wind, in busy patches between calm ones."""
     rng = np.random.default_rng(101)
     wind = np.radians(-45)
-    wavelets = fields.ocean_slopes(1024, rng, cycles=(10, 200), peak=22, spread=0.45, chop=0.75, sharpness=3.0,
+    wavelets = fields.ocean_slopes(1024, rng, cycles=(10, 200), peak=20, spread=0.7, chop=0.8, sharpness=3.5,
                                    angle=wind)
-    swell = fields.ocean_slopes(1024, rng, cycles=(2, 12), peak=4, spread=0.4, angle=wind + 0.3)
+    swell = fields.ocean_slopes(1024, rng, cycles=(2, 10), peak=3, spread=0.4, angle=wind + 0.3)
     grain = fields.ocean_slopes(1024, rng, cycles=(40, 400), peak=90, spread=0.2, sharpness=2.0)
-    envelope = fields.equalize(fields.spectral_noise((1024, 1024), rng, 120, 500))[..., None]
-    slopes = wavelets * (0.3 + envelope) + 0.2 * swell + 0.15 * grain
+    envelope = fields.equalize(fields.spectral_noise((1024, 1024), rng, 150, 600))[..., None] ** 2
+    slopes = wavelets * (0.12 + envelope) + 0.12 * swell + 0.05 * grain
     return with_tilt(slopes, 0.68)
 
 
@@ -99,21 +99,22 @@ def warp_noise(shape, rng, field_low, field_high, warp_low, warp_high, amount, *
 
 
 def foam():
-    """Open-water foam: mottled cloudy density with dark holes, crossed by thin crinkled bright veins."""
+    """Open-water foam: a dark, soft cloudy field dominated by crinkled bright veins with a wide glow."""
     shape = (2048, 2048)
     rng = np.random.default_rng(303)
     streak = dict(stretch=1.4, angle=np.radians(-50))
-    clouds = warp_noise(shape, rng, 90, 700, 200, 800, 6, beta=1.4, **streak)
-    mottle = fields.spectral_noise(shape, rng, 12, 90, beta=0.8, **streak)
-    wander = warp_noise(shape, rng, 120, 600, 24, 100, 2.5, beta=1.2, **streak)
-    web = warp_noise(shape, rng, 160, 700, 24, 100, 2.5, beta=1.2)
+    clouds = warp_noise(shape, rng, 100, 700, 200, 650, 5, beta=1.8, **streak)
+    wander = warp_noise(shape, rng, 125, 560, 20, 80, 2.0, beta=1.2, **streak)
     contour = 0.8 * (clouds + 0.5) + 0.6 * wander  # outlines the dark holes, wandering off them
+    webs = [warp_noise(shape, rng, low, high, 24, 100, 2.5, beta=1.2) for low, high in ((160, 700), (110, 440))]
     gy, gx = np.mgrid[0:shape[0], 0:shape[1]].astype(np.float64)
-    jx, jy = (3.0 * fields.spectral_noise(shape, rng, 30, 90) for _ in range(2))
-    lines = [(fields.sample(e, gx + jx, gy + jy), w) for e, w in ((contour, 1.0), (web, 0.7))]  # crinkle the veins
-    veins = sum(w * (np.exp(-(e / 0.12) ** 2) + 0.45 * np.exp(-(e / 0.45) ** 2)) for e, w in lines)
+    jx, jy = (2.5 * fields.spectral_noise(shape, rng, 16, 50) for _ in range(2))
+    sets = ((contour, 1.0), (webs[0], 0.8), (webs[1], 0.35))
+    lines = [(fields.sample(e, gx + jx, gy + jy), w) for e, w in sets]  # crinkle the veins
+    veins = sum(w * (np.exp(-(e / 0.11) ** 2) + 0.45 * np.exp(-(e / 0.35) ** 2)) for e, w in lines)
     grain = fields.spectral_noise(shape, rng, 3, 14, beta=0.3, stretch=3.0, angle=np.radians(-50))
-    field = clouds + 0.1 * mottle + 1.6 * veins * (0.5 + 0.5 * (clouds > -0.8)) + 0.06 * grain
+    mottle = fields.spectral_noise(shape, rng, 12, 100, beta=0.8, stretch=2.5, angle=np.radians(-50))
+    field = 0.45 * clouds + 0.12 * mottle + 1.5 * veins + 0.05 * grain
     return histogram(field, "foam")
 
 

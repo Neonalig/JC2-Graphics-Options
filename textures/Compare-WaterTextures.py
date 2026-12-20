@@ -143,6 +143,10 @@ def main():
         height = 384
         row = np.concatenate([panel(reference, height), np.full((height, 24, 3), 0, np.uint8), panel(ours, height)], 1)
         Image.fromarray(row).save(args.out / f"{slot}.png")
+        side = min(512, *reference.shape[:2], *ours.shape[:2])
+        crops = [np.round(display(image[:side, :side]) * 255).astype(np.uint8) for image in (reference, ours)]
+        Image.fromarray(np.concatenate([crops[0], np.zeros((side, 16, 3), np.uint8), crops[1]], 1)).save(
+            args.out / f"{slot}_crop.png")
     text = "\n".join(report) + "\n"
     (args.out / "stats.txt").write_text(text, encoding="ascii")
     print(text, end="")
