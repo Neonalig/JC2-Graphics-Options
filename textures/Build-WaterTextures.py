@@ -99,23 +99,28 @@ def warp_noise(shape, rng, field_low, field_high, warp_low, warp_high, amount, *
 
 
 def foam():
-    """Open-water foam: a dark, soft cloudy field dominated by crinkled bright veins with a wide glow."""
+    """Open-water foam: a dark-to-mid cloudy field crossed by wandering veins with a wide soft glow.
+
+    Veins cluster into soft bright zones. Tuned by eye against the reference, so the histogram is only close.
+    """
     shape = (2048, 2048)
     rng = np.random.default_rng(303)
     streak = dict(stretch=1.4, angle=np.radians(-50))
     clouds = warp_noise(shape, rng, 100, 700, 200, 650, 5, beta=1.8, **streak)
-    wander = warp_noise(shape, rng, 125, 560, 20, 80, 2.0, beta=1.2, **streak)
-    contour = 0.8 * (clouds + 0.5) + 0.6 * wander  # outlines the dark holes, wandering off them
-    webs = [warp_noise(shape, rng, low, high, 24, 100, 2.5, beta=1.2) for low, high in ((160, 700), (110, 440))]
+    zones = fields.equalize(fields.spectral_noise(shape, rng, 250, 1000, beta=1.5))
+    webs = [warp_noise(shape, rng, low, high, 20, 80, 2.0, beta=1.2, **streak)
+            for low, high in ((160, 700), (110, 440), (220, 900))]
+    contour = 0.8 * (clouds + 0.5) + 0.6 * webs[2]
     gy, gx = np.mgrid[0:shape[0], 0:shape[1]].astype(np.float64)
     jx, jy = (2.5 * fields.spectral_noise(shape, rng, 16, 50) for _ in range(2))
-    sets = ((contour, 1.0), (webs[0], 0.8), (webs[1], 0.35))
+    sets = ((webs[0], 1.0), (webs[1], 0.7), (contour, 0.25))
     lines = [(fields.sample(e, gx + jx, gy + jy), w) for e, w in sets]  # crinkle the veins
-    veins = sum(w * (np.exp(-(e / 0.11) ** 2) + 0.45 * np.exp(-(e / 0.35) ** 2)) for e, w in lines)
-    grain = fields.spectral_noise(shape, rng, 3, 14, beta=0.3, stretch=3.0, angle=np.radians(-50))
+    veins = sum(w * (np.exp(-(e / 0.2) ** 2) + 0.8 * np.exp(-(e / 0.9) ** 2)) for e, w in lines)
     mottle = fields.spectral_noise(shape, rng, 12, 100, beta=0.8, stretch=2.5, angle=np.radians(-50))
-    field = 0.45 * clouds + 0.12 * mottle + 1.5 * veins + 0.05 * grain
-    return histogram(field, "foam")
+    grain = fields.spectral_noise(shape, rng, 3, 14, beta=0.3, stretch=3.0, angle=np.radians(-50))
+    field = 0.5 * clouds + 0.1 * mottle + 1.8 * veins * (0.35 + 1.3 * zones) + 0.04 * grain + 0.8 * zones
+    low, high = np.percentile(field, [0.5, 99.0])
+    return np.clip((field - low) / (high - low), 0, 1) ** 0.8
 
 
 def foam_shore():
