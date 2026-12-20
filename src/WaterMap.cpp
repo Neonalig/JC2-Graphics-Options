@@ -258,6 +258,32 @@ std::uint16_t Half(float value)
     return static_cast<std::uint16_t>(sign | (exponent << 10) | ((mantissa + 0x1000) >> 13));
 }
 
+/// <summary>Fills the heights not known with a smooth surface that meets the known heights around them.</summary>
+void Smooth(std::vector<float>& bed, const std::vector<bool>& known)
+{
+    std::vector<int> holes;
+    for (int i = 0; i < kSize * kSize; ++i)
+        if (!known[i])
+            holes.push_back(i);
+    // Over-relaxed Gauss-Seidel on the Laplace equation: a hole several patches across settles within a few hundred
+    // sweeps.
+    for (int sweep = 0; sweep < 600; ++sweep)
+        for (const int i : holes)
+        {
+            const int x = i % kSize, y = i / kSize;
+            float sum = 0;
+            int count = 0;
+            if (x > 0)
+                sum += bed[i - 1], ++count;
+            if (x + 1 < kSize)
+                sum += bed[i + 1], ++count;
+            if (y > 0)
+                sum += bed[i - kSize], ++count;
+            if (y + 1 < kSize)
+                sum += bed[i + kSize], ++count;
+            bed[i] += 1.9f * (sum / count - bed[i]);
+        }
+}
 std::filesystem::path gamePath;
 LogLine logLine{};
 std::mutex readyLock;
@@ -305,53 +331,23 @@ bool Bake(const std::filesystem::path& game, Map& map, std::string& error)
         return false;
     const auto cells = Place(patches);
     std::vector<float> bed(static_cast<size_t>(kSize) * kSize);
-    // A cell no edge placed holds a flat patch: it takes the height of its neighbours' shared border.
-    std::vector<float> fill(kPatches * kPatches, NAN);
+    // A cell no edge placed holds a flat patch, whose edges match nothing: its heights are filled in smoothly from the
+    // texels around it.
     map.patches = 0;
-    for (int c = 0; c < kPatches * kPatches; ++c)
-        if (cells[c] >= 0)
-            ++map.patches, fill[c] = 0;
-    for (bool changed = true; changed;)
-    {
-        changed = false;
-        for (int c = 0; c < kPatches * kPatches; ++c)
-        {
-            if (!std::isnan(fill[c]))
-                continue;
-            const int x = c % kPatches, y = c / kPatches;
-            float sum = 0;
-            int count = 0;
-            const int dx[4] = {1, -1, 0, 0}, dy[4] = {0, 0, 1, -1};
-            for (int k = 0; k < 4; ++k)
-            {
-                const int nx = x + dx[k], ny = y + dy[k];
-                if (nx < 0 || ny < 0 || nx >= kPatches || ny >= kPatches)
-                    continue;
-                const int n = ny * kPatches + nx;
-                if (cells[n] >= 0)
-                {
-                    // The neighbour's texels along the shared border.
-                    const auto& texels = patches[cells[n]].texels;
-                    for (int i = 0; i < kTexelsPerPatch; ++i)
-                        sum += dx[k] ? texels[i * kTexelsPerPatch + (dx[k] > 0 ? 0 : kTexelsPerPatch - 1)] :
-                            texels[(dy[k] > 0 ? 0 : kTexelsPerPatch - 1) * kTexelsPerPatch + i];
-                    count += kTexelsPerPatch;
-                }
-                else if (!std::isnan(fill[n]) && fill[n] != 0)
-                    sum += fill[n], ++count;
-            }
-            if (count)
-                fill[c] = sum / count, changed = true;
-        }
-    }
+    std::vector<bool> known(bed.size());
     for (int c = 0; c < kPatches * kPatches; ++c)
     {
         const int px = c % kPatches, py = c / kPatches;
+        map.patches += cells[c] >= 0;
         for (int ty = 0; ty < kTexelsPerPatch; ++ty)
             for (int tx = 0; tx < kTexelsPerPatch; ++tx)
-                bed[(py * kTexelsPerPatch + ty) * kSize + px * kTexelsPerPatch + tx] =
-                    cells[c] >= 0 ? patches[cells[c]].texels[ty * kTexelsPerPatch + tx] : (std::isnan(fill[c]) ? 0.0f : fill[c]);
+            {
+                const size_t i = static_cast<size_t>(py * kTexelsPerPatch + ty) * kSize + px * kTexelsPerPatch + tx;
+                known[i] = cells[c] >= 0;
+                bed[i] = known[i] ? patches[cells[c]].texels[ty * kTexelsPerPatch + tx] : kSeaLevel;
+            }
     }
+    Smooth(bed, known);
     patches.clear();
     Derive(bed, map);
     map.seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - started).count();

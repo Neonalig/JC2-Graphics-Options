@@ -2,3 +2,4 @@
 /releases/
 /local/
 /textures/build/
+__pycache__/

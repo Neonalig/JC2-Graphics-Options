@@ -363,7 +363,7 @@ float Wake(float2 position, inout float2 slope)
     // The trail segment closest to the point.
     float best = 1e9;
     float2 closest = 0, along = 0;
-    float age = 0, speed = 0, start = 0;
+    float age = 0, speed = 0;
     [loop]
     for (int i = 0; i < 15; ++i)
     {
@@ -382,7 +382,6 @@ float Wake(float2 position, inout float2 slope)
             along = length2 > 1e-4 ? step * rsqrt(length2) : 0;
             age = lerp(a.z, b.z, t);
             speed = lerp(a.w, b.w, t);
-            start = i == 0 ? t : 1.0;
         }
     }
     float moving = saturate((speed - 0.5) / 4.0);
@@ -392,11 +391,12 @@ float Wake(float2 position, inout float2 slope)
     float centre = exp(-Square(lateral / (width * (1.0 + age * 0.6))));
     float armWidth = 0.35 + age * 0.35;
     float arm = exp(-Square((lateral - spread) / armWidth));
-    // Points beside or ahead of the newest sample get no trail wake; the bow wave covers them.
+    // Ahead of the newest sample the trail fades out over a hull width, so its end is rounded rather than cut; the bow
+    // wave covers the water there.
     float2 heading = -normalize(wakeTrail[1].xy - wakeTrail[0].xy + float2(1e-5, 0));
     float2 fromHead = position - wakeTrail[0].xy;
-    float behind = saturate(-dot(fromHead, heading) / max(width, 0.1) + 0.5);
-    float trail = (centre * 0.9 + arm * 0.7) * moving * life * (start > 0.0 ? 1.0 : behind);
+    float ahead = max(dot(fromHead, heading), 0.0);
+    float trail = (centre * 0.9 + arm * 0.7) * moving * life * exp(-Square(ahead / max(width, 0.1)));
     // Ripples running out across the arms.
     float2 side = lateral > 1e-3 ? (position - closest) / lateral : 0;
     float rippleEnvelope = exp(-Square((lateral - spread) / (armWidth * 3.0))) * moving * life;
@@ -607,7 +607,8 @@ Output main(Surface input)
         DetailLayer(packDetailA, input.foamUv.xy, 0.37, 2.4, 0.16, clock) * 0.12 +
         DetailLayer(packDetailB, input.foamUv.xy, 0.137, 4.1, 0.2, clock) * 0.14 +
         DetailLayer(packDetailB, input.foamUv.xy, 0.051, 5.6, 0.25, clock) * 0.12;
-    packDetail *= patchy * lerp(0.6, 1.5, storm) * lerp(1.0, 0.7, still);
+    // Past a few hundred metres the ripples are finer than a pixel: they only speckle the reflection, so they fade out.
+    packDetail *= patchy * lerp(0.6, 1.5, storm) * lerp(1.0, 0.7, still) * (1.0 - smoothstep(200.0, 1200.0, distance));
     float2 wakeSlope = 0;
     float wakeFoam = Wake(input.foamUv.xy, wakeSlope);
     gradient -= (detail + wakeSlope) / waves[0].x;
@@ -657,7 +658,9 @@ Output main(Surface input)
     float river = smoothstep(600.0, 2000.0, map.z) * (1.0 - smoothstep(150.0, 400.0, map.y));
     float inland = max(lake, river);
     float turbidity = lerp(1.6, 2.2, inland);
-    float3 transmit = exp2(-path * globals[14].w * turbidity * lerp(float3(3.5, 1.0, 0.7), float3(2.0, 1.1, 1.1), inland));
+    // Sea water is clear: sand shows through 10 m of it, losing red first, which is the turquoise over sand. Silt takes
+    // the blue first, so the bed of a river or lake shows green-brown.
+    float3 transmit = exp2(-path * globals[14].w * turbidity * lerp(float3(0.8, 0.17, 0.13), float3(1.3, 1.1, 1.7), inland));
     // The game's water colour sets the brightness and the sun and ambient light set the hue. The share of the light that
     // is direct sun sets how vivid the water is, so it greys and dims at night, under cloud and in storms.
     float3 sunLit = globals[3].xyz * saturate(-globals[4].y);
@@ -665,12 +668,12 @@ Output main(Surface input)
     float lightLuma = max(dot(light, kLuma), 1e-4);
     float sunShare = saturate(dot(sunLit, kLuma) / lightLuma) * (1.0 - 0.6 * storm);
     float3 tint = lerp(1.0, light / lightLuma, 0.6) * dot(globals[14].xyz, kLuma);
-    // The bed depth from the world map grades the colour: turquoise over sand, teal by 10 m, navy past 40 m.
-    float3 shallow = lerp(float3(0.24, 0.72, 0.62), float3(0.45, 0.66, 0.5), inland) * lerp(0.8, 1.3, sunShare) * tint;
-    float3 middle = lerp(float3(0.05, 0.36, 0.44), float3(0.2, 0.3, 0.22), inland) * tint;
-    float3 deep = lerp(float3(0.02, 0.09, 0.22), float3(0.08, 0.17, 0.2), inland) * tint;
-    float3 scatter = lerp(lerp(shallow, middle, smoothstep(0.0, lerp(10.0, 5.0, inland), waterDepth)), deep,
-        smoothstep(8.0, 40.0, waterDepth));
+    // The bed depth from the world map grades the colour: turquoise over sand, teal by 15 m, navy past 50 m.
+    float3 shallow = lerp(float3(0.22, 0.85, 0.82), float3(0.42, 0.5, 0.3), inland) * lerp(1.0, 2.0, sunShare) * tint;
+    float3 middle = lerp(float3(0.04, 0.42, 0.6), float3(0.22, 0.26, 0.15), inland) * lerp(1.0, 1.4, sunShare) * tint;
+    float3 deep = lerp(float3(0.03, 0.14, 0.28), float3(0.1, 0.12, 0.08), inland) * tint;
+    float3 scatter = lerp(lerp(shallow, middle, smoothstep(2.0, lerp(15.0, 5.0, inland), waterDepth)), deep,
+        smoothstep(lerp(12.0, 5.0, inland), 50.0, waterDepth));
     scatter = lerp(dot(scatter, kLuma).xxx, scatter, lerp(0.35, 1.0, sunShare));
     // Storms stir the water grey-green.
     scatter = lerp(scatter, dot(scatter, kLuma) * float3(0.85, 1.0, 1.0), 0.4 * storm);
@@ -688,7 +691,8 @@ Output main(Surface input)
     under *= 1.0 + clamp(dot(-gradient, toSun) * 0.8, -0.3, 0.3) * saturate(sun.z * 4.0);
 
     // Reflection: the game's planar sky reflection, blurred by roughness, and traced scene reflections.
-    float2 reflectUv = normal.xy * material[1].z * 1.5 + (input.projected.xy / input.projected.z + float2(0.0, -0.01));
+    float2 reflectUv = normal.xy * material[1].z * 1.5 / (1.0 + distance / 300.0) +
+        (input.projected.xy / input.projected.z + float2(0.0, -0.01));
     float4 sky = reflection.SampleBias(reflectionSampler, reflectUv, roughness * 6.0);
     sky.rgb *= 0.9;
 #if WATER >= 2
@@ -696,8 +700,13 @@ Output main(Surface input)
     sky.rgb = lerp(sky.rgb, traced.rgb * 0.85, traced.a);
 #endif
     float clear = 1.0 - sky.w;
-    float facing = saturate(dot(normal, eye));
-    float fresnel = 0.02 + (max(1.0 - roughness, 0.02) - 0.02) * pow(1.0 - facing, 5.0);
+    // Fresnel takes the waves the pixel resolves: far off, a slope tipped towards the eye would show the dark deep body
+    // in specks through the sky reflection.
+    float facing = saturate(dot(normalize(lerp(normal, float3(0.0, 0.0, 1.0), saturate(distance / 1500.0) * 0.6)), eye));
+    // Shallow sea over sand glows through the reflection the way it does in the sun: its reflection gives way to the
+    // body until the bed falls past 20 m.
+    float fresnel = (0.02 + (max(1.0 - roughness, 0.02) - 0.02) * pow(1.0 - facing, 5.0)) *
+        lerp(0.6, 1.0, max(smoothstep(3.0, 20.0, waterDepth), inland));
     float3 color = lerp(under, sky.rgb, fresnel);
 
     // Sun specular: GGX with Smith visibility.

@@ -60,6 +60,8 @@ struct Shot
     Float3 waterColor{0.01517524f, 0.09387587f, 0.124741f};
     // The world water map the shot draws with, or null to bake one from the height field.
     const graphics::watermap::Map* map{};
+    // Wake constants in the layout of graphics::wake::Constants, or empty for no wake.
+    std::vector<float> wake;
 };
 
 /// <summary>Row-vector view-projection matching the game: reversed depth, raw depth 0.5 / distance - 1e-5.</summary>
@@ -682,7 +684,7 @@ Frame Prepare(const Shot& setting)
     frame.vertexConstants = {Constants(vertexGlobals), Constants(mirror), Constants(vertexWaves), Constants(world),
         materialBuffer, Constants(std::vector<float>(4)), oceanBuffer};
     frame.pixelConstants = {Constants(globals), materialBuffer, Constants(pixelWaves), nullptr, nullptr,
-        Constants(std::vector<float>(68)), oceanBuffer};
+        Constants(setting.wake.empty() ? std::vector<float>(68) : setting.wake), oceanBuffer};
     return frame;
 }
 
@@ -1285,6 +1287,75 @@ Shot RainOnBeach()
     return setting;
 }
 
+/// <summary>Rain at one instant sits on the same world points as the camera turns: the precipitation seen before a
+/// 7 degree turn, carried to the turned camera's pixels, matches the turned frame's.</summary>
+/// <remarks>Compares the correlation of the carried change with the turned frame's against that of the unmoved one.
+/// Writes both frames.</remarks>
+int RainTurn(const char* folder)
+{
+    graphics::SetCloudClock(37.0f);
+    auto setting = RainOnBeach();
+    setting.forward = {0.25f, -0.35f, -1};
+    std::vector<float> change[2];
+    Lens lens[2];
+    for (int k = 0; k < 2; ++k)
+    {
+        if (k)
+        {
+            const float a = 0.12f;
+            const Float3 f = setting.forward;
+            setting.forward = {f.x * std::cos(a) - f.z * std::sin(a), f.y, f.x * std::sin(a) + f.z * std::cos(a)};
+        }
+        auto frame = Prepare(setting);
+        lens[k] = frame.camera;
+        const auto before = DrawWater(setting, frame, false);
+        const auto after = DrawPrecipitation(setting, frame);
+        if (before.empty() || after.size() != before.size())
+            return 1;
+        if (folder)
+            WriteImage(std::string(folder) + "/precipitation-turn-" + std::to_string(k) + ".bmp", after);
+        change[k].resize(before.size() / 4);
+        for (size_t i = 0; i < change[k].size(); ++i)
+            change[k][i] = Luma(&after[i * 4]) - Luma(&before[i * 4]);
+    }
+    graphics::SetCloudClock(-1.0f);
+    // Only the fine detail counts, drops and splashes: the soaked ground's broad darkening matches either way.
+    for (auto& image : change)
+    {
+        std::vector<float> fine(image.size());
+        for (UINT y = 3; y + 3 < kHeight; ++y)
+            for (UINT x = 3; x + 3 < kWidth; ++x)
+            {
+                float sum = 0;
+                for (int dy = -3; dy <= 3; ++dy)
+                    for (int dx = -3; dx <= 3; ++dx)
+                        sum += image[(y + dy) * kWidth + x + dx];
+                fine[static_cast<size_t>(y) * kWidth + x] = image[static_cast<size_t>(y) * kWidth + x] - sum / 49.0f;
+            }
+        image = std::move(fine);
+    }
+    double carried[3]{}, unmoved[3]{};
+    for (UINT y = 0; y < kHeight; ++y)
+        for (UINT x = 0; x < kWidth; ++x)
+        {
+            const float nx = (x + 0.5f) / kWidth * 2.0f - 1.0f, ny = 1.0f - (y + 0.5f) / kHeight * 2.0f;
+            const Float3 ray = lens[1].right * (nx * lens[1].tanX) + lens[1].up * (ny * lens[1].tanY) + lens[1].forward;
+            const float ahead = Dot(ray, lens[0].forward);
+            const float px = (Dot(ray, lens[0].right) / (ahead * lens[0].tanX) * 0.5f + 0.5f) * kWidth;
+            const float py = (0.5f - Dot(ray, lens[0].up) / (ahead * lens[0].tanY) * 0.5f) * kHeight;
+            if (px < 0 || py < 0 || px >= kWidth || py >= kHeight)
+                continue;
+            const float now = change[1][static_cast<size_t>(y) * kWidth + x];
+            const float from = change[0][static_cast<size_t>(py) * kWidth + static_cast<size_t>(px)];
+            const float same = change[0][static_cast<size_t>(y) * kWidth + x];
+            carried[0] += now * from, carried[1] += from * from, carried[2] += now * now;
+            unmoved[0] += now * same, unmoved[1] += same * same, unmoved[2] += now * now;
+        }
+    const double a = carried[0] / std::sqrt(carried[1] * carried[2] + 1e-12), b = unmoved[0] / std::sqrt(unmoved[1] * unmoved[2] + 1e-12);
+    std::printf("  Rain over a camera turn: carried with the world it correlates %.2f, left on the screen %.2f.\n", a, b);
+    return a > 0.5 && a > b + 0.2 ? 0 : 1;
+}
+
 Shot SnowOnHills()
 {
     auto setting = River();
@@ -1577,6 +1648,25 @@ Shot Panau(const char* name, Float3 camera, Float3 target, const char* light)
     return setting;
 }
 
+/// <summary>Wake constants for a source at head moving along heading at speed in metres per second.</summary>
+/// <remarks>Sixteen samples a quarter second apart, as the wake tracker keeps them.</remarks>
+std::vector<float> Trail(Float3 head, Float3 heading, float speed, float halfWidth)
+{
+    constexpr int kCount = 16;
+    constexpr float kStep = 0.25f;
+    const Float3 along = Normalize({heading.x, 0.0f, heading.z});
+    std::vector<float> wake(68);
+    for (int i = 0; i < kCount; ++i)
+    {
+        const Float3 at = head - along * (speed * kStep * i);
+        std::copy_n(std::initializer_list<float>{at.x, at.z, kStep * i, speed}.begin(), 4, &wake[i * 4]);
+    }
+    const float lifetime = kCount * kStep;
+    std::copy_n(std::initializer_list<float>{static_cast<float>(kCount), halfWidth,
+        speed * lifetime * 1.35f + halfWidth * 4.0f + 4.0f, lifetime}.begin(), 4, &wake[64]);
+    return wake;
+}
+
 /// <summary>Draws the shot's water and returns its mean colour and the mean of its chroma over luma.</summary>
 int WaterMean(const Shot& setting, const char* folder, float (&mean)[3], float& chroma)
 {
@@ -1628,11 +1718,20 @@ int RenderPanau(const char* folder)
     int failures = 0;
     const Float3 beach{-13624, 200, -15272}, island{-1504, 210, 896};
     const Float3 coast{island.x - 650, 640, island.z - 650};
-    float day[2][3]{}, dayChroma[2]{};
+    if (folder)
+    {
+        // Terrain heights of the map, for viewing the bake.
+        std::ofstream heights(std::string(folder) + "/water-map-heights.raw", std::ios::binary);
+        for (size_t i = 0; i < panau.texels.size() / 4; ++i)
+            heights.write(reinterpret_cast<const char*>(&panau.texels[i * 4]), 4);
+    }
+    float day[3][3]{}, dayChroma[3]{};
     for (const char* light : {"midday", "sunset", "night", "overcast"})
     {
-        const Shot shots[2]{Panau("beach", OnShore(beach.x, beach.z, 20, 2.5f), beach, light), Panau("coast", coast, island, light)};
-        for (int s = 0; s < 2; ++s)
+        // Standing at the waterline, a low aerial looking back at the beach, and a high aerial over an island.
+        const Shot shots[3]{Panau("beach", OnShore(beach.x, beach.z, 2, 1.8f), beach, light),
+            Panau("low", OnShore(beach.x, beach.z, -220, 70), beach, light), Panau("coast", coast, island, light)};
+        for (int s = 0; s < 3; ++s)
         {
             float mean[3], chroma;
             failures += WaterMean(shots[s], folder, mean, chroma);
@@ -1649,6 +1748,18 @@ int RenderPanau(const char* folder)
     {
         float mean[3], chroma;
         failures += WaterMean(Panau(name, OnShore(x, z, back, up), {x, 200, z}, "midday"), folder, mean, chroma);
+    }
+    // Looking across the deep sea away from the sun from 6 m up, and a swimmer's and a boat's wake seen from behind and above.
+    const Float3 offshore{island.x - 900, 206, island.z - 700};
+    float mean[3], chroma;
+    failures += WaterMean(Panau("away", offshore, offshore + Float3{-40, -10, -50}, "midday"), folder, mean, chroma);
+    const Float3 swimmer{island.x - 700, 200, island.z - 900}, boat{island.x - 760, 200, island.z - 960};
+    for (const auto& [name, head, speed, halfWidth, back, up] : {std::tuple{"swimmer", swimmer, 2.0f, 0.45f, 4.0f, 3.0f},
+             std::tuple{"boat", boat, 15.0f, 1.6f, 14.0f, 7.0f}})
+    {
+        auto shot = Panau(name, head + Float3{-back, up, 0}, head + Float3{back * 0.5f, 0, 0}, "midday");
+        shot.wake = Trail(head, {1, 0, 0}, speed, halfWidth);
+        failures += WaterMean(shot, folder, mean, chroma);
     }
     return failures;
 }
@@ -1692,6 +1803,7 @@ int main(int argc, char** argv)
     for (const auto& setting : {StormHills(), Dusk(), Desert(), DesertSandstorm(), JungleNoon()})
         failures += RenderLook(setting, folder);
     failures += RenderFlash(folder);
+    failures += RainTurn(folder);
     failures += RenderPanau(folder);
     std::printf(failures ? "Showcase failed.\n" : "Water and precipitation behave.\n");
     waterPack.reset();
