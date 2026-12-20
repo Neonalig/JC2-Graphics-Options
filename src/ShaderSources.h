@@ -71,8 +71,9 @@ float4 PixelMain(Glow glow) : SV_Target
 }
 )";
 
-// NVIDIA water surface, nvwatershader_lod0. WATER 0 compiles the stock shader; 1 adds depth absorption, Schlick
-// fresnel, a sharper sun glint and wider shore foam; 2 also traces screen-space reflections through the scene copy.
+// NVIDIA water surface, nvwatershader_lod0. WATER 0 compiles the stock shader; 1 adds depth absorption, swell and
+// roughness that last into the distance, Schlick fresnel, a sharper sun glint with a glitter path and wider shore foam;
+// 2 also traces screen-space reflections through the scene copy.
 // Textures: t1 planar sky reflection, t2 caustics in alpha, t5 scene copy, t6 foam, t7 hardware depth copy, t9 and t10
 // wave normals, t11 ripple normals.
 constexpr char kWater[] = R"(
@@ -192,6 +193,16 @@ Output main(Surface input)
     ripple = rippleNormals.Sample(rippleSampler, rippleUv * 1.12 + waves[0].zw).xy * 0.36948 + ripple;
     ripple = rippleNormals.Sample(rippleSampler, rippleUv * 0.23 + waves[0].zw).xy * 0.58062 + ripple;
     float2 slope = waveWeight * (wave - ripple * waves[2].y) + ripple * waves[2].y;
+#if WATER >= 1
+    // The stock waves fade out about 100 m away and filtering flattens the ripples, so far water reads as a flat
+    // sheet. Two wider octaves of the wave normals carry swell to the horizon, stronger with distance to make up for
+    // the filtering. Distance also roughens the surface for the fresnel and the sun.
+    float distance = length(input.view.xy);
+    float2 swell = waveNormals.Sample(waveSampler, input.uv * 0.37 + waves[0].zw * 0.11).xy * 0.6 +
+        waveNormals.Sample(waveSampler, input.uv * 0.13 - waves[0].zw * 0.07).xy * 0.4;
+    slope += swell * (1.0 - waveWeight / 0.8) * lerp(0.4, 1.0, saturate(distance / 1500.0));
+    float roughness = saturate(distance / 2000.0) * 0.6;
+#endif
     float3 normal = normalize(float3(slope, waves[0].x));
     float2 near = saturate(input.blend.x * float2(256.0, 8.0));
     normal = normalize(near.x * (normal - float3(0, 0, 1)) + float3(0, 0, 1));
@@ -240,8 +251,9 @@ Output main(Surface input)
     float3 mixed = (underLuma * under + sky.xyz * skyLuma) / (skyLuma + underLuma);
     float facing = saturate(dot(normalize(input.view).yxz, normal));
 #if WATER >= 1
+    // Schlick with roughness: rough water at the horizon reflects less than a mirror.
     float grazing = 1.0 - facing;
-    float fresnel = 0.02 + 0.98 * grazing * grazing * grazing * grazing * grazing;
+    float fresnel = 0.02 + (max(1.0 - roughness, 0.02) - 0.02) * grazing * grazing * grazing * grazing * grazing;
 #else
     float fresnel = (1.0 - facing) * (1.0 - facing);
 #endif
@@ -254,6 +266,8 @@ Output main(Surface input)
     float glint = exp2(logNh * material[0].w);
 #if WATER >= 1
     glint += exp2(logNh * material[0].w * 6.0) * 3.0;
+    // A wider glitter path where distance roughens the surface.
+    glint += exp2(logNh * material[0].w * lerp(1.0, 0.25, roughness / 0.6)) * roughness * 1.5;
 #endif
     color = color * light + glint * clear * material[0].xyz;
     float3 foamColor = light * globals[3].xyz * saturate(-globals[4].y) * 0.5 + globals[10].xyz;

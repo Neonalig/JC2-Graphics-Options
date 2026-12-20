@@ -518,6 +518,48 @@ std::vector<float> Floats(std::initializer_list<float> values)
 {
     return values;
 }
+// Enhanced water keeps visible wave detail 800 m away, where the stock waves have faded to a flat sheet.
+int WaterDistance(const std::vector<float>& globals, const std::vector<float>& material, const std::vector<float>& waves)
+{
+    random.seed(77);
+    // Plain sky, scene, foam and depth, so only the wave normals vary the surface.
+    std::vector<std::pair<UINT, ComPtr<ID3D10ShaderResourceView>>> textures{{1u, ConstantTexture(0.6f, 0.7f, 0.8f)},
+        {2u, ConstantTexture(0.5f, 0.5f, 0.5f)}, {5u, ConstantTexture(0.1f, 0.2f, 0.25f)},
+        {6u, ConstantTexture(0.0f, 0.0f, 0.0f)}, {7u, ConstantTexture(0.5f, 0.5f, 0.5f)}};
+    random.seed(77);
+    for (UINT slot : {9u, 10u, 11u})
+        textures.push_back({slot, RandomTexture(-0.02f, 0.02f)});
+    const std::vector<Attribute> attributes{{"TEXCOORD", 0, {}, {}}, {"TEXCOORD", 1, {}, {}}, {"TEXCOORD", 2, {}, {}},
+        {"TEXCOORD", 3, {}, {}}, {"TEXCOORD", 4, {}, {}}, {"TEXCOORD", 5, {}, {}}};
+    const auto spread = [&](const char* level, float distance) {
+        const auto water = Compile(graphics::sources::kWater, "main", "ps_4_0", {{"WATER", level}});
+        random.seed(5);
+        std::vector<float> inputs;
+        for (int i = 0; i < 1024; ++i)
+        {
+            const float angle = Uniform(-0.3f, 0.3f);
+            inputs.insert(inputs.end(), {Uniform(0, 40), Uniform(0, 40), 0, 0, distance * std::sin(angle),
+                distance * std::cos(angle), -30, 0, Uniform(0, 30), Uniform(0, 30), 0, 0, 1, 0.1f, 0, 0, 0, 0.6f, 0.8f,
+                distance, 250, 250, 300, 0});
+        }
+        const auto out = Shade(water.Get(), attributes, inputs,
+            {{0, Constants(globals)}, {1, Constants(material)}, {2, Constants(waves)}}, textures);
+        double sum = 0.0, squares = 0.0;
+        const size_t count = out.size() / 4;
+        for (size_t i = 0; i < count; ++i)
+        {
+            const double luma = 0.2126 * out[i * 4] + 0.7152 * out[i * 4 + 1] + 0.0722 * out[i * 4 + 2];
+            sum += luma;
+            squares += luma * luma;
+        }
+        const double mean = count ? sum / count : 0.0;
+        return count ? std::sqrt(std::max(squares / count - mean * mean, 0.0)) : 0.0;
+    };
+    const double stock = spread("0", 800.0f), enhanced = spread("1", 800.0f), nearStock = spread("0", 30.0f);
+    std::printf("  Water detail 800 m away: stock spread %.4f, enhanced %.4f; stock at 30 m %.4f.\n", stock, enhanced,
+        nearStock);
+    return enhanced > 2.0 * stock && enhanced > 0.5 * nearStock ? 0 : 1;
+}
 }
 
 int main(int argc, char** argv)
@@ -627,6 +669,7 @@ int main(int argc, char** argv)
             !Compile(graphics::sources::kSky, "VertexMain", "vs_4_0", {{"SKY", level}, {"VERTEX", "1"}});
     failures += !Compile(graphics::sources::kHidden, "main", "ps_4_0", {});
     failures += SkyHorizon("1") + SkyHorizon("2");
+    failures += WaterDistance(globals, material, waves);
     std::printf(failures ? "Parity failed.\n" : "Every translation matches the game's shaders.\n");
     return failures ? 1 : 0;
 }
