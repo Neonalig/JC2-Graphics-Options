@@ -4,7 +4,7 @@
   "name": "Graphics Options",
   "asi": "JC2GraphicsOptions.asi",
   "section": "General",
-  "frameworkVersion": "0.23.0",
+  "frameworkVersion": "0.25.0",
   "settings": [
     {
       "key": "Preset",
@@ -978,18 +978,12 @@
     {
       "key": "WaterTextures",
       "label": "Water Textures",
-      "default": "Newest",
+      "default": "Base",
       "group": "Atmosphere",
       "apply": "immediate",
-      "description": "The textures of the enhanced water. Installed packs follow Newest Pack and Base.",
+      "description": "The textures of the enhanced water. A newly installed pack is selected automatically.",
       "choices": "runtime",
       "staticChoices": [
-        {
-          "value": "Newest",
-          "label": "Newest Pack",
-          "chip": "Recommended",
-          "description": "Use the pack installed last."
-        },
         {
           "value": "Base",
           "label": "Base",

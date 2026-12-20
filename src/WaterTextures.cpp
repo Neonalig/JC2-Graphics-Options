@@ -223,7 +223,7 @@ bool RegisterPacks(const std::filesystem::path& root, LogLine write)
             }
             generation.fetch_add(1);
             if (packLog)
-                packLog(("Water textures: " + name + (set.choice == "Newest" ? " (Newest Pack)." : ".")).c_str());
+                packLog(("Water textures: " + name + ".").c_str());
         }});
     if (!registered && write)
         write("Could not register the water texture packs. Install Asset Composition 0.23.0 or later.");
