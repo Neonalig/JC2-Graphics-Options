@@ -153,26 +153,29 @@ bool SameSize(ID3D10RenderTargetView* target)
     return desc.Width == depthWidth && desc.Height == depthHeight;
 }
 
-/// <summary>Fills and binds the sky constants: the sun direction, and the haze another mod set.</summary>
+/// <summary>Fills and binds the sky constants: the sun direction, and the haze and fog colour another mod set.</summary>
 void BindSky(ID3D10Device* device)
 {
     if (!skyConstants)
     {
-        const D3D10_BUFFER_DESC desc{32, D3D10_USAGE_DYNAMIC, D3D10_BIND_CONSTANT_BUFFER, D3D10_CPU_ACCESS_WRITE, 0};
+        const D3D10_BUFFER_DESC desc{48, D3D10_USAGE_DYNAMIC, D3D10_BIND_CONSTANT_BUFFER, D3D10_CPU_ACCESS_WRITE, 0};
         if (FAILED(device->CreateBuffer(&desc, nullptr, &skyConstants)))
         {
             Write("Could not create the sky constants. The sky keeps its stock colours.");
             return;
         }
     }
-    float values[8]{};
+    float values[12]{};
     float sun[3]{};
     if (ReadSun(gameImage, sun))
     {
         std::memcpy(values, sun, sizeof(sun));
         values[3] = 1.0f;
     }
-    values[4] = CurrentAtmosphereOverride().haze;
+    const auto weather = CurrentAtmosphereOverride();
+    values[4] = weather.haze;
+    std::memcpy(values + 8, weather.fogColor, sizeof(weather.fogColor));
+    values[11] = weather.fogColorWeight;
     void* data{};
     if (SUCCEEDED(skyConstants->Map(D3D10_MAP_WRITE_DISCARD, 0, &data)))
     {

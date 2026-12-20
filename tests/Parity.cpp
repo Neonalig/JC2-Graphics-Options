@@ -477,7 +477,7 @@ int SkyHorizon(const char* level)
                     std::cos(e) * std::cos(azimuth), 0.0f});
             }
             const auto out = Shade(sky.Get(), {{"TEXCOORD", 0, {}, {}}, {"TEXCOORD", 1, {}, {}}}, inputs,
-                {{1, Constants({0.5f, 0, 0, 0})}, {5, Constants({sun[0], sun[1], sun[2], 1.0f, 1.3f, 0, 0, 0})}},
+                {{1, Constants({0.5f, 0, 0, 0})}, {5, Constants({sun[0], sun[1], sun[2], 1.0f, 1.3f, 0, 0, 0, 0, 0, 0, 0})}},
                 {{0, gradient}});
             if (out.size() != kSteps * 4)
                 return 1;
@@ -512,6 +512,27 @@ int SkyHorizon(const char* level)
     }
     std::printf("  Sky %s horizon: %s.\n", level, failures ? "steps or a bright band" : "smooth at every height");
     return failures;
+}
+
+// A dusty fog colour at full weight turns the whole enhanced dome dusty, below and above the horizon.
+int SkyTint(const char* level)
+{
+    const auto sky = Compile(graphics::sources::kSky, "PixelMain", "ps_4_0", {{"SKY", level}});
+    const auto gradient = ConstantTexture(0.55f, 0.66f, 0.8f);
+    std::vector<float> inputs;
+    for (int i = 0; i < 64; ++i)
+    {
+        const float e = -0.1f + 0.025f * i;
+        inputs.insert(inputs.end(), {0.5f, 0.5f, 0.5f, 0.5f, 0.0f, std::sin(e), std::cos(e), 0.0f});
+    }
+    const auto out = Shade(sky.Get(), {{"TEXCOORD", 0, {}, {}}, {"TEXCOORD", 1, {}, {}}}, inputs,
+        {{1, Constants({0.5f, 0, 0, 0})}, {5, Constants({0, 0.5f, 0.87f, 1.0f, 1.0f, 0, 0, 0, 0.8f, 0.55f, 0.3f, 1.0f})}},
+        {{0, gradient}});
+    int blue = out.empty() ? 1 : 0;
+    for (size_t i = 0; i + 3 < out.size(); i += 4)
+        blue += out[i] <= out[i + 2];
+    std::printf("  Sky %s with a dusty fog colour: %d of 64 directions stay blue.\n", level, blue);
+    return blue ? 1 : 0;
 }
 
 std::vector<float> Floats(std::initializer_list<float> values)
@@ -669,6 +690,7 @@ int main(int argc, char** argv)
             !Compile(graphics::sources::kSky, "VertexMain", "vs_4_0", {{"SKY", level}, {"VERTEX", "1"}});
     failures += !Compile(graphics::sources::kHidden, "main", "ps_4_0", {});
     failures += SkyHorizon("1") + SkyHorizon("2");
+    failures += SkyTint("1") + SkyTint("2");
     failures += WaterDistance(globals, material, waves);
     std::printf(failures ? "Parity failed.\n" : "Every translation matches the game's shaders.\n");
     return failures ? 1 : 0;

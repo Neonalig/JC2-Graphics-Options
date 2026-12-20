@@ -300,14 +300,15 @@ Output main(Surface input)
 // blends. SKY 0 compiles the stock pair. 1 scales the gradient by single-scattering Rayleigh and Mie light, relative to
 // the same elevation away from the sun, which adds the glow and warmth towards the sun. 2 shows the scattered colour at
 // the gradient's brightness. Both keep the stock colour at the horizon. The vertex shader adds the world direction of each dome vertex. Sky constants at b5 hold
-// the sun direction with w 1 when set, and the haze multiplier in x of the second row.
+// the sun direction with w 1 when set, the haze multiplier in x of the second row, and the fog colour with its weight in the
+// third row.
 constexpr char kSky[] = R"(
 #if VERTEX
 cbuffer Globals : register(b0) { float4 viewProjection[4]; };
 cbuffer Dome : register(b1) { float4 dome[5]; };
 #else
 cbuffer Blend : register(b1) { float4 timeBlend; };
-cbuffer Sky : register(b5) { float4 skySun; float4 skyTerms; };
+cbuffer Sky : register(b5) { float4 skySun; float4 skyTerms; float4 skyTint; };
 #endif
 Texture2D gradient : register(t0);
 SamplerState gradientSampler : register(s0);
@@ -419,6 +420,10 @@ float4 PixelMain(Sky sky) : SV_Target
     color = lerp(color, min(scattered * level, color * 2.0), weight);
 #endif
     color = min(color, max(stock, kBright));
+    // The fog colour takes over the dome at the sky's own brightness, fully at the horizon and mostly overhead.
+    float3 kLuma = float3(0.2126, 0.7152, 0.0721);
+    float3 dusty = skyTint.rgb * dot(color, kLuma) / max(dot(skyTint.rgb, kLuma), 1e-3);
+    color = lerp(color, min(dusty, max(color, kBright)), skyTint.w * lerp(1.0, 0.8, saturate(ray.y)));
 #endif
     return float4(color, 0.0);
 }
