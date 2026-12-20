@@ -25,13 +25,14 @@ struct SceneFilters
 
 /// <summary>Atmosphere values another mod sets at runtime, such as a weather mod.</summary>
 /// <remarks>
-/// fogDensity multiplies the Height Fog density. fogColor tints the fog and the volumetric cloud ambient by
+/// fogDensity multiplies the Height Fog density and fogHeight its scale height. fogColor tints the fog and the volumetric cloud ambient by
 /// fogColorWeight, 0 to 1. cloudCoverage replaces the weather's base coverage of the volumetric clouds, 0 to 1, or
 /// follows the weather when negative. haze multiplies the haze of the enhanced sky. The defaults change nothing.
 /// </remarks>
 struct AtmosphereOverride
 {
     float fogDensity = 1.0f;
+    float fogHeight = 1.0f;
     float fogColor[3]{};
     float fogColorWeight{};
     float cloudCoverage = -1.0f;
@@ -39,7 +40,9 @@ struct AtmosphereOverride
 };
 
 /// <summary>Sets the atmosphere override, or restores the defaults when null. Thread safe.</summary>
-/// <remarks>Values are clamped to fogDensity 0 to 10, weights 0 to 1, coverage up to 1 and haze 0 to 10.</remarks>
+/// <remarks>
+/// Values are clamped to fogDensity 0 to 50, fogHeight 0.05 to 10, weights 0 to 1, coverage up to 1 and haze 0 to 10.
+/// </remarks>
 void SetAtmosphereOverride(const AtmosphereOverride* value);
 
 /// <summary>Returns a copy of the current atmosphere override. Thread safe.</summary>

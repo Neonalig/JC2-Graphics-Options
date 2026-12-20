@@ -6,10 +6,16 @@ namespace graphics
 {
 namespace
 {
-constexpr DWORD kCameraWorld = 0xD919F4;  // RVA of the camera manager pointer. Active camera at +0x10.
+// RVA of the camera manager pointer. Its current camera getter (0x942830) returns the override camera at +0xC when
+// set, else the active camera at +0x10.
+constexpr DWORD kCameraWorld = 0xD919F4;
+constexpr DWORD kCameraOverride = 0xC;
 constexpr DWORD kCamera = 0x10;
-constexpr DWORD kCameraTransform = 0x24;  // Camera world matrix, 16 floats.
-constexpr DWORD kCameraProjection = 0xA4; // Camera projection matrix, 16 floats.
+constexpr DWORD kCameraTransform = 0x24;   // Camera world matrix, 16 floats.
+constexpr DWORD kCameraFieldOfView = 0x618; // Vertical field of view in radians, set by 0x92C620.
+// The scene's depth range, from the linear depth pass constants: 1 / (raw * 1.99998 + 0.00002) runs from 0.5 m at the
+// near plane to 50 km at the far plane.
+constexpr float kNearPlane = 0.5f, kFarPlane = 50000.0f;
 constexpr DWORD kGameWorld = 0xD91C48;    // RVA of the world pointer. Environment at +0x2C.
 constexpr DWORD kEnvironment = 0x2C;
 // The sky update (0xA58A00) stores the sun light's travel direction before turning night light downwards, then the
@@ -39,17 +45,20 @@ T At(const BYTE* base, DWORD offset)
     return value;
 }
 
-bool ReadGuarded(const BYTE* image, View& view)
+ViewStatus ReadGuarded(const BYTE* image, float aspect, View& view)
 {
     __try
     {
         const auto* cameras = At<const BYTE*>(image, kCameraWorld);
-        const auto* camera = cameras ? At<const BYTE*>(cameras, kCamera) : nullptr;
+        if (!cameras)
+            return ViewStatus::NoCameraManager;
+        const auto* camera = At<const BYTE*>(cameras, kCameraOverride);
         if (!camera)
-            return false;
+            camera = At<const BYTE*>(cameras, kCamera);
+        if (!camera)
+            return ViewStatus::NoCamera;
         float transform[16];
         std::memcpy(transform, camera + kCameraTransform, sizeof(transform));
-        std::memcpy(view.projection, camera + kCameraProjection, sizeof(view.projection));
         for (int i = 0; i < 3; ++i)
         {
             view.right[i] = transform[i];
@@ -57,14 +66,22 @@ bool ReadGuarded(const BYTE* image, View& view)
             view.back[i] = transform[8 + i];
             view.origin[i] = transform[12 + i];
         }
-        if (!Finite(transform, 16) || !Finite(view.projection, 16) || view.projection[0] == 0.0f ||
-            view.projection[5] == 0.0f || view.projection[11] == 0.0f)
-            return false;
+        if (!Finite(transform, 16))
+            return ViewStatus::BadTransform;
+        view.fieldOfView = At<float>(camera, kCameraFieldOfView);
+        if (!std::isfinite(view.fieldOfView) || view.fieldOfView < 0.05f || view.fieldOfView > 3.0f)
+            return ViewStatus::BadFieldOfView;
+        const float yScale = 1.0f / std::tan(0.5f * view.fieldOfView);
+        view.projection[0] = yScale / aspect;
+        view.projection[5] = yScale;
+        view.projection[10] = kFarPlane / (kNearPlane - kFarPlane);
+        view.projection[11] = -1.0f;
+        view.projection[14] = kNearPlane * kFarPlane / (kNearPlane - kFarPlane);
 
         const auto* world = At<const BYTE*>(image, kGameWorld);
         const auto* environment = world ? At<const BYTE*>(world, kEnvironment) : nullptr;
         if (!environment)
-            return true;
+            return ViewStatus::Ready;
         float travel[3], color[3];
         std::memcpy(travel, environment + kLightTravel, sizeof(travel));
         std::memcpy(color, environment + kLightColor, sizeof(color));
@@ -84,11 +101,11 @@ bool ReadGuarded(const BYTE* image, View& view)
             view.precipitation = At<float>(precipitation, kPrecipitationIntensity);
             view.precipitationMix = At<float>(precipitation, kPrecipitationMix);
         }
-        return true;
+        return ViewStatus::Ready;
     }
     __except (GetExceptionCode() == EXCEPTION_ACCESS_VIOLATION ? EXCEPTION_EXECUTE_HANDLER : EXCEPTION_CONTINUE_SEARCH)
     {
-        return false;
+        return ViewStatus::Fault;
     }
 }
 }
@@ -118,9 +135,9 @@ bool ReadSun(const BYTE* image, float (&sun)[3]) noexcept
     }
 }
 
-bool ReadView(const BYTE* image, View& view) noexcept
+ViewStatus ReadView(const BYTE* image, float aspect, View& view) noexcept
 {
     view = {};
-    return image && ReadGuarded(image, view);
+    return image && aspect > 0.0f ? ReadGuarded(image, aspect, view) : ViewStatus::Fault;
 }
 }

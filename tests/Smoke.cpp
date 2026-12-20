@@ -574,9 +574,25 @@ int AtmosphereMaths()
     const auto clamped = graphics::CurrentAtmosphereOverride();
     graphics::SetAtmosphereOverride(nullptr);
     const auto restored = graphics::CurrentAtmosphereOverride();
-    if (clamped.fogDensity != 10.0f || clamped.haze != 1.0f || clamped.fogColorWeight != 0.0f ||
+    if (clamped.fogDensity != 50.0f || clamped.haze != 1.0f || clamped.fogColorWeight != 0.0f ||
         restored.fogDensity != 1.0f || restored.cloudCoverage >= 0.0f || restored.haze != 1.0f)
         return 40;
+    // The export takes V1 and V2 by size. V2's fog height scales the fog scale height; V1 keeps it stock.
+    GraphicsOptionsAtmosphereV2 low{sizeof(low), 20.0f, {0.7f, 0.7f, 0.7f}, 0.5f, 0.5f, 1.0f, 0.25f};
+    GraphicsOptionsAtmosphereV1 plainV1{sizeof(plainV1), 1.0f, {0, 0, 0}, 0.0f, -1.0f, 1.0f};
+    GraphicsOptionsAtmosphereV1 broken{sizeof(plainV1) + 2, 1.0f, {0, 0, 0}, 0.0f, -1.0f, 1.0f};
+    if (!GraphicsOptionsSetAtmosphere(reinterpret_cast<const GraphicsOptionsAtmosphereV1*>(&low)))
+        return 46;
+    const auto lowFog = graphics::MakeAtmosphere(view, filters, 160.0f, 90.0f, 160.0f, 90.0f, 0.0f,
+        graphics::CurrentAtmosphereOverride());
+    if (!GraphicsOptionsSetAtmosphere(&plainV1) || GraphicsOptionsSetAtmosphere(&broken))
+        return 46;
+    const auto v1Fog = graphics::MakeAtmosphere(view, filters, 160.0f, 90.0f, 160.0f, 90.0f, 0.0f,
+        graphics::CurrentAtmosphereOverride());
+    GraphicsOptionsSetAtmosphere(nullptr);
+    if (std::fabs(lowFog.fog[1] - 4.0f * v1Fog.fog[1]) > 1e-7f || std::fabs(lowFog.fog[0] - 20.0f * v1Fog.fog[0]) > 1e-9f ||
+        v1Fog.fog[1] != wet.fog[1])
+        return 47;
     graphics::Options wild;
     wild.fog = 4;
     wild.clouds = 9;

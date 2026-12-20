@@ -19,19 +19,20 @@ Other mods, such as a weather mod, can set the atmosphere at runtime. Include `i
 ```cpp
 auto set = reinterpret_cast<GraphicsOptionsSetAtmosphereFn>(
     GetProcAddress(GetModuleHandleW(L"JC2GraphicsOptions.asi"), GRAPHICS_OPTIONS_SET_ATMOSPHERE));
-GraphicsOptionsAtmosphereV1 storm{sizeof(storm), 2.5f, {0.55f, 0.58f, 0.62f}, 0.6f, 0.95f, 2.0f};
+GraphicsOptionsAtmosphereV2 fog{sizeof(fog), 20.0f, {0.74f, 0.76f, 0.78f}, 0.7f, 0.5f, 1.5f, 0.3f};
 if (set)
-    set(&storm);
+    set(reinterpret_cast<const GraphicsOptionsAtmosphereV1*>(&fog));
 ```
 
 | Field | Effect | Stock |
 | --- | --- | --- |
-| `fogDensity` | Multiplies the Height Fog density, 0 to 10. | 1 |
+| `fogDensity` | Multiplies the Height Fog density, 0 to 50. | 1 |
+| `fogHeight` | V2 only. Multiplies the Height Fog scale height, 0.05 to 10. Below 1 the fog settles low over the sea and valleys. | 1 |
 | `fogColor`, `fogColorWeight` | Tints the height fog and the volumetric cloud ambient, linear RGB 0 to 1, weight 0 to 1. | weight 0 |
 | `cloudCoverage` | Volumetric cloud base coverage, 0 to 1, before the Volumetric Clouds setting scales it. 0 is a clear sky and 0.5 covers about half of it at Default. Negative follows the game's rain. | -1 |
 | `haze` | Multiplies the haze of the Enhanced and Physical Sky, 0 to 10. | 1 |
 
-`set(nullptr)` restores the stock values. The call is thread safe and returns 0 when `size` is wrong. Values only change features the player has turned on.
+`set(nullptr)` restores the stock values. `GraphicsOptionsAtmosphereV1` without `fogHeight` stays accepted. The call is thread safe and returns 0 when `size` is neither version's. Values only change features the player has turned on.
 
 ## Tools
 

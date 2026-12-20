@@ -159,7 +159,7 @@ extern "C" __declspec(dllexport) int __cdecl GraphicsOptionsSetAtmosphere(const 
         Log("Another mod restored the stock atmosphere.");
         return 1;
     }
-    if (atmosphere->size != sizeof(GraphicsOptionsAtmosphereV1))
+    if (atmosphere->size != sizeof(GraphicsOptionsAtmosphereV1) && atmosphere->size != sizeof(GraphicsOptionsAtmosphereV2))
         return 0;
     graphics::AtmosphereOverride value;
     value.fogDensity = atmosphere->fogDensity;
@@ -168,14 +168,17 @@ extern "C" __declspec(dllexport) int __cdecl GraphicsOptionsSetAtmosphere(const 
     value.fogColorWeight = atmosphere->fogColorWeight;
     value.cloudCoverage = atmosphere->cloudCoverage;
     value.haze = atmosphere->haze;
+    if (atmosphere->size == sizeof(GraphicsOptionsAtmosphereV2))
+        value.fogHeight = reinterpret_cast<const GraphicsOptionsAtmosphereV2*>(atmosphere)->fogHeight;
     graphics::SetAtmosphereOverride(&value);
     static std::atomic<bool> logged{};
     if (!logged.exchange(true))
     {
-        char line[192];
-        sprintf_s(line, "Another mod set the atmosphere: fog density x%.2f, fog colour %.2f %.2f %.2f at %.0f%%, cloud "
-            "coverage %.2f, haze x%.2f. Later calls are not logged.", value.fogDensity, value.fogColor[0],
-            value.fogColor[1], value.fogColor[2], value.fogColorWeight * 100.0f, value.cloudCoverage, value.haze);
+        char line[224];
+        sprintf_s(line, "Another mod set the atmosphere: fog density x%.2f, fog height x%.2f, fog colour %.2f %.2f %.2f "
+            "at %.0f%%, cloud coverage %.2f, haze x%.2f. Later calls are not logged.", value.fogDensity, value.fogHeight,
+            value.fogColor[0], value.fogColor[1], value.fogColor[2], value.fogColorWeight * 100.0f, value.cloudCoverage,
+            value.haze);
         Log(line);
     }
     return 1;

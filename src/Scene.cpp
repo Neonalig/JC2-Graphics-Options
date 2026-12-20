@@ -279,7 +279,7 @@ float4 FogMain(float4 position : SV_Position) : SV_Target
     float atCamera = exp(-cameraHeight * rate);
     float climb = (pointHeight - cameraHeight) * rate;
     float mean = abs(climb) > 1e-4 ? (atCamera - exp(-pointHeight * rate)) / climb : atCamera;
-    float amount = min(1.0 - exp(-fogTerms.x * distance * mean), 0.92);
+    float amount = min(1.0 - exp(-fogTerms.x * distance * mean), 0.97);
     float4 history = horizonColor.Load(int3(0, 0, 0));
     float3 color = history.a > 0.0 ? history.rgb : float3(0.62, 0.68, 0.75);
     color = lerp(color, tintTerms.rgb, tintTerms.w);
@@ -449,8 +449,9 @@ std::atomic<bool> failed{};
 std::atomic<bool> sceneRendered{};
 std::atomic<unsigned> frames{};
 bool loggedDepth{};
-// Why the atmosphere last skipped a frame, logged once per reason: 1 no camera, 2 no scene depth.
-int loggedWait{};
+// Reasons the atmosphere skipped a frame, each logged once: bit 0 to 5 for ViewStatus values, bit 6 for no scene depth.
+unsigned loggedWaits{};
+bool loggedView{};
 ULONGLONG nextSkyLog{};
 
 using RenderFn = void(__thiscall*)(void* self);
@@ -833,7 +834,8 @@ void SetAtmosphereOverride(const AtmosphereOverride* value)
     AtmosphereOverride next;
     if (value)
     {
-        next.fogDensity = Clamped(value->fogDensity, 0.0f, 10.0f, 1.0f);
+        next.fogDensity = Clamped(value->fogDensity, 0.0f, 50.0f, 1.0f);
+        next.fogHeight = Clamped(value->fogHeight, 0.05f, 10.0f, 1.0f);
         for (int i = 0; i < 3; ++i)
             next.fogColor[i] = Clamped(value->fogColor[i], 0.0f, 1.0f, 0.0f);
         next.fogColorWeight = Clamped(value->fogColorWeight, 0.0f, 1.0f, 0.0f);
@@ -889,7 +891,7 @@ AtmosphereConstants MakeAtmosphere(const View& view, const SceneFilters& filters
               clouds = std::clamp(filters.clouds, 0, 3);
     const float rain = std::clamp(view.precipitation, 0.0f, 1.0f);
     constants.fog[0] = kFogDensity[fog] * (1.0f + 2.0f * rain) * weather.fogDensity;
-    constants.fog[1] = 1.0f / kFogHeight[fog];
+    constants.fog[1] = 1.0f / (kFogHeight[fog] * weather.fogHeight);
     constants.fog[2] = kSeaLevel;
     constants.fog[3] = 0.5f;
     constants.sunColor[3] = kShaftStrength[shafts];
@@ -1010,14 +1012,29 @@ void __cdecl BeforeHud(ID3D10Device* device, ID3D10Texture2D* sceneImage)
     bool hasView = false;
     if (filters.Atmosphere())
     {
-        const bool camera = ReadView(gameImage, view);
+        D3D10_TEXTURE2D_DESC desc{};
+        sceneImage->GetDesc(&desc);
+        const auto status = ReadView(gameImage, desc.Height ? static_cast<float>(desc.Width) / desc.Height : 0.0f, view);
         view.depth = SceneDepth();
-        hasView = camera && view.depth;
-        const int wait = hasView ? 0 : camera ? 2 : 1;
-        if (wait && wait != loggedWait)
-            Write(wait == 1 ? "The atmosphere waits for an active camera." :
-                              "The atmosphere waits for the game's scene depth.");
-        loggedWait = wait;
+        hasView = status == ViewStatus::Ready && view.depth;
+        static const char* const kWaits[] = {"", "The atmosphere waits for the camera manager.",
+            "The atmosphere waits for a current camera.", "The atmosphere skips a camera with a broken transform.",
+            "The atmosphere skips a camera with a field of view outside 3 to 172 degrees.",
+            "The atmosphere could not read the camera.", "The atmosphere waits for the game's scene depth."};
+        const unsigned wait = status != ViewStatus::Ready ? static_cast<unsigned>(status) : view.depth ? 0u : 6u;
+        if (wait && !(loggedWaits & (1u << wait)))
+        {
+            loggedWaits |= 1u << wait;
+            Write(kWaits[wait]);
+        }
+        if (hasView && !loggedView)
+        {
+            loggedView = true;
+            char line[160];
+            std::snprintf(line, sizeof(line), "The atmosphere reads the camera at %.1f, %.1f, %.1f with a %.1f degree "
+                "field of view.", view.origin[0], view.origin[1], view.origin[2], view.fieldOfView * 57.29578f);
+            Write(line);
+        }
     }
     Draw(device, sceneImage, hasView ? &view : nullptr);
 }
