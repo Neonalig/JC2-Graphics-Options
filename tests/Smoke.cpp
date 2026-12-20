@@ -250,6 +250,7 @@ int AtmosphereOnWarp(const char* dump)
         return failure;
     graphics::SceneFilters cloudy{};
     cloudy.clouds = 2;
+    graphics::SetCloudClock(0.0f);
     if (const int failure = RenderOnWarp(cloudy, width, height, pixels, &depth, &view, clouded))
         return failure;
     if (dump)

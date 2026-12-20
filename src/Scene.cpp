@@ -706,6 +706,8 @@ void LogSky(const View& view, const AtmosphereConstants& constants)
     Write(line);
 }
 
+float cloudClock = -1.0f;
+
 void DrawAtmosphere(Resources& current, const View& view, ID3D10RenderTargetView* back, ID3D10Texture2D* backTexture,
                     const D3D10_TEXTURE2D_DESC& backDesc)
 {
@@ -718,7 +720,8 @@ void DrawAtmosphere(Resources& current, const View& view, ID3D10RenderTargetView
         depthTexture->GetDesc(&depthDesc);
     const float width = static_cast<float>(backDesc.Width), height = static_cast<float>(backDesc.Height);
     auto constants = MakeAtmosphere(view, filters, width, height, static_cast<float>(depthDesc.Width),
-        static_cast<float>(depthDesc.Height), static_cast<float>(GetTickCount64() % 100000000ull) / 1000.0f);
+        static_cast<float>(depthDesc.Height),
+        cloudClock >= 0.0f ? cloudClock : static_cast<float>(GetTickCount64() % 100000000ull) / 1000.0f);
     if (!loggedDepth)
     {
         loggedDepth = true;
@@ -797,6 +800,11 @@ void DrawAtmosphere(Resources& current, const View& view, ID3D10RenderTargetView
 float ViewDepth(const float (&projection)[16], float depth)
 {
     return (projection[14] - depth * projection[15]) / (depth * projection[11] - projection[10]);
+}
+
+void SetCloudClock(float seconds)
+{
+    scene::cloudClock = seconds;
 }
 
 AtmosphereConstants MakeAtmosphere(const View& view, const SceneFilters& filters, float width, float height,

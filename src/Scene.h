@@ -51,6 +51,9 @@ struct alignas(16) AtmosphereConstants
 AtmosphereConstants MakeAtmosphere(const View& view, const SceneFilters& filters, float width, float height,
                                    float depthWidth, float depthHeight, float seconds = 0.0f);
 
+/// <summary>Fixes the cloud drift clock at a time in seconds, or restores the real clock when negative.</summary>
+void SetCloudClock(float seconds);
+
 /// <summary>Returns the view-space distance along the camera axis for a hardware depth value.</summary>
 float ViewDepth(const float (&projection)[16], float depth);
 
