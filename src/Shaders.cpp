@@ -9,6 +9,7 @@
 #include <cstdio>
 #include <cstring>
 #include <initializer_list>
+#include <iterator>
 
 namespace graphics
 {
@@ -73,7 +74,8 @@ using OMSetRenderTargetsFn = void(STDMETHODCALLTYPE*)(ID3D10Device*, UINT, ID3D1
 
 ShaderLog logLine{};
 const BYTE* gameImage{};
-Swap swaps[8]{};
+// Room for every swap Compile adds with all options on.
+Swap swaps[10]{};
 unsigned swapCount{};
 CreateVertexShaderFn createVertexShader{};
 CreatePixelShaderFn createPixelShader{};
@@ -562,6 +564,13 @@ bool Add(const char* name, const Checksum& stock, bool vertex, const char* sourc
     unsigned count = 0;
     for (const auto& macro : macros)
         defines[count++] = macro;
+    if (swapCount == std::size(swaps))
+    {
+        char line[96];
+        std::snprintf(line, sizeof(line), "No room for the %s shader swap.", name);
+        Write(line);
+        return false;
+    }
     auto& swap = swaps[swapCount];
     ComPtr<ID3DBlob> errors;
     if (FAILED(D3DCompile(source, std::strlen(source), name, defines, nullptr, entry, vertex ? "vs_4_0" : "ps_4_0",
