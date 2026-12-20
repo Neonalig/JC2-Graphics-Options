@@ -719,6 +719,24 @@ int main(int argc, char** argv)
             {{0u, RandomTexture(-1.0f, 1.0f)}, {1u, RandomTexture(-1.0f, 1.0f)}, {2u, RandomTexture(0.0f, 1.0f)}});
         failures += enhanced ? differ == 0 : differ;
     }
+    for (const char* level : {"0", "1"})
+    {
+        const bool enhanced = level[0] == '1';
+        const auto precipitation = Compile(graphics::sources::kPrecipitation, "VertexMain", "vs_4_0", {{"PRECIPITATION", level}});
+        std::vector<float> weatherGlobals(36);
+        for (auto& value : weatherGlobals)
+            value = Uniform(-1.0f, 1.0f);
+        const int differ = VertexParity(enhanced ? "Enhanced precipitation against stock" : "Precipitation",
+            Stock("8876374aa8d3086eba6f29812868d387"), precipitation.Get(),
+            {{"POSITION", 0, DXGI_FORMAT_R32G32B32A32_FLOAT, 0, 0, D3D10_INPUT_PER_VERTEX_DATA, 0},
+             {"TEXCOORD", 0, DXGI_FORMAT_R32G32B32A32_FLOAT, 0, 16, D3D10_INPUT_PER_VERTEX_DATA, 0},
+             {"TEXCOORD", 1, DXGI_FORMAT_R32G32B32A32_FLOAT, 0, 32, D3D10_INPUT_PER_VERTEX_DATA, 0}},
+            {{-20, 20}, {-20, 20}, {-20, 20}, {0, 6}, {-20, 20}, {-20, 20}, {-20, 20}, {0, 6}, {0, 1}, {0, 1}, {0, 262144},
+             {0, 0}},
+            {{"SV_Position", 0, 0, 4, 0}, {"COLOR", 0, 0, 4, 0}, {"TEXCOORD", 0, 0, 2, 0}}, 40,
+            {{0, Constants(weatherGlobals)}, {1, Constants({0.2f, -0.1f, 0.3f, 0, 0.1f, 0.12f, 0.14f, 0.5f})}});
+        failures += enhanced ? differ == 0 : differ;
+    }
     const auto sky = Compile(graphics::sources::kSky, "PixelMain", "ps_4_0", {{"SKY", "0"}});
     failures += PixelParity("Sky", Stock("0610ee5bd8c0e3e2adc27adc02a2dc20"), sky.Get(),
         {{"TEXCOORD", 0, {0, -0.2f, 0, -0.2f}, {1, 1.2f, 1, 1.2f}}}, 1,

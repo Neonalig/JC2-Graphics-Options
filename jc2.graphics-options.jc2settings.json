@@ -12,7 +12,7 @@
       "default": "0",
       "group": "Display",
       "apply": "restart",
-      "description": "Sets shadows, texture filtering, anti-aliasing, light glow, water, sky and atmosphere together. Changing one of them shows Custom.",
+      "description": "Sets shadows, texture filtering, anti-aliasing, light glow, water, sky, precipitation and atmosphere together. Changing one of them shows Custom.",
       "choices": [
         {
           "value": "0",
@@ -32,7 +32,8 @@
             "VolumetricClouds": "0",
             "SoftLightGlow": "0",
             "Water": "0",
-            "Sky": "0"
+            "Sky": "0",
+            "Precipitation": "0"
           }
         },
         {
@@ -53,7 +54,8 @@
             "VolumetricClouds": "2",
             "SoftLightGlow": "1",
             "Water": "1",
-            "Sky": "1"
+            "Sky": "1",
+            "Precipitation": "1"
           }
         },
         {
@@ -73,7 +75,8 @@
             "VolumetricClouds": "3",
             "SoftLightGlow": "2",
             "Water": "2",
-            "Sky": "1"
+            "Sky": "1",
+            "Precipitation": "1"
           }
         },
         {
@@ -314,12 +317,32 @@
           "chip": "Recommended",
           "description": "Follow the SDR content brightness slider in Windows HDR settings."
         },
-        {"value": "100", "label": "100 nits", "description": "For a dark room."},
-        {"value": "160", "label": "160 nits"},
-        {"value": "200", "label": "200 nits"},
-        {"value": "250", "label": "250 nits"},
-        {"value": "300", "label": "300 nits", "description": "For a bright room."},
-        {"value": "400", "label": "400 nits"}
+        {
+          "value": "100",
+          "label": "100 nits",
+          "description": "For a dark room."
+        },
+        {
+          "value": "160",
+          "label": "160 nits"
+        },
+        {
+          "value": "200",
+          "label": "200 nits"
+        },
+        {
+          "value": "250",
+          "label": "250 nits"
+        },
+        {
+          "value": "300",
+          "label": "300 nits",
+          "description": "For a bright room."
+        },
+        {
+          "value": "400",
+          "label": "400 nits"
+        }
       ]
     },
     {
@@ -565,9 +588,18 @@
           "chip": "Vanilla",
           "description": "Use the game's own level of detail."
         },
-        {"value": "0", "label": "Low"},
-        {"value": "1", "label": "Medium"},
-        {"value": "2", "label": "High"},
+        {
+          "value": "0",
+          "label": "Low"
+        },
+        {
+          "value": "1",
+          "label": "Medium"
+        },
+        {
+          "value": "2",
+          "label": "High"
+        },
         {
           "value": "3",
           "label": "Ultra",
@@ -958,6 +990,28 @@
           "value": "2",
           "label": "Physical",
           "description": "Sky colours from sunlight scattering, at the game's brightness."
+        }
+      ]
+    },
+    {
+      "key": "Precipitation",
+      "label": "Precipitation",
+      "default": "0",
+      "group": "Atmosphere",
+      "apply": "restart",
+      "description": "How rain and snow particles are drawn.",
+      "choices": [
+        {
+          "value": "0",
+          "label": "Vanilla",
+          "chip": "Vanilla",
+          "description": "The game's own rain and snow."
+        },
+        {
+          "value": "1",
+          "label": "Enhanced",
+          "chip": "Recommended",
+          "description": "Thinner, clearer rain streaks that lengthen with the fall speed, and small round snowflakes."
         }
       ]
     },

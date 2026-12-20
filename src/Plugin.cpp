@@ -80,6 +80,7 @@ graphics::Options ReadOptions(const wchar_t* ini)
     options.softGlow = Setting(ini, L"SoftLightGlow", options.softGlow);
     options.water = Setting(ini, L"Water", options.water);
     options.sky = Setting(ini, L"Sky", options.sky);
+    options.precipitation = Setting(ini, L"Precipitation", options.precipitation);
     options.renderScale = Setting(ini, L"RenderScale", options.renderScale);
     options.nativeHud = Setting(ini, L"HudResolution", 0) == 0;
     options.hdr = Setting(ini, L"Hdr", 0);
@@ -240,7 +241,7 @@ extern "C" __declspec(dllexport) void __cdecl InitializeASI()
     }
     gameImage = image;
     shaderOptions = {kSoftGlowEdge[options.softGlow], options.water, options.sky, options.clouds > 0,
-        options.fog > 0 || options.sunShafts > 0 || options.clouds > 0, true};
+        options.fog > 0 || options.sunShafts > 0 || options.clouds > 0, true, options.precipitation};
     if ((options.mipBias > 0 || shaderOptions.Any()) &&
         !graphics::WatchDevice(image, options.mipBias / 100.0f, shaderOptions.Any() ? &DeviceCreated : nullptr, &Log))
         Log("Could not watch device creation. Mip bias and shader swaps are off.");

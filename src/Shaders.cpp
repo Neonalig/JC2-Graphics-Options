@@ -41,6 +41,9 @@ Checksum waterShader{{0xd0, 0xd4, 0xa9, 0x89, 0x12, 0x22, 0x69, 0xd0, 0xfa, 0xc1
 Checksum skyShader{{0x06, 0x10, 0xee, 0x5b, 0xd8, 0xc0, 0xe3, 0xe2, 0xad, 0xc2, 0x7a, 0xdd, 0xc2, 0xa2, 0xdc, 0x20}};
 Checksum waterVertexShader{
     {0x3c, 0xa0, 0x5b, 0x32, 0xb9, 0x8a, 0x8d, 0x7b, 0xe6, 0x77, 0x9f, 0xb4, 0x4f, 0x37, 0xf5, 0x77}};
+// Rain and snow particles, the "weather" vertex shader.
+Checksum precipitationShader{
+    {0x88, 0x76, 0x37, 0x4a, 0xa8, 0xd3, 0x08, 0x6e, 0xba, 0x6f, 0x29, 0x81, 0x28, 0x68, 0xd3, 0x87}};
 // NVIDIA HBAO vertical blur and composite, embedded in the executable.
 Checksum occlusionShader{
     {0x26, 0x02, 0xbd, 0x1c, 0xd5, 0xcf, 0x5b, 0xb5, 0x63, 0xd9, 0x5e, 0x8e, 0xd8, 0xae, 0x41, 0xcf}};
@@ -522,6 +525,9 @@ bool Compile(const ShaderOptions& options)
     if (options.sky > 0)
         compiled &= Add("sky", skyShader, false, sources::kSky, "PixelMain", {{"SKY", sky}}) &&
             Add("sky vertex", skyVertexShader, true, sources::kSky, "VertexMain", {{"SKY", sky}, {"VERTEX", "1"}});
+    if (options.precipitation > 0)
+        compiled &= Add("precipitation vertex", precipitationShader, true, sources::kPrecipitation, "VertexMain",
+            {{"PRECIPITATION", "1"}});
     if (options.fadeOcclusion)
         compiled &= Add("ambient occlusion", occlusionShader, false, sources::kAmbientOcclusion, "main", {{"AO", "1"}});
     if (options.hideClouds)
@@ -563,9 +569,9 @@ bool Install(ID3D10Device* device, const ShaderOptions& options, const BYTE* ima
     char line[224];
     std::snprintf(line, sizeof(line),
         "Shader swaps installed: soft light glow fades over %.0f%% of each glow's radius, water %d, sky %d, flat cloud "
-        "layers %s, scene depth %s.",
+        "layers %s, scene depth %s, precipitation %d.",
         options.glowEdge * 100.0f, options.water, options.sky, options.hideClouds ? "hidden" : "kept",
-        options.sceneDepth ? "kept" : "unused");
+        options.sceneDepth ? "kept" : "unused", options.precipitation);
     Write(line);
     return true;
 }
