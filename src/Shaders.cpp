@@ -10,6 +10,8 @@
 #include <cstring>
 #include <initializer_list>
 #include <iterator>
+#include <utility>
+#include <vector>
 
 namespace graphics
 {
@@ -74,9 +76,7 @@ using OMSetRenderTargetsFn = void(STDMETHODCALLTYPE*)(ID3D10Device*, UINT, ID3D1
 
 ShaderLog logLine{};
 const BYTE* gameImage{};
-// Room for every swap Compile adds with all options on.
-Swap swaps[10]{};
-unsigned swapCount{};
+std::vector<Swap> swaps;
 CreateVertexShaderFn createVertexShader{};
 CreatePixelShaderFn createPixelShader{};
 PSSetShaderFn psSetShader{};
@@ -415,7 +415,7 @@ void STDMETHODCALLTYPE OMSetRenderTargets(ID3D10Device* device, UINT count, ID3D
 /// <summary>Returns the swap for a stock shader blob, or null.</summary>
 const Swap* Find(const void* code, SIZE_T length, bool vertex)
 {
-    for (unsigned i = 0; i < swapCount; ++i)
+    for (std::size_t i = 0; i < swaps.size(); ++i)
         if (swaps[i].vertex == vertex && Matches(code, length, *swaps[i].stock))
             return &swaps[i];
     return nullptr;
@@ -480,7 +480,7 @@ HRESULT STDMETHODCALLTYPE CreateVertexShader(ID3D10Device* device, const void* c
         {
             Replaced(*swap, *shader);
             if (swap->stock == &skyVertexShader && !skyPixel)
-                for (unsigned i = 0; i < swapCount; ++i)
+                for (std::size_t i = 0; i < swaps.size(); ++i)
                     if (swaps[i].stock == &skyShader)
                     {
                         const auto pixel = createPixelShader(device, swaps[i].code->GetBufferPointer(),
@@ -557,23 +557,14 @@ void** BuildTable(void** base)
 bool Add(const char* name, const Checksum& stock, bool vertex, const char* source, const char* entry,
          std::initializer_list<D3D_SHADER_MACRO> macros)
 {
-    for (unsigned i = 0; i < swapCount; ++i)
+    for (std::size_t i = 0; i < swaps.size(); ++i)
         if (swaps[i].stock == &stock)
             return true;
-    D3D_SHADER_MACRO defines[4]{};
-    unsigned count = 0;
-    for (const auto& macro : macros)
-        defines[count++] = macro;
-    if (swapCount == std::size(swaps))
-    {
-        char line[96];
-        std::snprintf(line, sizeof(line), "No room for the %s shader swap.", name);
-        Write(line);
-        return false;
-    }
-    auto& swap = swaps[swapCount];
+    std::vector<D3D_SHADER_MACRO> defines(macros);
+    defines.push_back({});
+    Swap swap{name, &stock, vertex, {}};
     ComPtr<ID3DBlob> errors;
-    if (FAILED(D3DCompile(source, std::strlen(source), name, defines, nullptr, entry, vertex ? "vs_4_0" : "ps_4_0",
+    if (FAILED(D3DCompile(source, std::strlen(source), name, defines.data(), nullptr, entry, vertex ? "vs_4_0" : "ps_4_0",
             D3DCOMPILE_OPTIMIZATION_LEVEL3, 0, &swap.code, &errors)))
     {
         char line[96];
@@ -583,10 +574,7 @@ bool Add(const char* name, const Checksum& stock, bool vertex, const char* sourc
             Write(static_cast<const char*>(errors->GetBufferPointer()));
         return false;
     }
-    swap.name = name;
-    swap.stock = &stock;
-    swap.vertex = vertex;
-    ++swapCount;
+    swaps.push_back(std::move(swap));
     return true;
 }
 
