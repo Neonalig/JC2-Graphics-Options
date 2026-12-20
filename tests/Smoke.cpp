@@ -487,7 +487,7 @@ int main(int argc, char** argv)
 
     options = {};
     options.ambientOcclusion = 1;
-    options.shadowResolution = 1;
+    options.shadowResolution = 2;
     options.pointLightSpecular = 0;
     options.postEffects = 0;
     options.swapChainBuffers = 2;

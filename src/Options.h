@@ -1,5 +1,6 @@
 #pragma once
 
+#include <algorithm>
 #include <cctype>
 #include <cstdio>
 #include <string>
@@ -82,7 +83,7 @@ inline Options Sanitized(Options options)
     options.adapter = Within(options.adapter, kGameSetting, 7, kGameSetting);
     options.anisotropy = Within(options.anisotropy, kGameSetting, 6, kGameSetting);
     options.ambientOcclusion = Within(options.ambientOcclusion, kGameSetting, 1, kGameSetting);
-    options.shadowResolution = Within(options.shadowResolution, kGameSetting, 1, kGameSetting);
+    options.shadowResolution = Within(options.shadowResolution, kGameSetting, 2, kGameSetting);
     options.pointLightSpecular = Within(options.pointLightSpecular, kGameSetting, 1, kGameSetting);
     options.postEffects = Within(options.postEffects, kGameSetting, 1, kGameSetting);
     options.swapChainBuffers = Within(options.swapChainBuffers, 0, 3, 0);
@@ -188,7 +189,7 @@ inline std::string LaunchOptions(const Options& options, std::string_view comman
     if (options.ambientOcclusion != kGameSetting)
         add("ssao", number(options.ambientOcclusion));
     if (options.shadowResolution != kGameSetting)
-        add("shadowres", number(options.shadowResolution));
+        add("shadowres", number((std::min)(options.shadowResolution, 1)));
     if (options.pointLightSpecular != kGameSetting)
         add("plspec", number(options.pointLightSpecular));
     if (options.postEffects != kGameSetting)

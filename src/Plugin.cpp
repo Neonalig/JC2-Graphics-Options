@@ -101,6 +101,28 @@ bool InstallHook()
         reinterpret_cast<void**>(&originalCommandLine));
 }
 
+// The shadow setup picks each cascade's size as (/shadowres ? 2048 : 1024) from an "and reg, 1024; add reg, 1024"
+// pair at two call sites. The atlas stacks three cascades, and D3D10 textures stop at 8192 texels.
+constexpr DWORD kShadowSizeSteps[] = {0x56FF93, 0x56FFD1};
+constexpr DWORD kVeryHighShadowSize = 2560;
+
+bool SetShadowSize(BYTE* image, DWORD size)
+{
+    for (const auto rva : kShadowSizeSteps)
+    {
+        auto* immediate = image + rva;
+        DWORD previous{};
+        if (!VirtualProtect(immediate, sizeof(DWORD), PAGE_EXECUTE_READWRITE, &previous))
+            return false;
+        const DWORD step = size - 1024;
+        std::memcpy(immediate, &step, sizeof(step));
+        DWORD unused{};
+        VirtualProtect(immediate, sizeof(DWORD), previous, &unused);
+        FlushInstructionCache(GetCurrentProcess(), immediate, sizeof(DWORD));
+    }
+    return true;
+}
+
 void DesktopSize(int& width, int& height)
 {
     DEVMODEW mode{};
@@ -144,6 +166,13 @@ extern "C" __declspec(dllexport) void __cdecl InitializeASI()
     display.log = &Log;
     if (!jc2::ConfigureDisplay(display))
         Log("Could not set the display output. Render Scale and HDR need Asset Composition 0.15.0 or later.");
+    if (options.shadowResolution == 2)
+    {
+        char line[96];
+        sprintf_s(line, SetShadowSize(image, kVeryHighShadowSize) ? "Shadow maps %lux%lu per cascade." :
+            "Could not set the shadow map size.", kVeryHighShadowSize, kVeryHighShadowSize);
+        Log(line);
+    }
     const int roadMips = Setting(ini.c_str(), L"RoadMips", 0);
     if (roadMips > 0)
         Log(roadMips == 1 ? "Texture Mips: Complete. Asset Composition publishes the rebuilt textures."

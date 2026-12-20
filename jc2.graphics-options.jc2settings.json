@@ -424,11 +424,11 @@
     },
     {
       "key": "ShadowResolution",
-      "label": "High-Res Shadows",
+      "label": "Shadow Resolution",
       "default": "-1",
       "group": "Effects",
       "apply": "restart",
-      "description": "Shadow map resolution. The game has no menu option for it.",
+      "description": "Size of each sun shadow cascade. Larger maps give sharper, steadier shadow edges for more GPU memory and time.",
       "choices": [
         {
           "value": "-1",
@@ -438,13 +438,19 @@
         },
         {
           "value": "0",
-          "label": "Off",
-          "description": "Standard shadow maps."
+          "label": "Standard",
+          "description": "1024x1024 per cascade."
         },
         {
           "value": "1",
-          "label": "On",
-          "description": "Higher resolution shadow maps. Sharper shadow edges, costs GPU memory and performance."
+          "label": "High",
+          "description": "2048x2048 per cascade."
+        },
+        {
+          "value": "2",
+          "label": "Very High",
+          "chip": "Recommended",
+          "description": "2560x2560 per cascade, the largest D3D10 allows. About 40 MB of GPU memory."
         }
       ]
     },
