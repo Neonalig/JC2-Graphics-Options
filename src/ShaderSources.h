@@ -452,6 +452,64 @@ float4 PixelMain(Sky sky) : SV_Target
 #endif
 )";
 
+// NVIDIA HBAO vertical blur and composite, which multiplies the occlusion into the scene. AO 0 compiles the stock
+// shader; 1 also fades the occlusion out with distance and with the Height Fog between the camera and the point. Fade
+// constants at b5 hold the fog density per metre at the camera height in x and the fade start and end distances in y
+// and z, in the occlusion depth's metres.
+constexpr char kAmbientOcclusion[] = R"(
+cbuffer PixelGlobalShaderData_s : register(b0)
+{
+    float2 g_AOResolution, g_InvAOResolution, g_FocalLen, g_InvFocalLen;
+    float g_NumDirs, g_NumSteps, g_TanAngleBias, g_AngleBias;
+    float g_R, g_sqr_R, g_inv_R, g_AspectRatio;
+    float2 g_FullResolution, g_InvFullResolution;
+    float g_HalfBlurRadius, g_BlurRadius, g_BlurSharpness, g_BlurFalloff;
+    float g_InvRandTexSize, g_FogK, g_FogAmount, g_Attenuation;
+    float g_PowExponent, g_Contrast, g_LinA, g_LinB;
+    float g_DualResThreshold, g_MaxFootprintPixels;
+    float2 pad;
+};
+#if AO
+cbuffer Fade : register(b5) { float4 aoFade; };
+#endif
+Texture2D tAoLinDepth : register(t0);
+SamplerState LinearSampler : register(s0);
+
+float4 main(float4 position : SV_Position, float2 uv : TEXCOORD0) : SV_Target
+{
+    float2 centre = tAoLinDepth.Sample(LinearSampler, uv).xy;
+    float2 step = float2(0.0, g_InvFullResolution.y);
+    float sum = centre.x, total = 1.0;
+    [unroll]
+    for (int i = 0; i < 10; ++i)
+    {
+        float r = 0.5 + 2.0 * i - g_BlurRadius;
+        float2 tap = tAoLinDepth.Sample(LinearSampler, uv + r * step).xy;
+        float gap = centre.y - tap.y;
+        float weight = exp2(-gap * gap * g_BlurSharpness - r * r * g_BlurFalloff);
+        sum += weight * tap.x;
+        total += weight;
+    }
+    [unroll]
+    for (int j = 0; j < 10; ++j)
+    {
+        float r = 1.5 + 2.0 * j;
+        float2 tap = tAoLinDepth.Sample(LinearSampler, uv + r * step).xy;
+        float gap = centre.y - tap.y;
+        float weight = exp2(-gap * gap * g_BlurSharpness - r * r * g_BlurFalloff);
+        sum += weight * tap.x;
+        total += weight;
+    }
+    float occlusion = 1.0 - sum / total;
+    float fog = exp2(-centre.y * centre.y * g_FogK);
+    float strength = (1.0 - g_FogAmount) + g_FogAmount * fog;
+#if AO
+    strength *= exp(-aoFade.x * centre.y) * (1.0 - smoothstep(aoFade.y, aoFade.z, centre.y));
+#endif
+    return exp2(log2(1.0 - occlusion * strength) * g_PowExponent);
+}
+)";
+
 // Hides the game's flat cloud layers when the volumetric clouds draw.
 constexpr char kHidden[] = R"(
 float4 main(float4 position : SV_Position) : SV_Target

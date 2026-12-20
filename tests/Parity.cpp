@@ -1,3 +1,4 @@
+#include <filesystem>
 #include <array>
 // Proves the HLSL translations in ShaderSources.h match the game's own shaders. Each pair runs on WARP over thousands
 // of random inputs and the outputs are compared. The stock bytecode is read from the installed game's shader bundle.
@@ -627,6 +628,9 @@ int main(int argc, char** argv)
     }
     std::ifstream file(argv[1], std::ios::binary);
     bundle.assign(std::istreambuf_iterator<char>(file), {});
+    // Some stock shaders, such as the HBAO passes, are embedded in the executable next to the bundle.
+    std::ifstream executable(std::filesystem::path(argv[1]).parent_path() / "JustCause2.exe", std::ios::binary);
+    bundle.insert(bundle.end(), std::istreambuf_iterator<char>(executable), {});
     if (bundle.empty() || FAILED(D3D10CreateDevice1(nullptr, D3D10_DRIVER_TYPE_WARP, nullptr, 0,
             D3D10_FEATURE_LEVEL_10_0, D3D10_1_SDK_VERSION, &device)))
     {
@@ -724,6 +728,18 @@ int main(int argc, char** argv)
         failures += !Compile(graphics::sources::kSky, "PixelMain", "ps_4_0", {{"SKY", level}}) ||
             !Compile(graphics::sources::kSky, "VertexMain", "vs_4_0", {{"SKY", level}, {"VERTEX", "1"}});
     failures += !Compile(graphics::sources::kHidden, "main", "ps_4_0", {});
+    const std::vector<float> occlusionGlobals{1280, 720, 1.0f / 1280, 1.0f / 720, 1.2f, 2.1f, 0.83f, 0.48f, 8, 6, 0.3f, 0.29f,
+        2, 4, 0.5f, 1.7f, 2560, 1440, 1.0f / 2560, 1.0f / 1440, 10, Uniform(8, 20), Uniform(0, 40), Uniform(0.001f, 0.02f),
+        0.25f, Uniform(0, 0.5f), Uniform(0, 1), 0.5f, Uniform(0.5f, 2.0f), 1, 0, 0, 0.1f, 4, 0, 0};
+    for (const char* level : {"0", "1"})
+    {
+        const bool enhanced = level[0] == '1';
+        const auto occlusion = Compile(graphics::sources::kAmbientOcclusion, "main", "ps_4_0", {{"AO", level}});
+        const int differ = PixelParity(enhanced ? "Faded ambient occlusion against stock" : "Ambient occlusion",
+            Stock("2602bd1cd5cf5bb563d95e8ed8ae41cf"), occlusion.Get(), {{"TEXCOORD", 0, {0, 0, 0, 0}, {1, 1, 0, 0}}}, 1,
+            {{0, Constants(occlusionGlobals)}, {5, Constants({0.01f, 0.2f, 0.6f, 0})}}, {{0, RandomTexture(0.0f, 1.0f)}});
+        failures += enhanced ? differ == 0 : differ;
+    }
     failures += SkyHorizon("1") + SkyHorizon("2");
     failures += SkyTint("1") + SkyTint("2");
     failures += WaterDistance(globals, material, waves);

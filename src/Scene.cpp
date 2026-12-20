@@ -520,6 +520,7 @@ Resources* resources{};
 LogLine log{};
 BYTE* gameImage{};
 std::atomic<bool> failed{};
+std::atomic<float> fogAtCamera{};
 std::atomic<bool> sceneRendered{};
 std::atomic<unsigned> frames{};
 bool loggedDepth{};
@@ -807,6 +808,7 @@ void DrawAtmosphere(Resources& current, const View& view, ID3D10RenderTargetView
         static_cast<float>(depthDesc.Height),
         cloudClock >= 0.0f ? cloudClock : static_cast<float>(GetTickCount64() % 100000000ull) / 1000.0f,
         CurrentAtmosphereOverride());
+    fogAtCamera = constants.fog[0] * std::exp(-std::max(view.origin[1] - constants.fog[2], 0.0f) * constants.fog[1]);
     if (!loggedDepth)
     {
         loggedDepth = true;
@@ -927,6 +929,11 @@ AtmosphereOverride CurrentAtmosphereOverride()
     const auto value = currentOverride;
     ReleaseSRWLockShared(&overrideLock);
     return value;
+}
+
+float FogAtCamera()
+{
+    return scene::fogAtCamera.load();
 }
 
 AtmosphereConstants MakeAtmosphere(const View& view, const SceneFilters& filters, float width, float height,

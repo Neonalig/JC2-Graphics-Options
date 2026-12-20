@@ -239,7 +239,7 @@ extern "C" __declspec(dllexport) void __cdecl InitializeASI()
     }
     gameImage = image;
     shaderOptions = {kSoftGlowEdge[options.softGlow], options.water, options.sky, options.clouds > 0,
-        options.fog > 0 || options.sunShafts > 0 || options.clouds > 0};
+        options.fog > 0 || options.sunShafts > 0 || options.clouds > 0, true};
     if ((options.mipBias > 0 || shaderOptions.Any()) &&
         !graphics::WatchDevice(image, options.mipBias / 100.0f, shaderOptions.Any() ? &DeviceCreated : nullptr, &Log))
         Log("Could not watch device creation. Mip bias and shader swaps are off.");

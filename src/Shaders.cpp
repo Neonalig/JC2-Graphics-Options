@@ -39,6 +39,9 @@ Checksum linearDepthShader{
 Checksum waterShader{{0xd0, 0xd4, 0xa9, 0x89, 0x12, 0x22, 0x69, 0xd0, 0xfa, 0xc1, 0x1f, 0x5c, 0xf8, 0x03, 0xd3, 0xc6}};
 // Sky dome gradient, skygradientshader.
 Checksum skyShader{{0x06, 0x10, 0xee, 0x5b, 0xd8, 0xc0, 0xe3, 0xe2, 0xad, 0xc2, 0x7a, 0xdd, 0xc2, 0xa2, 0xdc, 0x20}};
+// NVIDIA HBAO vertical blur and composite, embedded in the executable.
+Checksum occlusionShader{
+    {0x26, 0x02, 0xbd, 0x1c, 0xd5, 0xcf, 0x5b, 0xb5, 0x63, 0xd9, 0x5e, 0x8e, 0xd8, 0xae, 0x41, 0xcf}};
 Checksum skyVertexShader{
     {0xcc, 0x72, 0xc3, 0x20, 0xa5, 0xb3, 0x33, 0x12, 0x16, 0x8b, 0x4f, 0xac, 0xcd, 0x1c, 0x44, 0xc8}};
 // Flat cloud layers: cloudssoft on the main view and cirrusclouds.
@@ -95,6 +98,9 @@ ID3D10PixelShader* depthPs{};
 ID3D10Resource* depthTexture{};
 ComPtr<ID3D10ShaderResourceView> depthView;
 ComPtr<ID3D10Buffer> skyConstants;
+ComPtr<ID3D10Buffer> occlusionConstants;
+ID3D10PixelShader* occlusionPs{};
+bool loggedOcclusion{};
 // The game's own buffer in the sky slot, put back when the next pixel shader is set.
 ComPtr<ID3D10Buffer> savedSkySlot;
 bool skyBound{};
@@ -203,6 +209,42 @@ void BindSky(ID3D10Device* device)
     }
 }
 
+/// <summary>Fills and binds the occlusion fade constants from the Height Fog and the fade distances.</summary>
+void BindOcclusion(ID3D10Device* device)
+{
+    // Occlusion fades out between these distances in metres.
+    constexpr float kFadeStart = 120.0f, kFadeEnd = 600.0f;
+    if (!occlusionConstants)
+    {
+        const D3D10_BUFFER_DESC desc{16, D3D10_USAGE_DYNAMIC, D3D10_BIND_CONSTANT_BUFFER, D3D10_CPU_ACCESS_WRITE, 0};
+        if (FAILED(device->CreateBuffer(&desc, nullptr, &occlusionConstants)))
+        {
+            Write("Could not create the occlusion fade constants. Occlusion keeps its stock fade.");
+            return;
+        }
+    }
+    const float values[4]{FogAtCamera(), kFadeStart, kFadeEnd, 0.0f};
+    void* data{};
+    if (SUCCEEDED(occlusionConstants->Map(D3D10_MAP_WRITE_DISCARD, 0, &data)))
+    {
+        std::memcpy(data, values, sizeof(values));
+        occlusionConstants->Unmap();
+    }
+    savedSkySlot.Reset();
+    device->PSGetConstantBuffers(kSkySlot, 1, &savedSkySlot);
+    ID3D10Buffer* buffer = occlusionConstants.Get();
+    device->PSSetConstantBuffers(kSkySlot, 1, &buffer);
+    skyBound = true;
+    if (!loggedOcclusion)
+    {
+        loggedOcclusion = true;
+        char line[128];
+        std::snprintf(line, sizeof(line), "Ambient occlusion fades from %.0f to %.0f m and with fog %.6f per metre.",
+            values[1], values[2], values[0]);
+        Write(line);
+    }
+}
+
 /// <summary>Returns the enhanced sky pixel shader in place of any pixel shader drawn with the enhanced sky vertex shader.</summary>
 ID3D10PixelShader* SkyPixel(ID3D10PixelShader* shader)
 {
@@ -222,7 +264,7 @@ void STDMETHODCALLTYPE PSSetShader(ID3D10Device* device, ID3D10PixelShader* shad
     currentPs = shader;
     psSetShader(device, shader);
     awaitingDepth = false;
-    if (skyBound && shader != skyPs && shader != skyPixel.Get())
+    if (skyBound && shader != skyPs && shader != skyPixel.Get() && shader != occlusionPs)
     {
         ID3D10Buffer* saved = savedSkySlot.Get();
         device->PSSetConstantBuffers(kSkySlot, 1, &saved);
@@ -255,6 +297,8 @@ void STDMETHODCALLTYPE PSSetShader(ID3D10Device* device, ID3D10PixelShader* shad
     }
     else if (shader == skyPs || shader == skyPixel.Get())
         BindSky(device);
+    else if (shader == occlusionPs)
+        BindOcclusion(device);
     else if (shader == waterPs && !loggedWater)
     {
         const ULONGLONG now = GetTickCount64();
@@ -310,6 +354,8 @@ void Replaced(const Swap& swap, void* shader)
         skyVs = static_cast<ID3D10VertexShader*>(shader);
     else if (swap.stock == &waterShader)
         waterPs = static_cast<ID3D10PixelShader*>(shader);
+    else if (swap.stock == &occlusionShader)
+        occlusionPs = static_cast<ID3D10PixelShader*>(shader);
     char line[96];
     std::snprintf(line, sizeof(line), "Replaced the %s shader.", swap.name);
     Write(line);
@@ -473,6 +519,8 @@ bool Compile(const ShaderOptions& options)
     if (options.sky > 0)
         compiled &= Add("sky", skyShader, false, sources::kSky, "PixelMain", {{"SKY", sky}}) &&
             Add("sky vertex", skyVertexShader, true, sources::kSky, "VertexMain", {{"SKY", sky}, {"VERTEX", "1"}});
+    if (options.fadeOcclusion)
+        compiled &= Add("ambient occlusion", occlusionShader, false, sources::kAmbientOcclusion, "main", {{"AO", "1"}});
     if (options.hideClouds)
         compiled &= Add("soft cloud layer", softCloudShader, false, sources::kHidden, "main", {}) &&
             Add("cirrus cloud layer", cirrusShader, false, sources::kHidden, "main", {});

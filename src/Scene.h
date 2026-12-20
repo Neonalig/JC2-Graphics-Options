@@ -48,6 +48,10 @@ void SetAtmosphereOverride(const AtmosphereOverride* value);
 /// <summary>Returns a copy of the current atmosphere override. Thread safe.</summary>
 AtmosphereOverride CurrentAtmosphereOverride();
 
+/// <summary>Returns the Height Fog density per metre at the camera's height in the last drawn frame, or 0.</summary>
+/// <remarks>Thread safe.</remarks>
+float FogAtCamera();
+
 /// <summary>Shader constants for the atmosphere passes, laid out as the Atmosphere constant buffer.</summary>
 /// <remarks>
 /// origin.w is the scene depth in metres from which a pixel counts as sky. projection holds P[0], P[5], P[8] and P[9]

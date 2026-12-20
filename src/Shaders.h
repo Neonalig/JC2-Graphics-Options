@@ -20,8 +20,9 @@ struct ShaderOptions
     int sky{};
     bool hideClouds{};
     bool sceneDepth{};
+    bool fadeOcclusion{};
 
-    bool Any() const { return glowEdge > 0.0f || water > 0 || sky > 0 || hideClouds || sceneDepth; }
+    bool Any() const { return glowEdge > 0.0f || water > 0 || sky > 0 || hideClouds || sceneDepth || fadeOcclusion; }
 };
 
 /// <summary>Replaces stock shaders with extended versions as the game creates them.</summary>
