@@ -1267,7 +1267,7 @@ int RenderPrecipitation(const Shot& setting, const char* folder)
         return 1;
     size_t changed = 0;
     for (size_t i = 0; i < before.size(); i += 4)
-        changed += std::fabs(Luma(&after[i]) - Luma(&before[i])) > 0.01f;
+        changed += std::fabs(Luma(&after[i]) - Luma(&before[i])) > 0.03f * Luma(&before[i]) + 0.001f;
     const float share = static_cast<float>(changed) / (before.size() / 4);
     std::printf("  %s: precipitation changes %.1f%% of the pixels.\n", setting.name, share * 100.0f);
     if (folder)
@@ -1287,14 +1287,24 @@ Shot RainOnBeach()
     return setting;
 }
 
-/// <summary>Rain at one instant sits on the same world points as the camera turns: the precipitation seen before a
-/// 7 degree turn, carried to the turned camera's pixels, matches the turned frame's.</summary>
+Shot RainAtNight()
+{
+    auto setting = RainOnBeach();
+    setting.name = "rain-night";
+    setting.sun = {0.3f, -0.4f, 0.2f};
+    setting.sunColor = {0.02f, 0.025f, 0.04f};
+    setting.skyTop = {0.008f, 0.01f, 0.018f};
+    setting.skyHorizon = {0.015f, 0.02f, 0.03f};
+    return setting;
+}
+
+/// <summary>Precipitation at one instant sits on the same world points as the camera turns: the precipitation seen
+/// before a 7 degree turn, carried to the turned camera's pixels, matches the turned frame's.</summary>
 /// <remarks>Compares the correlation of the carried change with the turned frame's against that of the unmoved one.
 /// Writes both frames.</remarks>
-int RainTurn(const char* folder)
+int Turn(Shot setting, const char* folder)
 {
     graphics::SetCloudClock(37.0f);
-    auto setting = RainOnBeach();
     setting.forward = {0.25f, -0.35f, -1};
     std::vector<float> change[2];
     Lens lens[2];
@@ -1313,7 +1323,7 @@ int RainTurn(const char* folder)
         if (before.empty() || after.size() != before.size())
             return 1;
         if (folder)
-            WriteImage(std::string(folder) + "/precipitation-turn-" + std::to_string(k) + ".bmp", after);
+            WriteImage(std::string(folder) + "/precipitation-turn-" + setting.name + "-" + std::to_string(k) + ".bmp", after);
         change[k].resize(before.size() / 4);
         for (size_t i = 0; i < change[k].size(); ++i)
             change[k][i] = Luma(&after[i * 4]) - Luma(&before[i * 4]);
@@ -1352,7 +1362,8 @@ int RainTurn(const char* folder)
             unmoved[0] += now * same, unmoved[1] += same * same, unmoved[2] += now * now;
         }
     const double a = carried[0] / std::sqrt(carried[1] * carried[2] + 1e-12), b = unmoved[0] / std::sqrt(unmoved[1] * unmoved[2] + 1e-12);
-    std::printf("  Rain over a camera turn: carried with the world it correlates %.2f, left on the screen %.2f.\n", a, b);
+    std::printf("  %s over a camera turn: carried with the world it correlates %.2f, left on the screen %.2f.\n",
+        setting.name, a, b);
     return a > 0.5 && a > b + 0.2 ? 0 : 1;
 }
 
@@ -1753,6 +1764,10 @@ int RenderPanau(const char* folder)
     const Float3 offshore{island.x - 900, 206, island.z - 700};
     float mean[3], chroma;
     failures += WaterMean(Panau("away", offshore, offshore + Float3{-40, -10, -50}, "midday"), folder, mean, chroma);
+    // The beach's waterline from 700 m out at sea, by day and at night.
+    for (const char* light : {"midday", "night"})
+        failures += WaterMean(Panau("far-shore", OnShore(beach.x, beach.z, -700, 6),
+            beach, light), folder, mean, chroma);
     const Float3 swimmer{island.x - 700, 200, island.z - 900}, boat{island.x - 760, 200, island.z - 960};
     for (const auto& [name, head, speed, halfWidth, back, up] : {std::tuple{"swimmer", swimmer, 2.0f, 0.45f, 4.0f, 3.0f},
              std::tuple{"boat", boat, 15.0f, 1.6f, 14.0f, 7.0f}})
@@ -1798,12 +1813,12 @@ int main(int argc, char** argv)
         failures += RenderGameWater(setting, folder);
     for (const auto& setting : {Calm(), Storm(), River(), Rain(), Shallows()})
         failures += RenderWater(setting, folder);
-    for (const auto& setting : {RainOnBeach(), SnowOnHills(), Sandstorm()})
+    for (const auto& setting : {RainOnBeach(), RainAtNight(), SnowOnHills(), Sandstorm()})
         failures += RenderPrecipitation(setting, folder);
     for (const auto& setting : {StormHills(), Dusk(), Desert(), DesertSandstorm(), JungleNoon()})
         failures += RenderLook(setting, folder);
     failures += RenderFlash(folder);
-    failures += RainTurn(folder);
+    failures += Turn(RainOnBeach(), folder) + Turn(Sandstorm(), folder);
     failures += RenderPanau(folder);
     std::printf(failures ? "Showcase failed.\n" : "Water and precipitation behave.\n");
     waterPack.reset();

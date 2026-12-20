@@ -754,10 +754,15 @@ Output main(Surface input)
     float lace = (packShore.Sample(packSampler, float2(input.foamUv.x * 0.11, across)).x * alongShare.x +
         packShore.Sample(packSampler, float2(input.foamUv.y * 0.11, across)).x * alongShare.y) * 0.6 +
         packFoam.Sample(packSampler, input.foamUv.xy * 0.37 + 0.13).x * 0.35 + breakup * 0.3;
-    float shoreBand = exp(-below / lerp(0.8, 1.6, storm));
+    // Far off the waterline band is narrower than a pixel and would alias into a hard white line: it widens with the
+    // pixel footprint, softens and thins out with distance.
+    float far = smoothstep(80.0, 800.0, distance);
+    float band = footprint * 0.3;
+    float shoreBand = exp(-below / (lerp(0.8, 1.6, storm) + band));
     // The waterline term stays below full cover, so the lace still tears the band at the edge.
-    float shoreCover = (shoreBand * (0.4 + 0.8 * wave) + surf * wave * 0.5 + 0.85 * saturate(1.0 - below / 0.5)) * lerp(1.0, 0.6, inland);
-    float shoreFoam = smoothstep(1.0 - shoreCover, 1.45 - shoreCover, lace);
+    float shoreCover = (shoreBand * (0.4 + 0.8 * wave) + surf * wave * 0.5 + 0.85 * saturate(1.0 - below / (0.5 + band))) *
+        lerp(1.0, 0.6, inland) * lerp(1.0, 0.4, far);
+    float shoreFoam = smoothstep(1.0 - shoreCover, 1.45 - shoreCover + far * 0.6, lace);
     float foamAmount = saturate(max(whitecap, shoreFoam));
     foamAmount = max(foamAmount, wakeFoam * smoothstep(0.1, 0.7, wakeFoam * (0.6 + breakup * 0.5)));
     // Bubbles thin the foam from inside.

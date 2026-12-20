@@ -804,9 +804,10 @@ float4 ParticlePixel(Particle input) : SV_Target
     float scene = DepthAt(uv);
     if (kind == kRain)
     {
-        // Drops refract the scene behind them and brighten it with the sky light they catch.
+        // Drops refract the scene behind them and brighten it a little with the sky light they catch, so they take
+        // the scene's light: faint glints at night, brighter by day.
         float3 behind = image.SampleLevel(linearClamp, uv - local / sizes.xy * 4.0, 0).rgb;
-        color = lerp(behind * 1.2, color, 0.5);
+        color = behind * 1.25 + color * 0.15;
     }
     if (kind == kSnow && radius > 2.5)
     {
@@ -826,6 +827,8 @@ float4 ParticlePixel(Particle input) : SV_Target
         alpha = exp(-rim * rim) * beads * pow(1.0 - age, 3.0) + exp(-r * r / 0.02) * saturate(1.0 - age * 5.0);
         alpha *= saturate((1.0 - r) * 4.0);
         scene += 0.2;
+        // Spray brightens the ground it lands on rather than painting it white.
+        color = image.SampleLevel(linearClamp, uv, 0).rgb * 1.5 + color * 0.15;
     }
     alpha *= input.color.a * saturate((scene - input.extra.x) / soft);
     return float4(color, alpha);
@@ -919,7 +922,7 @@ float4 SheetMain(float4 position : SV_Position) : SV_Target
             float thickness = max(0.002, width * 0.7);
             float segment = frac(coord.y / cell + start);
             float streak = saturate(1.0 - abs(segment - 0.5) / (0.36 / cell));
-            a += exp(-x * x / (thickness * thickness)) * streak * (0.003 / thickness) * particleBox.x * 2.5;
+            a += exp(-x * x / (thickness * thickness)) * streak * (0.003 / thickness) * particleBox.x * 1.6;
         }
         if (particleBox.y > 0.0)
         {
@@ -933,9 +936,12 @@ float4 SheetMain(float4 position : SV_Position) : SV_Target
         }
         if (particleBox.z > 0.0)
         {
-            float3 p = float3((around - particleLift.w * sign(windAround) * min(abs(windAround) / 10.0, 1.0)) / 9.0,
-                height / 3.0, i * 7.31);
-            float wisp = saturate(Fbm(p, 3) * 1.8 - 0.55);
+            // Wisps are noise fixed in the air and carried by the wind, sampled where the ray meets the cylinder, so they
+            // drift across the view and break into clumps that thin out with height.
+            float2 drift = normalize(particleMotion.xy + float2(1e-4, 0.0)) * particleLift.w;
+            float2 at = cameraOrigin.xz + ray.xz * reach - drift;
+            float3 p = float3(at / 14.0, height / 7.0 + particleLift.w * 0.01 + i * 7.31);
+            float wisp = saturate(Fbm(p, 3) * 2.2 - 0.8) * saturate(1.0 - height / 60.0);
             float dust = wisp * particleBox.z * 0.3;
             c = lerp(c, particleTint.rgb * light, saturate(dust / max(a + dust, 1e-4)));
             a += dust;
@@ -1302,11 +1308,11 @@ struct ParticleKind
 // Rain, snow, dust motes, blowing dust streaks and splashes, in the order of the shader's kinds. Splashes use the
 // density as candidate spots per frame per unit of rain and the shutter as their life.
 constexpr ParticleKind kKinds[] = {
-    {"rain drops", 18.0f, 22.0f, 0.25f, 0.5f, 9.0f, 0.6f, 0.004f, 0.7f, 0.05f, 0.0f, {1.0f, 1.0f, 1.0f}},
+    {"rain drops", 18.0f, 22.0f, 0.25f, 0.5f, 9.0f, 0.6f, 0.004f, 0.5f, 0.05f, 0.0f, {1.0f, 1.0f, 1.0f}},
     {"snowflakes", 22.0f, 18.0f, 0.2f, 0.4f, 1.0f, 0.8f, 0.012f, 0.9f, 0.006f, 0.35f, {0.95f, 0.97f, 1.0f}},
     {"dust motes", 12.0f, 8.0f, 0.1f, 3.0f, 0.3f, 1.0f, 0.0015f, 0.7f, 0.03f, 0.15f, {0.80f, 0.63f, 0.43f}},
     {"dust streaks", 25.0f, 4.0f, -0.3f, 0.05f, 0.1f, 1.25f, 0.02f, 0.1f, 0.18f, 0.4f, {0.80f, 0.63f, 0.43f}},
-    {"splashes", 0.0f, 0.0f, 0.0f, 4000.0f, 0.0f, 0.0f, 0.06f, 0.45f, 0.2f, 0.0f, {1.0f, 1.0f, 1.0f}},
+    {"splashes", 0.0f, 0.0f, 0.0f, 2500.0f, 0.0f, 0.0f, 0.06f, 0.3f, 0.2f, 0.0f, {1.0f, 1.0f, 1.0f}},
 };
 constexpr float kSplash = 4.0f;
 // Sheet fall offsets wrap at this many metres, a few minutes of fall.
