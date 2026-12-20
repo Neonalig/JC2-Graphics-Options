@@ -264,31 +264,46 @@ float4 HistoryMain(float4 position : SV_Position) : SV_Target
     return float4(previous.a > 0.0 ? lerp(previous.rgb, color, passTerms.y) : color, 1.0);
 }
 
+// Distance along a view ray to the sea surface, or a large value when the ray does not reach it. The scene depth is
+// written before the water, so water pixels hold the sea bed or the far plane.
+float SeaDistance(float3 ray)
+{
+    float above = cameraOrigin.y - fogTerms.z;
+    return above > 0.0 && ray.y < -1e-5 ? above / -ray.y : 1e9;
+}
+
+// The haze colour: the sky's horizon colour, coloured by another mod's fog colour.
+float3 HazeColor()
+{
+    float4 history = horizonColor.Load(int3(0, 0, 0));
+    float3 sky = history.a > 0.0 ? history.rgb : float3(0.62, 0.68, 0.75);
+    return lerp(sky, tintTerms.rgb, tintTerms.w);
+}
+
 float4 FogMain(float4 position : SV_Position) : SV_Target
 {
     float2 uv = position.xy / sizes.xy;
     float depth = DepthAt(uv);
-    if (IsSky(depth))
-        discard;
-    float3 offset = ViewOffset(uv, depth);
-    float distance = length(offset);
-    float3 ray = offset / max(distance, 1e-3);
+    float3 ray = ViewRay(uv);
+    // The sky takes the haze of a path out to the sky distance, so it meets far land and sea in the same colour.
+    float distance = IsSky(depth) ? cameraOrigin.w : length(ViewOffset(uv, depth));
+    distance = min(distance, SeaDistance(ray));
     float rate = fogTerms.y;
     float cameraHeight = max(cameraOrigin.y - fogTerms.z, 0.0);
-    float pointHeight = max(cameraOrigin.y + offset.y - fogTerms.z, 0.0);
+    float pointHeight = max(cameraOrigin.y + ray.y * distance - fogTerms.z, 0.0);
     float atCamera = exp(-cameraHeight * rate);
     float climb = (pointHeight - cameraHeight) * rate;
     float mean = abs(climb) > 1e-4 ? (atCamera - exp(-pointHeight * rate)) / climb : atCamera;
     float amount = min(1.0 - exp(-fogTerms.x * distance * mean), 0.97);
-    float4 history = horizonColor.Load(int3(0, 0, 0));
-    float3 sky = history.a > 0.0 ? history.rgb : float3(0.62, 0.68, 0.75);
-    float3 color = lerp(sky, tintTerms.rgb, tintTerms.w);
+    float3 haze = HazeColor();
     float glow = pow(saturate(dot(ray, sunDirection.xyz)), 8.0) * fogTerms.w * sunDirection.w;
-    color = saturate(color + sunColor.rgb * glow);
-    // Far land and sea near the horizon line take the sky's horizon colour, so they meet the sky without a band.
-    float horizon = smoothstep(3000.0, 15000.0, distance) * saturate(1.0 - abs(ray.y) * 12.0);
+    float3 color = saturate(haze + sunColor.rgb * glow);
+    // Far land and sea at the horizon line take the haze colour, so they meet the sky without a band.
+    // Above the horizon the band narrows to keep the sky's own gradient, such as a sunset's.
+    float horizon = smoothstep(2000.0, 12000.0, distance) *
+        saturate(1.0 - abs(ray.y) * (IsSky(depth) && ray.y >= 0.0 ? 40.0 : 12.0));
     float total = 1.0 - (1.0 - amount) * (1.0 - horizon);
-    color = (color * amount + sky * horizon * (1.0 - amount)) / max(total, 1e-4);
+    color = (color * amount + haze * horizon * (1.0 - amount)) / max(total, 1e-4);
     return float4(color, total);
 }
 
@@ -337,11 +352,8 @@ float Noise(float3 x)
                      lerp(Hash(i + float3(0, 1, 1)), Hash(i + float3(1, 1, 1)), f.x), f.y), f.z);
 }
 
-float CloudDensity(float3 world, int octaves)
+float Fbm(float3 p, int octaves)
 {
-    float height = saturate((world.y - cloudTerms.x) / (cloudTerms.y - cloudTerms.x));
-    float shape = saturate(height * 5.0) * saturate((1.0 - height) * 2.0);
-    float3 p = (world + float3(cloudTerms.w, 0.0, cloudTerms.w * 0.4)) / float3(1800.0, 900.0, 1800.0);
     float value = 0.0, amplitude = 0.5, total = 0.0;
     [loop]
     for (int i = 0; i < octaves; ++i)
@@ -351,7 +363,28 @@ float CloudDensity(float3 world, int octaves)
         p = p * 2.03 + float3(17.1, 3.7, 9.2);
         amplitude *= 0.5;
     }
-    return saturate((value / total * shape - (0.82 - 0.6 * cloudTerms.z)) * 2.5);
+    return value / total;
+}
+
+// Cloud density at a world point. A warped low-frequency shape sets where clouds are; with detail, finer noise erodes
+// their edges into billows and wisps. Bases are flat and tops round off.
+float CloudDensity(float3 world, bool detail)
+{
+    float height = saturate((world.y - cloudTerms.x) / (cloudTerms.y - cloudTerms.x));
+    float3 moved = world + float3(cloudTerms.w, 0.0, cloudTerms.w * 0.4);
+    float3 p = moved / float3(3000.0, 1500.0, 3000.0);
+    p.xz += (float2(Noise(p * 0.35 + 5.3), Noise(p * 0.35 + 11.7)) - 0.5) * 0.8;
+    float shape = Fbm(p, 3);
+    float profile = saturate(height * 6.0) * saturate((1.0 - height) * 1.6) * lerp(1.0, 0.8, height);
+    float density = saturate((shape * profile - (0.78 - 0.62 * cloudTerms.z)) * 3.0);
+    if (detail && density > 0.0)
+    {
+        float fine = Fbm(moved / 420.0 + float3(0.0, cloudTerms.w / 300.0, 0.0), 2);
+        // Wispy at the base, billowing at the top.
+        fine = lerp(1.0 - fine, fine, saturate(height * 3.0));
+        density = saturate((density - fine * 0.35 * (1.0 - density)) * 1.4);
+    }
+    return density;
 }
 
 float Phase(float cosine, float g)
@@ -365,38 +398,43 @@ float4 CloudMain(float4 position : SV_Position) : SV_Target
     float2 uv = position.xy / passTerms.zw;
     float3 ray = ViewRay(uv);
     float depth = DepthAt(uv);
-    float limit = IsSky(depth) ? 80000.0 : length(ViewOffset(uv, depth));
+    float limit = min(IsSky(depth) ? 80000.0 : length(ViewOffset(uv, depth)), SeaDistance(ray));
     float slope = abs(ray.y) < 1e-4 ? 1e-4 : ray.y;
     float toBase = (cloudTerms.x - cameraOrigin.y) / slope, toTop = (cloudTerms.y - cameraOrigin.y) / slope;
     float start = max(min(toBase, toTop), 0.0);
     float end = min(min(max(toBase, toTop), limit), start + 24000.0);
     if (end <= start)
         return float4(0.0, 0.0, 0.0, 1.0);
+    // Clouds take another mod's fog colour only lightly; the sky and haze carry it.
     float4 history = horizonColor.Load(int3(0, 0, 0));
     float3 sky = history.a > 0.0 ? history.rgb : float3(0.62, 0.68, 0.75);
-    sky = lerp(sky, tintTerms.rgb, tintTerms.w);
-    // JC2's painted clouds are bright and nearly white with soft edges: lift the ambient towards white.
+    sky = lerp(sky, tintTerms.rgb, tintTerms.w * 0.25);
     float3 ambient = lerp(sky, 1.0, 0.35);
     float cosine = dot(ray, sunDirection.xyz);
-    float phase = min(lerp(Phase(cosine, 0.4), Phase(cosine, -0.2), 0.3) * 12.566371, 2.5);
+    // Forward scattering gives the silver lining towards the sun, back scattering the lit side away from it.
+    float phase = min(lerp(Phase(cosine, 0.6), Phase(cosine, -0.25), 0.4) * 12.566371, 3.0);
     float3 sunLight = sunColor.rgb * sunDirection.w * 0.9;
-    float step = (end - start) / 24.0;
+    float step = (end - start) / 32.0;
+    // Interleaved gradient noise spreads the start over the step; the composite's filter averages it out.
     float t = start + step * frac(52.9829189 * frac(dot(position.xy, float2(0.06711056, 0.00583715))));
     float3 color = 0.0;
     float transmittance = 1.0;
     [loop]
-    for (int i = 0; i < 24 && transmittance > 0.02; ++i)
+    for (int i = 0; i < 32 && transmittance > 0.02; ++i)
     {
         float3 world = cameraOrigin.xyz + ray * t;
-        float density = CloudDensity(world, 4);
-        if (density > 0.01)
+        float density = CloudDensity(world, true);
+        if (density > 0.005)
         {
-            float shadow = CloudDensity(world + sunDirection.xyz * 300.0, 2);
+            float shadow = CloudDensity(world + sunDirection.xyz * 250.0, false) +
+                CloudDensity(world + sunDirection.xyz * 700.0, false) * 0.6;
             float height = saturate((world.y - cloudTerms.x) / (cloudTerms.y - cloudTerms.x));
-            float powder = 1.0 - exp(-density * 4.0);
-            float3 lit = sunLight * exp(-shadow * 2.0) * (0.5 + 0.5 * phase) * lerp(0.6, 1.0, powder) +
-                ambient * lerp(0.55, 0.9, height);
-            float opacity = 1.0 - exp(-density * 0.012 * step);
+            // Beer's law with the powder term: thick cores darken on the side facing the sun.
+            float beer = exp(-shadow * 2.2);
+            float powder = 1.0 - exp(-density * 6.0);
+            float3 lit = sunLight * beer * lerp(1.0, powder, 0.5 * saturate(1.0 - cosine)) * (0.45 + 0.55 * phase) +
+                ambient * lerp(0.4, 1.0, height);
+            float opacity = 1.0 - exp(-density * 0.01 * step);
             color += transmittance * opacity * lit;
             transmittance *= 1.0 - opacity;
         }
@@ -407,9 +445,40 @@ float4 CloudMain(float4 position : SV_Position) : SV_Target
     return float4(color, transmittance);
 }
 
+// Upsamples the half-size clouds with weights that drop across depth edges, so clouds behind a silhouette stay off it
+// and the sky beside it keeps its clouds. The 3x3 footprint also averages out the march noise.
 float4 CloudCompositeMain(float4 position : SV_Position) : SV_Target
 {
-    return clouds.SampleLevel(linearClamp, position.xy / sizes.xy, 0);
+    float2 uv = position.xy / sizes.xy;
+    float depth = DepthAt(uv);
+    bool sky = IsSky(depth);
+    float2 low = uv * passTerms.zw - 0.5;
+    int2 centre = int2(floor(low + 0.5));
+    int2 last = int2(passTerms.zw) - 1;
+    float4 sum = 0.0, nearest = float4(0.0, 0.0, 0.0, 1.0);
+    float total = 0.0, closest = 1e30;
+    [unroll]
+    for (int j = -1; j <= 1; ++j)
+    {
+        [unroll]
+        for (int i = -1; i <= 1; ++i)
+        {
+            int2 texel = clamp(centre + int2(i, j), 0, last);
+            float texelDepth = DepthAt((texel + 0.5) / passTerms.zw);
+            float gap = IsSky(texelDepth) != sky ? 1e3 : sky ? 0.0 : abs(texelDepth - depth) / max(depth, 1.0);
+            float2 offset = texel - low;
+            float weight = exp(-dot(offset, offset) * 0.9 - gap * 40.0);
+            float4 value = clouds.Load(int3(texel, 0));
+            sum += value * weight;
+            total += weight;
+            if (gap < closest)
+            {
+                closest = gap;
+                nearest = value;
+            }
+        }
+    }
+    return total > 1e-4 ? sum / total : nearest;
 }
 
 float4 ShaftCompositeMain(float4 position : SV_Position) : SV_Target
@@ -775,7 +844,7 @@ void DrawAtmosphere(Resources& current, const View& view, ID3D10RenderTargetView
             Pass(device, current.cloud.Get(), current.clouds.target.Get(), cloudWidth, cloudHeight, nullptr,
                 {nullptr, view.depth, next.view.Get()});
             Pass(device, current.cloudComposite.Get(), back, backDesc.Width, backDesc.Height, current.over.Get(),
-                {nullptr, nullptr, nullptr, nullptr, nullptr, current.clouds.view.Get()});
+                {nullptr, view.depth, nullptr, nullptr, nullptr, current.clouds.view.Get()});
         }
         if (current.fog)
             Pass(device, current.fog.Get(), back, backDesc.Width, backDesc.Height, current.blend.Get(),

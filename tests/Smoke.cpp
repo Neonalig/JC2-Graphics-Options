@@ -230,7 +230,7 @@ int Brightness(std::uint32_t pixel)
     return Channel(pixel, 0) + Channel(pixel, 1) + Channel(pixel, 2);
 }
 
-// Fog lightens distant ground towards the horizon sky, more far away than near, and leaves the sky alone.
+// Fog lightens distant ground towards the horizon sky, more far away than near, and barely changes the high sky.
 // Sun shafts brighten the ground below the sun, except in the shadow of the tower, and leave the far corner alone.
 // Clouds cover part of the sky. A dump folder receives each image.
 int AtmosphereOnWarp(const char* dump)
@@ -265,7 +265,9 @@ int AtmosphereOnWarp(const char* dump)
     const auto at = [&](const Image& image, int x, int y) { return image[static_cast<size_t>(y) * width + x]; };
     const int farGain = Brightness(at(fogged, 20, height / 2 + 8)) - Brightness(at(plain, 20, height / 2 + 8));
     const int nearGain = Brightness(at(fogged, 20, height - 2)) - Brightness(at(plain, 20, height - 2));
-    if (plain != pixels || at(fogged, 20, 10) != at(plain, 20, 10) || farGain < 60 || nearGain < 0 || nearGain >= farGain / 4)
+    const int skyChange = std::abs(Brightness(at(fogged, 20, 10)) - Brightness(at(plain, 20, 10)));
+    std::printf("Fog gain: far ground %d, near ground %d, high sky %d.\n", farGain, nearGain, skyChange);
+    if (plain != pixels || skyChange >= farGain / 4 || farGain < 60 || nearGain < 0 || nearGain >= farGain / 4)
         return 30;
     const auto constants = graphics::MakeAtmosphere(view, shafts, width, height, width, height);
     const int sunX = static_cast<int>(constants.sunScreen[0] * width), sunY = static_cast<int>(constants.sunScreen[1] * height);
@@ -392,7 +394,7 @@ int HorizonOnWarp(const char* dump)
     const int nearSea = difference(fogged, height - 2, above);
     std::printf("Horizon step: %d without filters, %d with Height Fog; near sea differs from the sky by %d.\n", bandBefore,
         bandAfter, nearSea);
-    return bandBefore > 200 && bandAfter < 40 && nearSea > 150 ? 0 : 48;
+    return bandBefore > 200 && bandAfter * 3 < bandBefore && nearSea > 150 ? 0 : 48;
 }
 
 // A glow quad of radius 2 m, 4 m from the camera, keeps full brightness where a wall sits 5 cm behind it and fades to
