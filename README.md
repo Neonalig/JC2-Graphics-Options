@@ -36,7 +36,9 @@ if (set)
 | `windSpeed` | V3 only. Wind at 10 m in m/s, 0 to 40. Sets the Enhanced water's wave height and whitecaps: 5 is a light breeze, 15 a storm. Negative derives it from the rain. | -1 |
 | `windDirection` | V3 only. Direction the wind blows towards, world x and z. The sea turns to it over about 20 s. | 0.8, 0.6 |
 
-`set(nullptr)` restores the stock values. `GraphicsOptionsAtmosphereV1` and `V2` stay accepted; V3 needs 0.12.0. The call is thread safe and returns 0 when `size` matches no version. Values only change features the player has turned on.
+`set(nullptr)` restores the stock values. `GraphicsOptionsAtmosphereV1`, `V2` and `V3` stay accepted; V3 needs 0.12.0 and V4 0.12.3.
+
+The drawn atmosphere eases to each new call's values over about 20 s, including a switch between a sent value and a negative one that follows the game, and `set(nullptr)`. `GraphicsOptionsAtmosphereV4` adds `flags`: `GRAPHICS_OPTIONS_ATMOSPHERE_INSTANT` shows the values on the next frame, for a scene load or a tour step. The call is thread safe and returns 0 when `size` matches no version. Values only change features the player has turned on.
 
 ## Tools
 
