@@ -10,8 +10,9 @@
 /// <summary>Atmosphere values a weather mod sets. Fill every field.</summary>
 /// <remarks>
 /// size is sizeof(GraphicsOptionsAtmosphereV1). fogDensity multiplies the Height Fog density, 1 for stock, 0 to 50.
-/// fogColor tints the height fog and the volumetric cloud ambient by fogColorWeight, linear 0 to 1, weight 0 for
-/// stock. cloudCoverage sets the volumetric cloud base coverage from 0 to 1 before the Volumetric Clouds setting
+/// fogColor, linear 0 to 1, is the haze colour at fogColorWeight 1: it replaces the sky's horizon colour in the Height
+/// Fog and its horizon blend, takes over the enhanced sky dome at the dome's brightness (fully at the horizon, 80%
+/// overhead), and tints the volumetric cloud ambient at a quarter of the weight. Weight 0 for stock. cloudCoverage sets the volumetric cloud base coverage from 0 to 1 before the Volumetric Clouds setting
 /// scales it, or follows the game's rain when negative. haze multiplies the enhanced sky's haze, 1 for stock, 0 to 10.
 /// </remarks>
 struct GraphicsOptionsAtmosphereV1

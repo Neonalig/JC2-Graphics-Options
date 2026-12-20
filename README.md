@@ -28,7 +28,7 @@ if (set)
 | --- | --- | --- |
 | `fogDensity` | Multiplies the Height Fog density, 0 to 50. | 1 |
 | `fogHeight` | V2 only. Multiplies the Height Fog scale height, 0.05 to 10. Below 1 the fog settles low over the sea and valleys. | 1 |
-| `fogColor`, `fogColorWeight` | Tints the height fog and the volumetric cloud ambient, linear RGB 0 to 1, weight 0 to 1. | weight 0 |
+| `fogColor`, `fogColorWeight` | Haze colour, linear RGB 0 to 1, and how much of it to use, 0 to 1. At weight 1 the Height Fog and its horizon blend use `fogColor` instead of the sky's horizon colour, the enhanced sky dome takes its hue at the dome's own brightness (fully at the horizon, 80% overhead), and the volumetric cloud ambient takes a quarter of the weight. Lower weights blend towards the stock colours. | weight 0 |
 | `cloudCoverage` | Volumetric cloud base coverage, 0 to 1, before the Volumetric Clouds setting scales it. 0 is a clear sky and 0.5 covers about half of it at Default. Negative follows the game's rain. | -1 |
 | `haze` | Multiplies the haze of the Enhanced and Physical Sky, 0 to 10. | 1 |
 
