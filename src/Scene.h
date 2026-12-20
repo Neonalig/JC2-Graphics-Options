@@ -21,8 +21,15 @@ struct SceneFilters
     int clouds{};
     int bounce{}; // Bounce light: 0 off, 1 Low, 2 High.
     int precipitation{}; // 0 leaves the game's rain and snow, 1 draws the enhanced rain, snow and dust.
+    bool cloudShadows{}; // Shadows of the volumetric clouds on the ground and the sea. Needs clouds.
+    bool skyAmbient{};   // Shaded areas take the colour of the sky.
+    bool weatherGrade{}; // A colour grade that follows the weather and the ground in view.
 
-    bool Atmosphere() const { return fog > 0 || sunShafts > 0 || clouds > 0 || bounce > 0 || precipitation > 0; }
+    bool Atmosphere() const
+    {
+        return fog > 0 || sunShafts > 0 || clouds > 0 || bounce > 0 || precipitation > 0 || cloudShadows || skyAmbient ||
+            weatherGrade;
+    }
 };
 
 /// <summary>Atmosphere values another mod sets at runtime, such as a weather mod.</summary>
@@ -98,7 +105,8 @@ float FogAtCamera();
 /// metre, the inverse scale height, sea level and the sun glow strength. Rain thickens the fog. clouds holds the cloud
 /// layer's base and top heights, its coverage from 0 to 1 and the wind drift in metres. size holds the back buffer and
 /// scene depth sizes in pixels. pass holds per-pass values: blur span, decay and the target size. tint holds the override
-/// fog colour and its weight.
+/// fog colour and its weight. weather holds the rain, snow and dust from 0 to 1 and the weather's cloud coverage. look
+/// holds 1 or 0 for cloud shadows, sky ambient and the weather grade.
 /// </remarks>
 struct alignas(16) AtmosphereConstants
 {
@@ -113,6 +121,8 @@ struct alignas(16) AtmosphereConstants
     float size[4];
     float pass[4];
     float tint[4];
+    float weather[4];
+    float look[4];
 };
 
 /// <summary>Builds the atmosphere constants for a view, filter choice and target sizes.</summary>

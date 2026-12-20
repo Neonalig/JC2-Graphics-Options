@@ -50,6 +50,7 @@ struct Shot
     double time;
     std::function<float(float, float)> height;
     float centreX, centreZ, extent;
+    bool desert{};
 };
 
 /// <summary>Row-vector view-projection matching the game: reversed depth, raw depth 0.5 / distance - 1e-5.</summary>
@@ -243,9 +244,9 @@ std::vector<float> Read(ID3D10Texture2D* texture)
     return values;
 }
 
-void WriteImage(const std::string& path, const std::vector<float>& rgba)
+void WriteImage(const std::string& path, const std::vector<float>& rgba, UINT width = kWidth)
 {
-    const int rowBytes = (kWidth * 3 + 3) & ~3;
+    const int rowBytes = (width * 3 + 3) & ~3;
     const int size = 54 + rowBytes * kHeight;
     std::vector<std::uint8_t> file(size);
     auto put = [&](int offset, std::uint32_t value, int bytes) {
@@ -253,11 +254,11 @@ void WriteImage(const std::string& path, const std::vector<float>& rgba)
             file[offset + i] = static_cast<std::uint8_t>(value >> (8 * i));
     };
     file[0] = 'B', file[1] = 'M';
-    put(2, size, 4), put(10, 54, 4), put(14, 40, 4), put(18, kWidth, 4), put(22, kHeight, 4), put(26, 1, 2), put(28, 24, 2);
+    put(2, size, 4), put(10, 54, 4), put(14, 40, 4), put(18, width, 4), put(22, kHeight, 4), put(26, 1, 2), put(28, 24, 2);
     for (UINT y = 0; y < kHeight; ++y)
-        for (UINT x = 0; x < kWidth; ++x)
+        for (UINT x = 0; x < width; ++x)
         {
-            const float* p = &rgba[(static_cast<size_t>(kHeight - 1 - y) * kWidth + x) * 4];
+            const float* p = &rgba[(static_cast<size_t>(kHeight - 1 - y) * width + x) * 4];
             for (int c = 0; c < 3; ++c)
             {
                 // ACES filmic fit at a fixed exposure.
@@ -472,7 +473,7 @@ void DrawLand(const Shot& setting)
             const Float3 normal = Normalize({setting.height(x - e, z) - setting.height(x + e, z), 2.0f * e,
                 setting.height(x, z - e) - setting.height(x, z + e)});
             const float slope = 1.0f - normal.y;
-            Float3 albedo = h < 202.5f ? Float3{0.55f, 0.48f, 0.36f} : Float3{0.18f, 0.28f, 0.1f};
+            Float3 albedo = h < 202.5f || setting.desert ? Float3{0.55f, 0.48f, 0.36f} : Float3{0.18f, 0.28f, 0.1f};
             if (slope > 0.25f)
                 albedo = {0.3f, 0.28f, 0.26f};
             if (h < 200.0f)
@@ -994,8 +995,8 @@ void ShowcaseLog(const char* message)
     std::printf("  %s\n", message);
 }
 
-/// <summary>Draws the enhanced precipitation over a rendered shot with the scene filters and returns the image.</summary>
-std::vector<float> DrawPrecipitation(const Shot& setting, Frame& frame)
+/// <summary>Draws the scene filters over a rendered shot and returns the image.</summary>
+std::vector<float> DrawScene(const Shot& setting, Frame& frame, const graphics::SceneFilters& chosen)
 {
     const auto& lens = frame.camera;
     graphics::View view;
@@ -1026,13 +1027,14 @@ std::vector<float> DrawPrecipitation(const Shot& setting, Frame& frame)
     weather.snowShare = total > 0.0f ? setting.snow / total : 0.0f;
     weather.dustShare = total > 0.0f ? setting.dust / total : 0.0f;
     weather.windSpeed = setting.wind;
+    // The clouds the game's weather would show: broken when dry, overcast in heavy rain.
+    weather.cloudCoverage = 0.6f + 0.35f * setting.rain;
     graphics::SetAtmosphereOverride(&weather, true);
     using namespace graphics::scene;
     delete resources;
     resources = nullptr;
     graphics::scene::log = &ShowcaseLog;
-    filters = {};
-    filters.precipitation = 1;
+    filters = chosen;
     precipitationState = {};
     // Rain has been falling long enough to soak the ground.
     precipitationState.wetness = setting.rain > 0.0f ? 1.0f : 0.0f;
@@ -1041,6 +1043,14 @@ std::vector<float> DrawPrecipitation(const Shot& setting, Frame& frame)
     delete resources;
     resources = nullptr;
     return drawn ? Read(frame.color.texture.Get()) : std::vector<float>{};
+}
+
+/// <summary>Draws the enhanced precipitation over a rendered shot and returns the image.</summary>
+std::vector<float> DrawPrecipitation(const Shot& setting, Frame& frame)
+{
+    graphics::SceneFilters chosen{};
+    chosen.precipitation = 1;
+    return DrawScene(setting, frame, chosen);
 }
 
 /// <summary>Rain, snow and dust each change a visible share of the picture without covering it.</summary>
@@ -1096,6 +1106,97 @@ Shot Sandstorm()
     return setting;
 }
 
+// Rolling green hills from 900 m up at noon, under the cloud base.
+Shot JungleNoon()
+{
+    return {"jungle-noon", {0, 1100, 0}, {0.0f, -0.45f, 1}, 60, {0.3f, 1.0f, 0.4f}, kSunColor, kSkyTop, kSkyHorizon, 4.0f, 0,
+        0, 0, 100.0, [](float x, float z) {
+            return 235.0f + 45.0f * std::sin(x * 0.004f) * std::cos(z * 0.003f) + 20.0f * std::sin((x + z) * 0.009f) +
+                Noise(x, z) * 3.0f;
+        }, 0, 3000, 6000};
+}
+
+Shot Dusk()
+{
+    auto setting = JungleNoon();
+    setting.name = "dusk";
+    setting.sun = {0.5f, 0.09f, 1.0f};
+    setting.sunColor = {2.6f, 1.4f, 0.6f};
+    setting.skyTop = {0.3f, 0.36f, 0.55f};
+    setting.skyHorizon = {0.95f, 0.62f, 0.38f};
+    return setting;
+}
+
+Shot StormHills()
+{
+    auto setting = JungleNoon();
+    setting.name = "storm";
+    setting.rain = 1.0f;
+    setting.wind = 14.0f;
+    setting.sunColor = {1.4f, 1.4f, 1.5f};
+    setting.skyTop = {0.3f, 0.33f, 0.38f};
+    setting.skyHorizon = {0.45f, 0.48f, 0.52f};
+    return setting;
+}
+
+Shot Desert()
+{
+    auto setting = JungleNoon();
+    setting.name = "desert";
+    setting.desert = true;
+    return setting;
+}
+
+Shot DesertSandstorm()
+{
+    auto setting = Desert();
+    setting.name = "desert-sandstorm";
+    setting.dust = 1.0f;
+    setting.wind = 14.0f;
+    setting.sunColor = {3.0f, 2.6f, 2.0f};
+    setting.skyTop = {0.55f, 0.5f, 0.42f};
+    setting.skyHorizon = {0.75f, 0.66f, 0.52f};
+    return setting;
+}
+
+/// <summary>Cloud shadows, sky ambient and the weather grade together change the picture drawn with fog, clouds and
+/// precipitation. Writes the images before and after side by side.</summary>
+int RenderLook(const Shot& setting, const char* folder)
+{
+    graphics::SceneFilters chosen{};
+    chosen.fog = 2;
+    chosen.clouds = 2;
+    chosen.precipitation = 1;
+    graphics::SetCloudClock(900.0f);
+    auto plain = Prepare(setting);
+    DrawWater(setting, plain, false);
+    const auto before = DrawScene(setting, plain, chosen);
+    chosen.cloudShadows = chosen.skyAmbient = chosen.weatherGrade = true;
+    auto looked = Prepare(setting);
+    DrawWater(setting, looked, false);
+    const auto after = DrawScene(setting, looked, chosen);
+    graphics::SetCloudClock(-1.0f);
+    if (before.empty() || after.size() != before.size())
+        return 1;
+    size_t changed = 0;
+    for (size_t i = 0; i < before.size(); i += 4)
+        changed += std::fabs(Luma(&after[i]) - Luma(&before[i])) > 0.01f ||
+            std::fabs((after[i] - after[i + 2]) - (before[i] - before[i + 2])) > 0.01f;
+    const float share = static_cast<float>(changed) / (before.size() / 4);
+    std::printf("  %s: cloud shadows, sky ambient and grade change %.1f%% of the pixels.\n", setting.name, share * 100.0f);
+    if (folder)
+    {
+        std::vector<float> both(before.size() * 2);
+        for (UINT y = 0; y < kHeight; ++y)
+        {
+            std::copy_n(&before[y * kWidth * 4], kWidth * 4, &both[y * kWidth * 8]);
+            std::copy_n(&after[y * kWidth * 4], kWidth * 4, &both[y * kWidth * 8 + kWidth * 4]);
+        }
+        WriteImage(std::string(folder) + "/look-" + setting.name + ".bmp", both, kWidth * 2);
+    }
+    return share > 0.05f ? 0 : 1;
+}
+
 int RenderWater(const Shot& setting, const char* folder)
 {
     auto frame = Prepare(setting);
@@ -1131,6 +1232,8 @@ int main(int argc, char** argv)
         failures += RenderWater(setting, folder);
     for (const auto& setting : {RainOnBeach(), SnowOnHills(), Sandstorm()})
         failures += RenderPrecipitation(setting, folder);
+    for (const auto& setting : {StormHills(), Dusk(), Desert(), DesertSandstorm(), JungleNoon()})
+        failures += RenderLook(setting, folder);
     std::printf(failures ? "Showcase failed.\n" : "Water and precipitation behave.\n");
     return failures ? 1 : 0;
 }

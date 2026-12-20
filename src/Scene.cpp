@@ -57,6 +57,8 @@ cbuffer Atmosphere : register(b0)
     float4 sizes;
     float4 passTerms;
     float4 tintTerms;
+    float4 weatherTerms;
+    float4 lookTerms;
 };
 
 Texture2D<float4> image : register(t0);
@@ -66,6 +68,7 @@ Texture2D<float4> skyAverage : register(t3);
 Texture2D<float> shafts : register(t4);
 Texture2D<float4> clouds : register(t5);
 Texture2D<float4> bounceLight : register(t6);
+Texture2D<float4> groundColor : register(t7);
 SamplerState linearClamp : register(s0);
 
 float4 SharpenMain(float4 position : SV_Position) : SV_Target
@@ -522,6 +525,101 @@ float4 ShaftCompositeMain(float4 position : SV_Position) : SV_Target
     float light = shafts.SampleLevel(linearClamp, uv, 0) * reach * reach;
     return float4(light * sunColor.rgb * sunColor.w * sunScreen.z * sunDirection.w, 0.0);
 }
+// The colour of the sky lighting shaded ground, from the sky's horizon colour at unit brightness.
+float3 SkyTint()
+{
+    float4 history = horizonColor.Load(int3(0, 0, 0));
+    float3 sky = history.a > 0.0 ? history.rgb : float3(0.62, 0.68, 0.75);
+    return clamp(sky / max(Luma(sky), 1e-3), 0.6, 1.6);
+}
+
+// Share of the sun the volumetric clouds hold back from a world point, from the cloud shapes the sun ray crosses.
+float CloudShadow(float3 world)
+{
+    if (cloudTerms.z <= 0.0 || sunDirection.y <= 0.02)
+        return 0.0;
+    float density = 0.0;
+    [unroll]
+    for (int i = 0; i < 3; ++i)
+    {
+        float height = lerp(cloudTerms.x, cloudTerms.y, 0.12 + 0.25 * i);
+        float t = (height - world.y) / sunDirection.y;
+        density += t > 0.0 ? CloudDensity(world + sunDirection.xyz * t, false) : 0.0;
+    }
+    // Optical depth as the cloud pass counts it: 0.01 per metre at full density, through the layer along the sun.
+    return 1.0 - exp(-density / 3.0 * 0.01 * (cloudTerms.y - cloudTerms.x) / max(sunDirection.y, 0.2));
+}
+
+// Light on the ground, drawn as a factor over the scene. Under a cloud only the sky lights the ground: the sun's share
+// goes and the rest takes the sky's colour. With sky ambient, dark tones, lit mostly by the sky, take its colour too.
+float4 ShadeMain(float4 position : SV_Position) : SV_Target
+{
+    float2 uv = position.xy / sizes.xy;
+    float depth = DepthAt(uv);
+    if (IsSky(depth))
+        discard;
+    float3 ray = ViewRay(uv);
+    float distance = min(length(ViewOffset(uv, depth)), SeaDistance(ray));
+    float3 world = cameraOrigin.xyz + ray * distance;
+    float3 tint = SkyTint();
+    float3 factor = 1.0;
+    if (lookTerms.y > 0.0)
+    {
+        float shade = 1.0 - smoothstep(0.03, 0.35, Luma(image.Load(int3(position.xy, 0)).rgb));
+        factor = lerp(1.0, tint, shade * 0.5);
+    }
+    if (lookTerms.x > 0.0)
+    {
+        float shadow = CloudShadow(world) * sunDirection.w * (1.0 - smoothstep(6000.0, 20000.0, distance));
+        factor *= lerp(1.0, 0.5 * lerp(1.0, tint, 0.6), shadow);
+    }
+    return float4(factor, 1.0);
+}
+
+// Average colour of the ground in view, weighted towards the middle of the screen, like SkyMain.
+float4 GroundMain(float4 position : SV_Position) : SV_Target
+{
+    float4 sum = 0;
+    int2 last = int2(sizes.xy) - 1;
+    [unroll]
+    for (int j = 0; j < 4; ++j)
+    {
+        [unroll]
+        for (int i = 0; i < 4; ++i)
+        {
+            float2 uv = (floor(position.xy) + (float2(i, j) + 0.5) / 4.0) / passTerms.zw;
+            float2 centre = uv - 0.5;
+            float weight = IsSky(DepthAt(uv)) ? 0.0 : saturate(1.0 - dot(centre, centre) * 2.0);
+            float3 color = image.Load(int3(clamp(int2(uv * sizes.xy), 0, last), 0)).rgb;
+            sum += float4(color * weight, weight);
+        }
+    }
+    return sum / 16.0;
+}
+
+// Colour grade from the weather and the ground in view. Storms turn teal with less contrast and colour, dust
+// storms pale and dusty rather than orange, and bright sand under a clear sun high-key and warm.
+float4 GradeMain(float4 position : SV_Position) : SV_Target
+{
+    float3 color = image.Load(int3(position.xy, 0)).rgb;
+    float rain = weatherTerms.x, dust = weatherTerms.z;
+    float storm = saturate(max(rain * 1.2, (weatherTerms.w - 0.6) * 1.5));
+    float4 ground = groundColor.Load(int3(0, 0, 0));
+    float3 average = ground.a > 0.0 ? ground.rgb : 0.3;
+    float groundLuma = Luma(average);
+    float warm = (average.r - average.b) / max(groundLuma, 1e-3);
+    float desert = smoothstep(0.2, 0.5, warm) * smoothstep(0.2, 0.4, groundLuma) * (1.0 - storm) * (1.0 - dust) *
+        sunDirection.w;
+    float luma = Luma(color);
+    float3 graded = lerp(color, luma, 0.3 * storm);
+    graded = lerp(graded, 0.4 + (graded - 0.4) * 0.85, storm);
+    graded *= lerp(1.0, float3(0.9, 1.02, 1.06), storm);
+    graded = lerp(graded, Luma(graded) * float3(1.03, 1.0, 0.94), 0.5 * dust);
+    graded = lerp(graded, graded * 0.9 + 0.05, dust);
+    graded = lerp(graded, lerp(Luma(graded), graded, 1.08) * float3(1.1, 1.05, 0.96), desert);
+    return float4(max(graded, 0.0), 1.0);
+}
+
 // Precipitation. Particles live on a lattice that drifts with the weather and wraps around a box centred on the camera,
 // so they keep their world positions as the camera moves. Each draws as a capsule along its motion over the shutter
 // time, at least a pixel wide with its opacity scaled by the share of the pixel it covers.
@@ -839,18 +937,19 @@ struct Resources
     ComPtr<ID3D10VertexShader> vertex;
     ComPtr<ID3D10VertexShader> particleVertex;
     ComPtr<ID3D10PixelShader> fxaa, sharpen, sky, history, fog, shaftMask, shaftBlur, shaftComposite, cloud,
-        cloudComposite, bounceGather, bounce, particle, sheet, wet;
+        cloudComposite, bounceGather, bounce, particle, sheet, wet, shade, groundGather, grade;
     ComPtr<ID3D10RasterizerState> raster;
     ComPtr<ID3D10SamplerState> sampler;
-    ComPtr<ID3D10BlendState> blend, add, over;
+    ComPtr<ID3D10BlendState> blend, add, over, multiply;
     ComPtr<ID3D10Buffer> constants, precipitation;
     ComPtr<ID3D10StateBlock> state;
     ComPtr<ID3D10Texture2D> copy;
     ComPtr<ID3D10ShaderResourceView> view;
     D3D10_TEXTURE2D_DESC copyDesc{};
-    Target skyAverage, horizon[2], shafts[2], clouds, bounceLight;
+    Target skyAverage, horizon[2], shafts[2], clouds, bounceLight, groundAverage, ground[2];
     UINT bounceMips{};
     unsigned historyIndex{};
+    unsigned groundIndex{};
 };
 
 SceneFilters filters{};
@@ -866,6 +965,7 @@ bool loggedDepth{};
 unsigned loggedWaits{};
 bool loggedView{};
 ULONGLONG nextSkyLog{};
+ULONGLONG nextLookLog{};
 
 using RenderFn = void(__thiscall*)(void* self);
 RenderFn scenePasses{};
@@ -957,7 +1057,8 @@ bool Initialize(Resources& next, ID3D10Device* device)
     constants.BindFlags = D3D10_BIND_CONSTANT_BUFFER;
     constants.CPUAccessFlags = D3D10_CPU_ACCESS_WRITE;
     D3D10_STATE_BLOCK_MASK mask{};
-    const bool fog = filters.fog > 0 || filters.clouds > 0 || filters.precipitation > 0, shafts = filters.sunShafts > 0;
+    const bool fog = filters.fog > 0 || filters.clouds > 0 || filters.precipitation > 0 || filters.cloudShadows ||
+        filters.skyAmbient || filters.weatherGrade, shafts = filters.sunShafts > 0;
     ComPtr<ID3DBlob> particleCode;
     D3D10_BUFFER_DESC particleConstants = constants;
     particleConstants.ByteWidth = sizeof(PrecipitationConstants);
@@ -982,6 +1083,13 @@ bool Initialize(Resources& next, ID3D10Device* device)
         (filters.bounce > 0 && (!CreatePixel(device, "BounceGatherMain", macros, &next.bounceGather) ||
                                 !CreatePixel(device, "BounceMain", macros, &next.bounce) ||
                                 (!next.add && !CreateBlend(device, D3D10_BLEND_ONE, D3D10_BLEND_ONE, &next.add)))) ||
+        ((filters.cloudShadows || filters.skyAmbient) && (!CreatePixel(device, "ShadeMain", macros, &next.shade) ||
+            !CreateBlend(device, D3D10_BLEND_ZERO, D3D10_BLEND_SRC_COLOR, &next.multiply))) ||
+        (filters.weatherGrade && (!CreatePixel(device, "GroundMain", macros, &next.groundGather) ||
+            !CreatePixel(device, "GradeMain", macros, &next.grade) ||
+            !CreateTarget(device, kSkyWidth, kSkyHeight, DXGI_FORMAT_R16G16B16A16_FLOAT, true, next.groundAverage) ||
+            !CreateTarget(device, 1, 1, DXGI_FORMAT_R16G16B16A16_FLOAT, false, next.ground[0]) ||
+            !CreateTarget(device, 1, 1, DXGI_FORMAT_R16G16B16A16_FLOAT, false, next.ground[1]))) ||
         (filters.precipitation > 0 &&
             (!Compile("ParticleVertex", "vs_4_0", macros, &particleCode) ||
              FAILED(device->CreateVertexShader(particleCode->GetBufferPointer(), particleCode->GetBufferSize(),
@@ -1000,6 +1108,12 @@ bool Initialize(Resources& next, ID3D10Device* device)
         const float clear[4]{};
         device->ClearRenderTargetView(next.horizon[0].target.Get(), clear);
         device->ClearRenderTargetView(next.horizon[1].target.Get(), clear);
+    }
+    if (next.grade)
+    {
+        const float clear[4]{};
+        device->ClearRenderTargetView(next.ground[0].target.Get(), clear);
+        device->ClearRenderTargetView(next.ground[1].target.Get(), clear);
     }
     next.device = device;
     return true;
@@ -1081,7 +1195,7 @@ void SetConstants(Resources& current, const AtmosphereConstants& constants)
 void Pass(ID3D10Device* device, ID3D10PixelShader* shader, ID3D10RenderTargetView* target, UINT width, UINT height,
           ID3D10BlendState* blend, std::initializer_list<ID3D10ShaderResourceView*> inputs)
 {
-    ID3D10ShaderResourceView* views[7]{};
+    ID3D10ShaderResourceView* views[8]{};
     std::copy(inputs.begin(), inputs.end(), views);
     D3D10_VIEWPORT viewport{0, 0, width, height, 0.0f, 1.0f};
     device->OMSetRenderTargets(1, &target, nullptr);
@@ -1090,7 +1204,7 @@ void Pass(ID3D10Device* device, ID3D10PixelShader* shader, ID3D10RenderTargetVie
     device->PSSetShader(shader);
     device->PSSetShaderResources(0, static_cast<UINT>(std::size(views)), views);
     device->Draw(3, 0);
-    ID3D10ShaderResourceView* const none[7]{};
+    ID3D10ShaderResourceView* const none[8]{};
     device->PSSetShaderResources(0, static_cast<UINT>(std::size(none)), none);
 }
 
@@ -1372,6 +1486,19 @@ void DrawAtmosphere(Resources& current, const View& view, ID3D10RenderTargetView
         const auto& next = current.horizon[current.historyIndex];
         Pass(device, current.history.Get(), next.target.Get(), 1, 1, nullptr,
             {nullptr, nullptr, previous.view.Get(), current.skyAverage.view.Get()});
+        if (current.grade)
+        {
+            Pass(device, current.groundGather.Get(), current.groundAverage.target.Get(), kSkyWidth, kSkyHeight, nullptr,
+                {image, view.depth});
+            device->GenerateMips(current.groundAverage.view.Get());
+            const auto& before = current.ground[current.groundIndex];
+            current.groundIndex ^= 1u;
+            Pass(device, current.history.Get(), current.ground[current.groundIndex].target.Get(), 1, 1, nullptr,
+                {nullptr, nullptr, before.view.Get(), current.groundAverage.view.Get()});
+        }
+        if (current.shade)
+            Pass(device, current.shade.Get(), back, backDesc.Width, backDesc.Height, current.multiply.Get(),
+                {image, view.depth, next.view.Get()});
         if (current.cloud)
         {
             const UINT cloudWidth = std::max(backDesc.Width / 2, 1u), cloudHeight = std::max(backDesc.Height / 2, 1u);
@@ -1411,6 +1538,23 @@ void DrawAtmosphere(Resources& current, const View& view, ID3D10RenderTargetView
             {nullptr, nullptr, nullptr, nullptr, current.shafts[1].view.Get()});
         Pass(device, current.shaftComposite.Get(), back, backDesc.Width, backDesc.Height, current.add.Get(),
             {nullptr, nullptr, nullptr, nullptr, current.shafts[0].view.Get()});
+    }
+    if ((current.shade || current.grade) && view.origin[1] > kSeaLevel && now >= nextLookLog)
+    {
+        char line[200];
+        std::snprintf(line, sizeof(line), "%s cloud shadows %d, sky ambient %d, weather grade %d; rain %.2f, snow %.2f, "
+            "dust %.2f, cloud coverage %.2f.", nextLookLog ? "Drawing" : "Started drawing", filters.cloudShadows ? 1 : 0,
+            filters.skyAmbient ? 1 : 0, filters.weatherGrade ? 1 : 0, constants.weather[0], constants.weather[1],
+            constants.weather[2], constants.weather[3]);
+        Write(line);
+        nextLookLog = now + kPrecipitationLogInterval;
+    }
+    if (current.grade && view.origin[1] > kSeaLevel)
+    {
+        CopyBack(current, backTexture, backDesc);
+        Pass(device, current.grade.Get(), back, backDesc.Width, backDesc.Height, nullptr,
+            {image, view.depth, nullptr, nullptr, nullptr, nullptr, nullptr,
+                current.ground[current.groundIndex].view.Get()});
     }
     if (current.particle && view.origin[1] > kSeaLevel)
         DrawPrecipitation(current, view, back, backTexture, backDesc,
@@ -1621,6 +1765,15 @@ AtmosphereConstants MakeAtmosphere(const View& view, const SceneFilters& filters
         constants.tint[i] = weather.fogColor[i];
     constants.tint[3] = weather.fogColorWeight;
     constants.clouds[3] = std::fmod(seconds * kWind, 100000.0f);
+    const float falling = weather.precipitation >= 0.0f ? weather.precipitation : rain;
+    const float snow = std::clamp(weather.snowShare, 0.0f, 1.0f), dust = std::clamp(weather.dustShare, 0.0f, 1.0f);
+    constants.weather[0] = std::clamp(falling * (1.0f - snow - dust), 0.0f, 1.0f);
+    constants.weather[1] = std::clamp(falling * snow, 0.0f, 1.0f);
+    constants.weather[2] = std::clamp(falling * dust, 0.0f, 1.0f);
+    constants.weather[3] = std::clamp(coverage, 0.0f, 1.0f);
+    constants.look[0] = filters.cloudShadows ? 1.0f : 0.0f;
+    constants.look[1] = filters.skyAmbient ? 1.0f : 0.0f;
+    constants.look[2] = filters.weatherGrade ? 1.0f : 0.0f;
     constants.size[0] = width;
     constants.size[1] = height;
     constants.size[2] = depthWidth;
