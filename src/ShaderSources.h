@@ -241,7 +241,11 @@ Output main(Surface input)
     float underLuma = dot(under, kLuma);
     float2 reflectUv = normal.xy * material[1].z + (input.projected.xy / input.projected.z + float2(0.0, -0.01));
     float4 sky = reflection.Sample(reflectionSampler, reflectUv - lift);
+#if WATER >= 1
+    sky.xyz *= 0.9;
+#else
     sky.xyz *= 0.6;
+#endif
 #if WATER >= 2
     float4 traced = TraceReflection(screen, input.halfway.w, normal.xzy);
     sky.xyz = lerp(sky.xyz, traced.rgb * 0.8, traced.a);
@@ -251,11 +255,17 @@ Output main(Surface input)
     float3 mixed = (underLuma * under + sky.xyz * skyLuma) / (skyLuma + underLuma);
     float facing = saturate(dot(normalize(input.view).yxz, normal));
 #if WATER >= 1
-    // Schlick with roughness: rough water at the horizon reflects less than a mirror.
+    // Fresnel with a softer falloff than Schlick, so the sky shows across the water and not only at the horizon.
+    // Rough water at the horizon reflects less than a mirror.
     float grazing = 1.0 - facing;
-    float fresnel = 0.02 + (max(1.0 - roughness, 0.02) - 0.02) * grazing * grazing * grazing * grazing * grazing;
+    float fresnel = 0.04 + (max(1.0 - roughness * 0.5, 0.04) - 0.04) * grazing * grazing * grazing;
 #else
     float fresnel = (1.0 - facing) * (1.0 - facing);
+#endif
+#if WATER >= 1
+    // Daylight through the thin, steep wave faces turns them turquoise.
+    float faces = saturate(length(slope) * 6.0) * saturate(material[2].y * 2.0);
+    under += globals[14].xyz * float3(0.5, 1.4, 1.1) * faces * 0.6;
 #endif
     float3 color = fresnel * (mixed - under) + under;
     float sunUp = dot(normal.xzy, material[2].xyz);
@@ -265,7 +275,7 @@ Output main(Surface input)
     float logNh = log2(nh);
     float glint = exp2(logNh * material[0].w);
 #if WATER >= 1
-    glint += exp2(logNh * material[0].w * 6.0) * 3.0;
+    glint += exp2(logNh * material[0].w * 6.0) * 6.0;
     // A wider glitter path where distance roughens the surface.
     glint += exp2(logNh * material[0].w * lerp(1.0, 0.25, roughness / 0.6)) * roughness * 1.5;
 #endif

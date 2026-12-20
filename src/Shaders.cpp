@@ -79,6 +79,12 @@ ID3D10PixelShader* glowPs{};
 ID3D10VertexShader* glowVs{};
 ID3D10PixelShader* skyPs{};
 ID3D10VertexShader* skyVs{};
+ID3D10PixelShader* waterPs{};
+// Enhanced water binds counted over the first kWaterCountTime after the first one, then logged once.
+constexpr ULONGLONG kWaterCountTime = 10000;
+ULONGLONG waterCountStart{};
+unsigned waterBinds{};
+bool loggedWater{};
 // The enhanced sky pixel shader, created with the sky vertex shader. The game's sky pixel shader can be created before
 // the swaps are installed, so the sky pass gets this one whenever the enhanced sky vertex shader is bound.
 ComPtr<ID3D10PixelShader> skyPixel;
@@ -249,6 +255,21 @@ void STDMETHODCALLTYPE PSSetShader(ID3D10Device* device, ID3D10PixelShader* shad
     }
     else if (shader == skyPs || shader == skyPixel.Get())
         BindSky(device);
+    else if (shader == waterPs && !loggedWater)
+    {
+        const ULONGLONG now = GetTickCount64();
+        if (!waterCountStart)
+            waterCountStart = now;
+        ++waterBinds;
+        if (now - waterCountStart >= kWaterCountTime)
+        {
+            loggedWater = true;
+            char line[128];
+            std::snprintf(line, sizeof(line), "Bound the enhanced water shader %u times in %.0f s.", waterBinds,
+                static_cast<double>(now - waterCountStart) / 1000.0);
+            Write(line);
+        }
+    }
 }
 
 void STDMETHODCALLTYPE VSSetShader(ID3D10Device* device, ID3D10VertexShader* shader)
@@ -287,6 +308,8 @@ void Replaced(const Swap& swap, void* shader)
         skyPs = static_cast<ID3D10PixelShader*>(shader);
     else if (swap.stock == &skyVertexShader)
         skyVs = static_cast<ID3D10VertexShader*>(shader);
+    else if (swap.stock == &waterShader)
+        waterPs = static_cast<ID3D10PixelShader*>(shader);
     char line[96];
     std::snprintf(line, sizeof(line), "Replaced the %s shader.", swap.name);
     Write(line);

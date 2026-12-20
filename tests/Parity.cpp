@@ -552,6 +552,7 @@ int WaterDistance(const std::vector<float>& globals, const std::vector<float>& m
         textures.push_back({slot, RandomTexture(-0.02f, 0.02f)});
     const std::vector<Attribute> attributes{{"TEXCOORD", 0, {}, {}}, {"TEXCOORD", 1, {}, {}}, {"TEXCOORD", 2, {}, {}},
         {"TEXCOORD", 3, {}, {}}, {"TEXCOORD", 4, {}, {}}, {"TEXCOORD", 5, {}, {}}};
+    double means[2]{};
     const auto spread = [&](const char* level, float distance) {
         const auto water = Compile(graphics::sources::kWater, "main", "ps_4_0", {{"WATER", level}});
         random.seed(5);
@@ -574,12 +575,18 @@ int WaterDistance(const std::vector<float>& globals, const std::vector<float>& m
             squares += luma * luma;
         }
         const double mean = count ? sum / count : 0.0;
+        means[level[0] - '0'] = mean;
         return count ? std::sqrt(std::max(squares / count - mean * mean, 0.0)) : 0.0;
     };
+    const double stockNear = spread("0", 200.0f), enhancedNear = spread("1", 200.0f);
+    const double lookStock = means[0], lookEnhanced = means[1];
+    std::printf("  Water 200 m away: stock mean %.4f spread %.4f, enhanced mean %.4f spread %.4f.\n", lookStock, stockNear,
+        lookEnhanced, enhancedNear);
     const double stock = spread("0", 800.0f), enhanced = spread("1", 800.0f), nearStock = spread("0", 30.0f);
     std::printf("  Water detail 800 m away: stock spread %.4f, enhanced %.4f; stock at 30 m %.4f.\n", stock, enhanced,
         nearStock);
-    return enhanced > 2.0 * stock && enhanced > 0.5 * nearStock ? 0 : 1;
+    return enhanced > 2.0 * stock && enhanced > 0.5 * nearStock && std::fabs(lookEnhanced - lookStock) > 0.03 &&
+        enhancedNear > 1.5 * stockNear ? 0 : 1;
 }
 }
 
