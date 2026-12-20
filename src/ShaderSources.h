@@ -208,41 +208,93 @@ float BedDepth(float3 p, out bool seen)
     return (scene - surface) * max(waves[0].z - p.z, 0.5) / max(surface, 1e-3);
 }
 
-// The water around a rest point, from probes on three rings in eight directions. Returns the water depth below the
-// point: the depth read along the view, bounded by each probe's depth plus a steep sea bed's drop over the distance,
-// which keeps shallows shallow where the view skims a shelving beach. river receives the flow direction along a channel
-// with banks on both sides of the inner or middle ring, and the channel share. Rivers run away from the middle of the map,
-// towards the coast.
+// Share of land at a probe's water depth: dry ground or something standing out of the water. Rocks under the surface
+// are not banks.
+float Land(float probe)
+{
+    return saturate(1.0 - (probe + 0.1) / 0.3);
+}
+
+static const float kRings[3] = {8.0, 25.0, 60.0};
+
+// Banks around q, from probes on three rings in eight directions. Returns the channel share: land on both sides along
+// some direction, at any of the rings, and continuing into both neighbouring directions, so a lone rock is not a bank. doubled sums each pair's direction at double angle, weighted by its banks. blind
+// is the share of pairs with a side that found no land but has probes off screen.
+float Banks(float3 q, inout float2 doubled, out float blind)
+{
+    float land[8];
+    bool unknown[8];
+    [unroll]
+    for (int i = 0; i < 8; ++i)
+    {
+        land[i] = 0;
+        bool hidden = false;
+        float angle = i * 0.7853982;
+        [unroll]
+        for (int ring = 0; ring < 3; ++ring)
+        {
+            bool seen;
+            float probe = BedDepth(q + float3(cos(angle), sin(angle), 0.0) * kRings[ring], seen);
+            land[i] = seen ? max(land[i], Land(probe)) : land[i];
+            hidden = hidden || !seen;
+        }
+        unknown[i] = hidden && land[i] < 0.5;
+    }
+    float side[8];
+    [unroll]
+    for (int k = 0; k < 8; ++k)
+        side[k] = land[k] * min(land[(k + 1) % 8], land[(k + 7) % 8]);
+    float channel = 0;
+    blind = 0;
+    [unroll]
+    for (int j = 0; j < 4; ++j)
+    {
+        float banks = side[j] * side[j + 4];
+        float angle = j * 0.7853982 + 1.5707963;
+        doubled += float2(cos(2.0 * angle), sin(2.0 * angle)) * banks;
+        channel = max(channel, banks);
+        blind += (unknown[j] || unknown[j + 4]) ? 0.25 : 0.0;
+    }
+    return channel;
+}
+
+// The water around a rest point. Returns the water depth below the point: the depth read along the view, bounded by
+// each probe's depth plus a steep sea bed's drop over the distance, which keeps shallows shallow where the view skims a
+// shelving beach. river receives the flow direction along a channel and the channel share. Where the banks beside the
+// point are off screen, as on a wide river under the camera, the channel comes from points 20, 40 and 70 m further
+// from the camera, whose banks are in view. Rivers run away from the middle of the map, towards the coast.
 float Surroundings(float3 p, float distance, out float3 river)
 {
-    static const float kRings[3] = {8.0, 25.0, 60.0};
     static const float kBedSlope = 0.15;
     bool seen;
     float depth = BedDepth(p, seen);
     float bound = 200.0;
-    float2 doubled = 0;
-    float channel = 0;
     [unroll]
     for (int ring = 0; ring < 3; ++ring)
     {
-        float land[8];
         [unroll]
         for (int i = 0; i < 8; ++i)
         {
             float angle = i * 0.7853982;
             float probe = BedDepth(p + float3(cos(angle), sin(angle), 0.0) * kRings[ring], seen);
             bound = seen ? min(bound, max(probe, 0.0) + kBedSlope * kRings[ring]) : bound;
-            land[i] = seen ? saturate(1.0 - probe / 0.6) : 0.0;
         }
+    }
+    float2 doubled = 0;
+    float blind;
+    float channel = Banks(p, doubled, blind);
+    [branch]
+    if (blind > 0.0 && channel < 1.0)
+    {
+        float2 away = normalize(p.xy - waves[0].xy + 1e-3);
+        [unroll]
+        for (int k = 1; k <= 3; ++k)
         {
-            [unroll]
-            for (int j = 0; j < 4; ++j)
-            {
-                float banks = land[j] * land[j + 4];
-                float angle = j * 0.7853982 + 1.5707963;
-                doubled += float2(cos(2.0 * angle), sin(2.0 * angle)) * banks;
-                channel = max(channel, banks);
-            }
+            float2 remoteDoubled = 0;
+            float remoteBlind;
+            float remote = Banks(p + float3(away * (20.0 * k * k - 10.0 * k + 10.0), 0.0), remoteDoubled, remoteBlind) * blind;
+            doubled += remoteDoubled * blind;
+            channel = max(channel, remote);
         }
     }
     float angle = 0.5 * atan2(doubled.y, doubled.x + 1e-6);
@@ -621,9 +673,12 @@ Output main(Surface input)
     float turbidity = lerp(1.6, 3.5, inland);
     float3 transmit = exp2(-path * globals[14].w * turbidity * lerp(float3(2.4, 1.0, 0.65), float3(1.0, 1.2, 1.8), inland));
     float waterLuma = dot(globals[14].xyz, kLuma);
-    float3 shallow = lerp(float3(0.24, 0.72, 0.62), float3(0.45, 0.48, 0.3), inland) * waterLuma * 1.3;
-    float3 deep = lerp(float3(0.03, 0.16, 0.3), float3(0.1, 0.12, 0.07), inland) * waterLuma;
-    float3 scatter = lerp(shallow, deep, saturate(below / lerp(8.0, 3.0, inland)));
+    float3 shallow = lerp(float3(0.24, 0.72, 0.62), float3(0.55, 0.6, 0.38), inland) * waterLuma * 1.3;
+    float3 deep = lerp(float3(0.03, 0.16, 0.3), float3(0.3, 0.34, 0.2), inland) * waterLuma;
+    float3 scatter = lerp(shallow, deep, saturate(below / lerp(8.0, 5.0, inland)));
+    // Silt scatters the sun and sky light back up: a lit green-brown body rather than the sea's dark colour.
+    float3 silt = float3(0.42, 0.4, 0.26) * (globals[3].xyz * saturate(-globals[4].y) * 0.12 + globals[10].xyz * 2.0);
+    scatter = lerp(scatter, silt * lerp(1.0, 0.6, saturate(below / 5.0)), inland);
     // Storms stir the water grey-green.
     scatter = lerp(scatter, dot(scatter, kLuma) * float3(0.85, 1.0, 1.0), 0.4 * storm);
     float3 under = bedColor * transmit + scatter * (1.0 - transmit);
