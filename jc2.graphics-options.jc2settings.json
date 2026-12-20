@@ -7,6 +7,74 @@
   "frameworkVersion": "0.15.0",
   "settings": [
     {
+      "key": "Preset",
+      "label": "Quality Preset",
+      "default": "0",
+      "group": "Display",
+      "apply": "restart",
+      "description": "Sets shadows, texture filtering, anti-aliasing and atmosphere together. Changing one of them shows Custom.",
+      "choices": [
+        {
+          "value": "0",
+          "label": "Vanilla",
+          "chip": "Vanilla",
+          "description": "The game's own look.",
+          "sets": {
+            "ShadowDistance": "100",
+            "ShadowResolution": "-1",
+            "Anisotropy": "-1",
+            "MipBias": "0",
+            "Sharpening": "0",
+            "RoadMips": "0",
+            "AntiAliasing": "0",
+            "HeightFog": "0",
+            "SunShafts": "0",
+            "VolumetricClouds": "0"
+          }
+        },
+        {
+          "value": "1",
+          "label": "Recommended",
+          "chip": "Recommended",
+          "description": "Sharper shadows and textures, FXAA, fog, sun shafts and clouds.",
+          "sets": {
+            "ShadowDistance": "100",
+            "ShadowResolution": "2",
+            "Anisotropy": "6",
+            "MipBias": "50",
+            "Sharpening": "50",
+            "RoadMips": "2",
+            "AntiAliasing": "2",
+            "HeightFog": "2",
+            "SunShafts": "2",
+            "VolumetricClouds": "2"
+          }
+        },
+        {
+          "value": "2",
+          "label": "Extreme",
+          "description": "Recommended with double shadow distance and heavier sun shafts and clouds.",
+          "sets": {
+            "ShadowDistance": "200",
+            "ShadowResolution": "2",
+            "Anisotropy": "6",
+            "MipBias": "50",
+            "Sharpening": "50",
+            "RoadMips": "2",
+            "AntiAliasing": "2",
+            "HeightFog": "2",
+            "SunShafts": "3",
+            "VolumetricClouds": "3"
+          }
+        },
+        {
+          "value": "3",
+          "label": "Custom",
+          "description": "Your own mix of settings."
+        }
+      ]
+    },
+    {
       "key": "WindowMode",
       "label": "Window Mode",
       "default": "0",
