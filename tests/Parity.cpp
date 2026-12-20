@@ -357,6 +357,163 @@ int VertexParity(const char* name, const std::vector<std::uint8_t>& stock, ID3DB
     return Compare(name, results[0], results[1]);
 }
 
+/// <summary>Shades one point per input through a pixel shader and returns the first target's RGBA per point.</summary>
+/// <remarks>inputs holds four floats per attribute per point, at most kPoints points.</remarks>
+std::vector<float> Shade(ID3DBlob* pixel, const std::vector<Attribute>& attributes, const std::vector<float>& inputs,
+                         const std::vector<std::pair<UINT, ComPtr<ID3D10Buffer>>>& constants,
+                         const std::vector<std::pair<UINT, ComPtr<ID3D10ShaderResourceView>>>& textures)
+{
+    const size_t perPoint = attributes.size() * 4, count = inputs.size() / perPoint;
+    std::string source = "struct Point { float4 position : SV_Position;";
+    for (size_t i = 0; i < attributes.size(); ++i)
+        source += " float4 a" + std::to_string(i) + " : " + attributes[i].semantic + std::to_string(attributes[i].index) + ";";
+    source += " };\nPoint main(float2 pixel : PIXEL";
+    for (size_t i = 0; i < attributes.size(); ++i)
+        source += ", float4 a" + std::to_string(i) + " : A" + std::to_string(i);
+    source += ")\n{\n    Point p;\n    p.position = float4((pixel + 0.5) / " + std::to_string(kSide) +
+        ".0 * float2(2, -2) + float2(-1, 1), 0.5, 1.0);\n";
+    for (size_t i = 0; i < attributes.size(); ++i)
+        source += "    p.a" + std::to_string(i) + " = a" + std::to_string(i) + ";\n";
+    source += "    return p;\n}\n";
+    const auto vertexCode = Compile(source.c_str(), "main", "vs_4_0", {});
+    std::vector<D3D10_INPUT_ELEMENT_DESC> elements{{"PIXEL", 0, DXGI_FORMAT_R32G32_FLOAT, 0, 0, D3D10_INPUT_PER_VERTEX_DATA, 0}};
+    for (size_t i = 0; i < attributes.size(); ++i)
+        elements.push_back({"A", static_cast<UINT>(i), DXGI_FORMAT_R32G32B32A32_FLOAT, 0, static_cast<UINT>(8 + i * 16),
+            D3D10_INPUT_PER_VERTEX_DATA, 0});
+    const UINT stride = static_cast<UINT>(8 + perPoint * 4);
+    std::vector<float> points(count * stride / 4);
+    for (size_t p = 0; p < count; ++p)
+    {
+        float* v = &points[p * stride / 4];
+        v[0] = static_cast<float>(p % kSide);
+        v[1] = static_cast<float>(p / kSide);
+        std::memcpy(v + 2, &inputs[p * perPoint], perPoint * 4);
+    }
+    const D3D10_BUFFER_DESC vbDesc{static_cast<UINT>(points.size() * 4), D3D10_USAGE_DEFAULT, D3D10_BIND_VERTEX_BUFFER, 0, 0};
+    const D3D10_SUBRESOURCE_DATA vbData{points.data(), 0, 0};
+    ComPtr<ID3D10Buffer> vertices;
+    ComPtr<ID3D10InputLayout> layout;
+    ComPtr<ID3D10VertexShader> vertex;
+    ComPtr<ID3D10PixelShader> shader;
+    const D3D10_TEXTURE2D_DESC desc{kSide, kSide, 1, 1, DXGI_FORMAT_R32G32B32A32_FLOAT, {1, 0}, D3D10_USAGE_DEFAULT,
+        D3D10_BIND_RENDER_TARGET, 0, 0};
+    ComPtr<ID3D10Texture2D> target;
+    ComPtr<ID3D10RenderTargetView> view;
+    if (!vertexCode || !pixel || count > kPoints || FAILED(device->CreateBuffer(&vbDesc, &vbData, &vertices)) ||
+        FAILED(device->CreateInputLayout(elements.data(), static_cast<UINT>(elements.size()), vertexCode->GetBufferPointer(),
+            vertexCode->GetBufferSize(), &layout)) ||
+        FAILED(device->CreateVertexShader(vertexCode->GetBufferPointer(), vertexCode->GetBufferSize(), &vertex)) ||
+        FAILED(device->CreatePixelShader(pixel->GetBufferPointer(), pixel->GetBufferSize(), &shader)) ||
+        FAILED(device->CreateTexture2D(&desc, nullptr, &target)) ||
+        FAILED(device->CreateRenderTargetView(target.Get(), nullptr, &view)))
+        return {};
+    ID3D10RenderTargetView* bound = view.Get();
+    device->OMSetRenderTargets(1, &bound, nullptr);
+    const D3D10_VIEWPORT viewport{0, 0, kSide, kSide, 0.0f, 1.0f};
+    device->RSSetViewports(1, &viewport);
+    device->IASetInputLayout(layout.Get());
+    device->IASetPrimitiveTopology(D3D10_PRIMITIVE_TOPOLOGY_POINTLIST);
+    ID3D10Buffer* vb = vertices.Get();
+    const UINT offset = 0;
+    device->IASetVertexBuffers(0, 1, &vb, &stride, &offset);
+    device->VSSetShader(vertex.Get());
+    device->PSSetShader(shader.Get());
+    for (const auto& [slot, buffer] : constants)
+    {
+        ID3D10Buffer* b = buffer.Get();
+        device->PSSetConstantBuffers(slot, 1, &b);
+    }
+    for (const auto& [slot, srv] : textures)
+    {
+        ID3D10ShaderResourceView* v = srv.Get();
+        device->PSSetShaderResources(slot, 1, &v);
+    }
+    device->Draw(static_cast<UINT>(count), 0);
+    auto values = Read(target.Get(), true, kPoints * 16);
+    values.resize(count * 4);
+    return values;
+}
+
+ComPtr<ID3D10ShaderResourceView> ConstantTexture(float r, float g, float b)
+{
+    random.seed(1);
+    auto view = RandomTexture(0.0f, 0.0f);
+    ComPtr<ID3D10Resource> resource;
+    view->GetResource(&resource);
+    std::vector<float> texels(64 * 64 * 4);
+    for (size_t i = 0; i < texels.size(); i += 4)
+        texels[i] = r, texels[i + 1] = g, texels[i + 2] = b, texels[i + 3] = 1.0f;
+    const D3D10_TEXTURE2D_DESC desc{64, 64, 1, 1, DXGI_FORMAT_R32G32B32A32_FLOAT, {1, 0}, D3D10_USAGE_DEFAULT,
+        D3D10_BIND_SHADER_RESOURCE, 0, 0};
+    const D3D10_SUBRESOURCE_DATA data{texels.data(), 64 * 16, 0};
+    ComPtr<ID3D10Texture2D> texture;
+    ComPtr<ID3D10ShaderResourceView> result;
+    device->CreateTexture2D(&desc, &data, &texture);
+    device->CreateShaderResourceView(texture.Get(), nullptr, &result);
+    return result;
+}
+
+// The enhanced sky keeps the stock colour at and below the horizon, where the distance fog meets it, for a camera at
+// sea level, 500 m and 2,000 m. Above it the colour changes without a step away from the sun and stays under the
+// highlight cap.
+int SkyHorizon(const char* level)
+{
+    const auto sky = Compile(graphics::sources::kSky, "PixelMain", "ps_4_0", {{"SKY", level}});
+    const float stock[3] = {0.55f, 0.66f, 0.8f};
+    const auto gradient = ConstantTexture(stock[0], stock[1], stock[2]);
+    constexpr int kSteps = 240;
+    constexpr float kLow = -0.15f, kStep = 0.0025f;
+    int failures = 0;
+    for (float sunElevation : {0.03f, 0.25f, 1.2f})
+    {
+        const float sun[3] = {0.0f, std::sin(sunElevation), std::cos(sunElevation)};
+        for (float azimuth : {0.0f, 0.6f, 1.57f, 3.14f})
+        {
+            std::vector<float> inputs;
+            for (int i = 0; i < kSteps; ++i)
+            {
+                const float e = kLow + kStep * i;
+                inputs.insert(inputs.end(), {0.5f, 0.5f, 0.5f, 0.5f, std::cos(e) * std::sin(azimuth), std::sin(e),
+                    std::cos(e) * std::cos(azimuth), 0.0f});
+            }
+            const auto out = Shade(sky.Get(), {{"TEXCOORD", 0, {}, {}}, {"TEXCOORD", 1, {}, {}}}, inputs,
+                {{1, Constants({0.5f, 0, 0, 0})}, {5, Constants({sun[0], sun[1], sun[2], 1.0f, 1.3f, 0, 0, 0})}},
+                {{0, gradient}});
+            if (out.size() != kSteps * 4)
+                return 1;
+            float worstStep = 0.0f, worstHorizon = 0.0f, brightest = 0.0f;
+            for (int i = 0; i < kSteps; ++i)
+                for (int c = 0; c < 3; ++c)
+                {
+                    const float value = out[i * 4 + c];
+                    brightest = std::max(brightest, value);
+                    if (kLow + kStep * i <= 0.0f)
+                        worstHorizon = std::max(worstHorizon, std::fabs(value - stock[c]));
+                    // The glow around the sun may rise steeply.
+                    const float e = kLow + kStep * i;
+                    const float toSun = std::cos(e) * std::cos(azimuth) * sun[2] + std::sin(e) * sun[1];
+                    if (i > 0 && toSun < std::cos(0.15f))
+                        worstStep = std::max(worstStep, std::fabs(value - out[(i - 1) * 4 + c]));
+                }
+            // The sea horizon dips below level by acos(R / (R + h)).
+            for (float height : {0.0f, 500.0f, 2000.0f})
+            {
+                const float dip = std::acos(6371e3f / (6371e3f + height));
+                const int at = static_cast<int>((-dip - kLow) / kStep);
+                for (int c = 0; c < 3; ++c)
+                    worstHorizon = std::max(worstHorizon, std::fabs(out[at * 4 + c] - stock[c]));
+            }
+            const bool bad = worstHorizon > 2e-3f || worstStep > 0.03f || brightest > 0.851f;
+            if (bad)
+                std::printf("  Sky %s, sun at %.2f, azimuth %.2f: horizon off by %.4f, largest step %.4f, brightest %.3f.\n",
+                    level, sunElevation, azimuth, worstHorizon, worstStep, brightest);
+            failures += bad;
+        }
+    }
+    std::printf("  Sky %s horizon: %s.\n", level, failures ? "steps or a bright band" : "smooth at every height");
+    return failures;
+}
+
 std::vector<float> Floats(std::initializer_list<float> values)
 {
     return values;
@@ -469,6 +626,7 @@ int main(int argc, char** argv)
         failures += !Compile(graphics::sources::kSky, "PixelMain", "ps_4_0", {{"SKY", level}}) ||
             !Compile(graphics::sources::kSky, "VertexMain", "vs_4_0", {{"SKY", level}, {"VERTEX", "1"}});
     failures += !Compile(graphics::sources::kHidden, "main", "ps_4_0", {});
+    failures += SkyHorizon("1") + SkyHorizon("2");
     std::printf(failures ? "Parity failed.\n" : "Every translation matches the game's shaders.\n");
     return failures ? 1 : 0;
 }

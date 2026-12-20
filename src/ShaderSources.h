@@ -285,7 +285,7 @@ Output main(Surface input)
 // Sky dome, the stock "skygradientshader" pair. The gradient texture holds two time-of-day columns that cb1[0].x
 // blends. SKY 0 compiles the stock pair. 1 scales the gradient by single-scattering Rayleigh and Mie light, relative to
 // the same elevation away from the sun, which adds the glow and warmth towards the sun. 2 shows the scattered colour at
-// the gradient's brightness. The vertex shader adds the world direction of each dome vertex. Sky constants at b5 hold
+// the gradient's brightness. Both keep the stock colour at the horizon. The vertex shader adds the world direction of each dome vertex. Sky constants at b5 hold
 // the sun direction with w 1 when set, and the haze multiplier in x of the second row.
 constexpr char kSky[] = R"(
 #if VERTEX
@@ -334,6 +334,7 @@ Sky VertexMain(float4 position : POSITION, float2 texcoord : TEXCOORD0)
 static const float kGround = 6371e3, kTop = 6471e3;
 static const float3 kRayleigh = float3(5.8e-6, 13.5e-6, 33.1e-6);
 static const float kMie = 21e-6;
+static const float kBright = 0.85;
 
 float Exit(float3 origin, float3 ray, float radius)
 {
@@ -392,14 +393,18 @@ float4 PixelMain(Sky sky) : SV_Target
     float3 reference = float3(side.x * flat, ray.y, side.y * flat);
     float haze = max(skyTerms.x, 0.05);
     float3 scattered = Scatter(ray, sun, haze), away = Scatter(reference, sun, haze);
-    float weight = skySun.w * smoothstep(-0.12, 0.02, sun.y);
+    // The stock colour holds at and below the horizon, where it meets the game's distance fog, and the scattering
+    // fades in above it. Brightening stops at kBright so the haze stays below HDR highlights.
+    float weight = skySun.w * smoothstep(-0.12, 0.02, sun.y) * smoothstep(0.0, 0.12, ray.y);
+    float3 stock = color;
 #if SKY == 1
-    float3 ratio = clamp(scattered / max(away, 1e-6), 0.3, 3.0);
+    float3 ratio = clamp(scattered / max(away, 1e-6), 0.5, 2.0);
     color *= lerp(1.0, ratio, weight);
 #else
     float level = dot(color, float3(0.2126, 0.7152, 0.0722)) / max(dot(away, float3(0.2126, 0.7152, 0.0722)), 1e-6);
-    color = lerp(color, scattered * level, weight);
+    color = lerp(color, min(scattered * level, color * 2.0), weight);
 #endif
+    color = min(color, max(stock, kBright));
 #endif
     return float4(color, 0.0);
 }
