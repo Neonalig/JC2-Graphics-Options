@@ -234,7 +234,6 @@ float Surroundings(float3 p, float distance, out float3 river)
             bound = seen ? min(bound, max(probe, 0.0) + kBedSlope * kRings[ring]) : bound;
             land[i] = seen ? saturate(1.0 - probe / 0.6) : 0.0;
         }
-        if (ring < 2)
         {
             [unroll]
             for (int j = 0; j < 4; ++j)
@@ -561,7 +560,13 @@ Output main(Surface input)
     float reach = waves[1].x * length(input.view.xy) + waves[1].y;
     float waveWeight = min(max(reach * (reach * reach), 0.0), 0.8);
     float2 waveUv = (waveWeight > 0.0 ? 1.0 : 0.0) * input.uv;
-    float2 detail = Detail(waveUv, input.uv * waves[0].y, waveWeight);
+    // A second layer, turned and rescaled by irrational amounts, blends in by a slow world-space mask so the texture
+    // tiling never lines up into a pattern.
+    static const float2x2 kTurn = float2x2(0.8253, -0.5646, 0.5646, 0.8253);
+    float2 turnedUv = mul(kTurn, input.uv) * 1.37 + 0.31;
+    float2 turned = mul(Detail(turnedUv * (waveWeight > 0.0 ? 1.0 : 0.0), turnedUv * waves[0].y, waveWeight), kTurn);
+    float mask = foam.Sample(foamSampler, input.foamUv.xy * 0.0071 + 0.17).y;
+    float2 detail = lerp(Detail(waveUv, input.uv * waves[0].y, waveWeight), turned, smoothstep(0.25, 0.75, mask));
     // Rivers carry the same ripples along the channel, two phases half a cycle apart so the stretch never shows.
     [branch]
     if (channel > 0.01)
@@ -605,15 +610,20 @@ Output main(Surface input)
     float2 causticUv = -bed.y * 0.25 + bed.xz;
     float pattern = caustics.Sample(causticSampler, causticUv * 0.3).w * 0.5 + caustics.Sample(causticSampler, causticUv * 0.08).w;
     pattern += pattern;
-    bedColor *= saturate(saturate(200.0 - bed.y) * (1.0 - input.foamUv.z)) * (pattern * pattern * pattern) + 1.0;
+    float bedBelow = max(thickness, 0.0) * max(toEye.z, 0.5) / max(surfaceDepth, 1e-3);
+    float clearShallows = exp(-bedBelow / 1.2) * (1.0 - 0.85 * max(channel, still));
+    bedColor *= saturate(saturate(200.0 - bed.y) * (1.0 - input.foamUv.z)) * (pattern * pattern * pattern) * 0.35 * clearShallows + 1.0;
     float toSurface = max(surfaceDepth, 1e-3);
     float path = max(bedDistance - surfaceDepth, 0.0) * distance / toSurface;
     float below = max(thickness, 0.0) * max(toEye.z, 0.5) / toSurface;
-    float3 transmit = exp2(-path * globals[14].w * float3(2.2, 1.0, 0.7));
+    // Inland water carries silt: it absorbs several times faster and scatters green-brown.
+    float inland = max(channel, still);
+    float turbidity = lerp(1.6, 3.5, inland);
+    float3 transmit = exp2(-path * globals[14].w * turbidity * lerp(float3(2.4, 1.0, 0.65), float3(1.0, 1.2, 1.8), inland));
     float waterLuma = dot(globals[14].xyz, kLuma);
-    float3 shallow = float3(0.25, 1.1, 0.95) * waterLuma * 1.6;
-    float3 deep = float3(0.15, 0.6, 1.5) * waterLuma * 0.7;
-    float3 scatter = lerp(shallow, deep, saturate(below / 12.0));
+    float3 shallow = lerp(float3(0.24, 0.72, 0.62), float3(0.45, 0.48, 0.3), inland) * waterLuma * 1.3;
+    float3 deep = lerp(float3(0.03, 0.16, 0.3), float3(0.1, 0.12, 0.07), inland) * waterLuma;
+    float3 scatter = lerp(shallow, deep, saturate(below / lerp(8.0, 3.0, inland)));
     // Storms stir the water grey-green.
     scatter = lerp(scatter, dot(scatter, kLuma) * float3(0.85, 1.0, 1.0), 0.4 * storm);
     float3 under = bedColor * transmit + scatter * (1.0 - transmit);
@@ -649,12 +659,14 @@ Output main(Surface input)
 
     // Foam: whitecaps where crests bunch up, a band that washes in from the waterline, river bank streaks and wakes.
     float breakup = foam.Sample(foamSampler, input.foamUv.xy * 0.21).y * 0.6 + foam.Sample(foamSampler, input.foamUv.xy * 0.067 + 0.3).y * 0.6;
-    float whitecap = saturate(max((input.rest.w - lerp(0.6, 0.05, storm)) * 4.0, (input.rest.z - 0.5) * 2.0 * storm)) *
-        smoothstep(0.35, 0.85, breakup);
-    // Gales draw foam out in streaks along the wind.
+    // Whitecaps break where crests fold over, in patches that come and go across the sea.
+    float patches = foam.Sample(foamSampler, input.foamUv.xy * 0.0093 + 0.61).y;
+    float whitecap = saturate((input.rest.w - lerp(0.55, 0.12, storm)) * 3.0) * smoothstep(0.35, 0.85, breakup) *
+        smoothstep(0.3, 0.7, patches + 0.3 * storm);
+    // Gales draw old foam out in faint streaks along the wind.
     float2 downwind = oceanWind.xy, crosswind = float2(-oceanWind.y, oceanWind.x);
     float gust = foam.Sample(foamSampler, float2(dot(input.foamUv.xy, downwind) * 0.012, dot(input.foamUv.xy, crosswind) * 0.15)).y;
-    whitecap = max(whitecap, smoothstep(0.55, 0.95, gust) * saturate(storm * 1.5 - 0.5) * 0.6);
+    whitecap = max(whitecap, smoothstep(0.6, 0.95, gust) * smoothstep(0.5, 0.8, patches) * saturate(storm * 1.5 - 0.6) * 0.35);
     float swash = 0.5 + 0.5 * sin(below * 6.0 + clock * 0.785398);
     float shoreBand = exp(-below / lerp(0.35, 0.9, storm));
     float shoreFoam = shoreBand * saturate(breakup * 1.3 + 0.2) * lerp(0.6, 1.0, swash);

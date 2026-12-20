@@ -822,14 +822,44 @@ float Seawards(float x, float z)
     return (120.0f + 0.35f * x - z) / std::sqrt(1.0f + 0.35f * 0.35f);
 }
 
+// Boulders under the shallows in front of the shore camera, for the refraction to show, and a sea stack standing out of
+// the water behind them, for the reflections to show.
+float Rocks(float x, float z)
+{
+    struct Rock
+    {
+        float x, z, radius, height;
+    };
+    static const Rock kRocks[] = {{-3.0f, 104.0f, 2.5f, 1.4f}, {2.0f, 97.0f, 3.0f, 2.2f}, {-9.0f, 92.0f, 2.2f, 2.0f},
+        {6.0f, 86.0f, 3.5f, 2.6f}, {-1.0f, 78.0f, 2.8f, 2.4f}, {10.0f, 60.0f, 6.0f, 22.0f}};
+    float height = 0.0f;
+    for (const auto& rock : kRocks)
+    {
+        const float d2 = ((x - rock.x) * (x - rock.x) + (z - rock.z) * (z - rock.z)) / (rock.radius * rock.radius);
+        height += rock.height * std::exp(-d2 * d2) * (1.0f + 0.15f * Noise(x * 3.0f, z * 3.0f));
+    }
+    return height;
+}
+
 // Beach shelving into the sea, from the sand looking out.
 Shot Shore()
 {
     return {"shoreline", {-10, 205.5f, 132}, {0.25f, -0.22f, -1}, 60, {0.6f, 0.5f, -0.3f}, kSunColor, kSkyTop, kSkyHorizon,
         7.0f, 0, 0, 0, 100.0, [](float x, float z) {
             const float s = Seawards(x, z);
-            return std::max(200.0f - 0.12f * s - 0.0015f * s * s * (s > 0 ? 1.0f : 0.0f), 150.0f) + Noise(x, z) * 0.4f;
+            const float bed = std::max(200.0f - 0.12f * s - 0.0015f * s * s * (s > 0 ? 1.0f : 0.0f), 150.0f) + Noise(x, z) * 0.4f;
+            return bed + Rocks(x, z);
         }, 0, 0, 1500};
+}
+
+// Looking down into the shallows over the boulders.
+Shot Shallows()
+{
+    auto setting = Shore();
+    setting.name = "shallows";
+    setting.camera = {-2, 207, 120};
+    setting.forward = {0.1f, -0.75f, -1};
+    return setting;
 }
 
 // A river channel 40 m wide between grassy banks, running away from the camera.
@@ -1097,7 +1127,7 @@ int main(int argc, char** argv)
     failures += OffshoreTaller();
     failures += FoamAtWaterline(folder);
     failures += RiverFlows();
-    for (const auto& setting : {Calm(), Storm(), River(), Rain()})
+    for (const auto& setting : {Calm(), Storm(), River(), Rain(), Shallows()})
         failures += RenderWater(setting, folder);
     for (const auto& setting : {RainOnBeach(), SnowOnHills(), Sandstorm()})
         failures += RenderPrecipitation(setting, folder);

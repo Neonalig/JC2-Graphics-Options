@@ -21,9 +21,10 @@ constexpr float kFetchWind = 9.0f;
 constexpr float kEaseSeconds = 20.0f;
 constexpr float kTurnDegrees = 40.0f;
 
-float Wavelength(int i)
+// Wavelength of band position i, from 0 for the longest to kWaves - 1 for the shortest. Fractions fall between bands.
+float Wavelength(float i)
 {
-    return kLongest * std::pow(kShortest / kLongest, static_cast<float>(i) / (kWaves - 1));
+    return kLongest * std::pow(kShortest / kLongest, i / (kWaves - 1));
 }
 
 // Fixed offset of wave i from its set's direction, from -1 to 1, spread evenly by the golden ratio.
@@ -64,23 +65,28 @@ void Sea::Update(double now, const Weather& weather)
     rain += (std::clamp(weather.rain, 0.0f, 1.0f) - rain) * (first ? 1.0f : std::min(dt * 0.5f, 1.0f));
     snow = std::clamp(weather.snow, 0.0f, 1.0f);
     wind[0] = x, wind[1] = z;
-    if (current < 0)
+    if (!started)
     {
-        current = 0;
-        sets[0] = {{x, z}, 1.0f};
+        started = true;
+        for (auto& set : sets)
+            set = {{x, z}, 1.0f};
         return;
     }
-    auto& active = sets[current];
-    auto& other = sets[1 - current];
-    const float turn = std::acos(std::clamp(active.direction[0] * x + active.direction[1] * z, -1.0f, 1.0f));
-    if (turn > kTurnDegrees * 0.01745329f && other.weight <= 0.0f)
-    {
-        other = {{x, z}, 0.0f};
-        current = 1 - current;
-    }
     const float step = dt / kEaseSeconds;
-    sets[current].weight = std::min(sets[current].weight + step, 1.0f);
-    sets[1 - current].weight = std::max(sets[1 - current].weight - step, 0.0f);
+    for (int s = 0; s < kSets; ++s)
+    {
+        auto& set = sets[s];
+        const auto& other = sets[1 - s];
+        const float turn = std::acos(std::clamp(set.direction[0] * x + set.direction[1] * z, -1.0f, 1.0f));
+        const bool off = turn > kTurnDegrees * 0.01745329f;
+        if (off && set.weight <= 0.0f)
+            set.direction[0] = x, set.direction[1] = z;
+        // A set fades out to turn only while the other stands at full height.
+        else if (off && other.weight >= 1.0f)
+            set.weight = std::max(set.weight - step, 0.0f);
+        else if (!off)
+            set.weight = std::min(set.weight + step, 1.0f);
+    }
 }
 
 void Sea::Fill(Constants& constants) const
@@ -101,17 +107,18 @@ void Sea::Fill(Constants& constants) const
     float amplitude[kWaves]{}, energy = 0.0f;
     for (int i = 0; i < kWaves; ++i)
     {
-        const float k = static_cast<float>(kTwoPi) / Wavelength(i);
+        const float k = static_cast<float>(kTwoPi) / Wavelength(static_cast<float>(i));
         const float omega = std::sqrt(kGravity * k);
-        const float below = std::sqrt(kGravity * static_cast<float>(kTwoPi) / Wavelength(std::min(i + 1, kWaves - 1)));
-        const float above = std::sqrt(kGravity * static_cast<float>(kTwoPi) / Wavelength(std::max(i - 1, 0)));
+        const float below = std::sqrt(kGravity * static_cast<float>(kTwoPi) / Wavelength(static_cast<float>(std::min(i + 1, kWaves - 1))));
+        const float above = std::sqrt(kGravity * static_cast<float>(kTwoPi) / Wavelength(static_cast<float>(std::max(i - 1, 0))));
         const float band = std::max(below - above, 1e-3f) * 0.5f;
         const float ratio = peak / omega;
         const float density = 0.0081f * kGravity * kGravity / std::pow(omega, 5.0f) * std::exp(-0.74f * std::pow(ratio * 1.14f, 4.0f));
         amplitude[i] = std::sqrt(2.0f * density * band);
         energy += amplitude[i] * amplitude[i] * 0.5f;
     }
-    const float scale = energy > 0.0f ? SignificantHeight(windSpeed) / (4.0f * std::sqrt(energy)) : 0.0f;
+    // Each set carries half the energy.
+    const float scale = energy > 0.0f ? SignificantHeight(windSpeed) / (4.0f * std::sqrt(energy * kSets)) : 0.0f;
     for (int s = 0; s < kSets; ++s)
     {
         const auto& set = sets[s];
@@ -119,10 +126,13 @@ void Sea::Fill(Constants& constants) const
         for (int i = 0; i < kWaves; ++i)
         {
             const int index = s * kWaves + i;
-            // Long swell runs close to the wind; short waves spread wider.
-            const float reach = 0.35f + 0.75f * static_cast<float>(i) / (kWaves - 1);
+            // Long swell runs close to the wind; short waves spread wider, up to about 70 degrees either side.
+            const float reach = 0.4f + 0.8f * static_cast<float>(i) / (kWaves - 1);
             const float direction = angle + reach * Spread(i + s * 7);
-            const float k = static_cast<float>(kTwoPi) / Wavelength(i);
+            // The second set sits between the first's bands, each wave a little off its band, so no two waves share a
+            // wavelength ratio and the surface never repeats.
+            const float band = static_cast<float>(i) + 0.5f * s + 0.2f * Spread(index + 11);
+            const float k = static_cast<float>(kTwoPi) / Wavelength(band);
             auto& wave = constants.waves[index];
             wave[0] = std::cos(direction);
             wave[1] = std::sin(direction);

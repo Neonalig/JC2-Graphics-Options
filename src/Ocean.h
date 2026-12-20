@@ -8,7 +8,7 @@ namespace graphics
 namespace ocean
 {
 constexpr int kWaves = GRAPHICS_OCEAN_WAVES;
-/// <summary>Wave sets. A new set fades in while the old one fades out when the wind turns.</summary>
+/// <summary>Wave sets. Each carries half the sea at wavelengths between the other's, and turns with the wind on its own.</summary>
 constexpr int kSets = 2;
 
 /// <summary>The weather the sea follows.</summary>
@@ -49,7 +49,8 @@ float SignificantHeight(float windSpeed);
 /// <summary>A sea that follows the weather.</summary>
 /// <remarks>
 /// Wave heights ease towards the wind over about 20 s. Wave directions stay fixed in the world, so the surface never
-/// slides; when the wind turns more than 40 degrees from the current set, a set along the new wind fades in over 20 s.
+/// slides. When the wind turns more than 40 degrees from a set, that set fades out over 20 s, turns to the new wind and
+/// fades back in; one set turns at a time, so the sea never goes flat.
 /// </remarks>
 class Sea
 {
@@ -68,7 +69,7 @@ private:
     };
 
     Set sets[kSets]{};
-    int current{-1};
+    bool started{};
     double time{};
     double last{-1.0};
     float windSpeed{};
