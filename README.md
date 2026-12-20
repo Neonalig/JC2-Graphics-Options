@@ -10,7 +10,7 @@ Borderless window, render scale, HDR, frame rate limit, field of view, anisotrop
 
 From the JC2 workspace, run `& './Vortex Extension/build-fomods.ps1' -Project 'Graphics Options'`. Packages go in `releases/`. Staging builds the Texture Mips deltas from the Steam installation, or from `JC2_GAME_PATH` when set.
 
-The Parity test reads `DX10_Shaders_F.shader_bundle` from the same game folder and checks on WARP that the HLSL in `src/ShaderSources.h` matches the game's water, sky and light glow shaders over random inputs. The game's shaders are never copied into the repository.
+The Parity test reads `DX10_Shaders_F.shader_bundle` from the same game folder and checks on WARP that the HLSL in `src/ShaderSources.h` matches the game's water, sky and light glow shaders over random inputs. It also checks that the enhanced sky meets the horizon without a step at several camera heights and that enhanced water keeps wave detail far away. The game's shaders are never copied into the repository.
 
 ## Atmosphere interface
 
@@ -28,7 +28,7 @@ if (set)
 | --- | --- | --- |
 | `fogDensity` | Multiplies the Height Fog density, 0 to 10. | 1 |
 | `fogColor`, `fogColorWeight` | Tints the height fog and the volumetric cloud ambient, linear RGB 0 to 1, weight 0 to 1. | weight 0 |
-| `cloudCoverage` | Volumetric cloud base coverage, 0 to 1, before the Volumetric Clouds setting scales it. Negative follows the game's rain. | -1 |
+| `cloudCoverage` | Volumetric cloud base coverage, 0 to 1, before the Volumetric Clouds setting scales it. 0 is a clear sky and 0.5 covers about half of it at Default. Negative follows the game's rain. | -1 |
 | `haze` | Multiplies the haze of the Enhanced and Physical Sky, 0 to 10. | 1 |
 
 `set(nullptr)` restores the stock values. The call is thread safe and returns 0 when `size` is wrong. Values only change features the player has turned on.
