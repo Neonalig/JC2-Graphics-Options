@@ -1,6 +1,6 @@
 # Graphics Options
 
-Install Asset Composition 0.16.0 or later and deploy the ZIP through Vortex. Open **Mods** in the main or pause menu, choose Graphics Options, pick the options, accept changes and restart JC2. Settings are saved per profile.
+Install Asset Composition 0.17.0 or later and deploy the ZIP through Vortex. Open **Mods** in the main or pause menu, choose Graphics Options, pick the options, accept changes and restart JC2. Settings are saved per profile.
 
 The mod passes the choices to JC2 as launch options at startup, the same way Steam launch options work. Options you already set in Steam's launch options win over the mod. Each option left at Game Setting, 100% or Off keeps the game's behaviour.
 
@@ -51,7 +51,7 @@ V-Sync, Film Grain, Screen Edge Fade, Ambient Occlusion, HBAO, Shadow Resolution
 9. Max Frame Latency 1 Frame. Check mouse aiming feels at least as responsive.
 10. Add `/frameratecap=45` to Steam launch options with Frame Rate Cap 60. Check the log keeps the game's frameratecap and the game holds 45.
 11. Anisotropic Filter: 16x. Check the log adds `/aniso=6` and roads stay sharp into the distance.
-12. Texture Shimmer Reduction: Medium. Check the log has "Hooked D3DX10CreateDevice", "Created device", "Hooked sampler creation" and Sampler lines reading "bias 0.00 to 0.50". Compare shimmer on roads, rooftops, fences and grass with Off. Try High.
+12. Texture Shimmer Reduction: Medium. Check the log has "Hooked NvAPI device creation", "Hooked D3DX10CreateDevice", "Created NvAPI device" on NVIDIA or "Created device" on other GPUs, "Hooked sampler creation" and Sampler lines reading "bias 0.00 to 0.50". Compare shimmer on roads, rooftops, fences and grass with Off. Try High.
 13. With Texture Shimmer Reduction on, check shadows, water, sky, menus, the map and text look the same as with Off. Report any Sampler line saying "rejected with the bias".
 14. Sharpening: Medium. Check the log has "Subscribed to the HUD pass", "Hooked the scene passes", "Scene filter shaders ready", "Filtering a WxH back buffer before the HUD" and "Filtered the first 3D frame before the HUD". Compare detail with Off and look for halos on edges. Check the HUD, map and menus are not sharpened. Try with Anti-aliasing on in the game's menu, Windowed and Fullscreen, and change resolution in game. Report any "Scene filters are off" line.
 15. Buffering: Triple Buffering with V-Sync On. Check motion stays smooth and aiming feels more responsive than Game Setting.
