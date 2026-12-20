@@ -402,17 +402,6 @@ int SceneTextureOnWarp()
 
 int main(int argc, char** argv)
 {
-    IMAGE_NT_HEADERS32 nt{};
-    nt.Signature = IMAGE_NT_SIGNATURE;
-    nt.FileHeader.Machine = IMAGE_FILE_MACHINE_I386;
-    nt.FileHeader.TimeDateStamp = 0x4C1B5791;
-    nt.OptionalHeader.SizeOfImage = 0x10D2000;
-    if (!Supported(nt))
-        return 1;
-    ++nt.FileHeader.TimeDateStamp;
-    if (Supported(nt))
-        return 2;
-
     using namespace graphics;
     const char* stock = "\"E:\\Games\\Just Cause 2\\JustCause2.exe\" ";
     if (!LaunchOptions(Options{}, stock, 1920, 1080).empty())

@@ -28,12 +28,6 @@ void Log(const char* message)
     jc2::logging::Write(logPath, message);
 }
 
-bool Supported(const IMAGE_NT_HEADERS32& nt)
-{
-    return nt.Signature == IMAGE_NT_SIGNATURE && nt.FileHeader.Machine == IMAGE_FILE_MACHINE_I386 &&
-        nt.FileHeader.TimeDateStamp == 0x4C1B5791 && nt.OptionalHeader.SizeOfImage == 0x10D2000;
-}
-
 int Setting(const wchar_t* ini, const wchar_t* key, int fallback)
 {
     wchar_t text[32]{};
@@ -132,18 +126,13 @@ extern "C" __declspec(dllexport) void __cdecl InitializeASI()
     const auto root = std::filesystem::path(exe).parent_path();
     const auto ini = jc2::SettingsFile(root, "jc2.graphics-options");
     auto* image = reinterpret_cast<BYTE*>(GetModuleHandleW(nullptr));
-    const auto dos = reinterpret_cast<const IMAGE_DOS_HEADER*>(image);
-    const bool supported = dos && dos->e_magic == IMAGE_DOS_SIGNATURE &&
-        Supported(*reinterpret_cast<const IMAGE_NT_HEADERS32*>(image + dos->e_lfanew));
     if (jc2::logging::Enabled(ini.c_str(), L"General"))
     {
         const auto log = root / L"JC2GraphicsOptions.log";
         wcscpy_s(logPath, log.c_str());
         DeleteFileW(log.c_str());
-        Log(supported ? "Graphics Options " MOD_VERSION " loaded." : "Graphics Options " MOD_VERSION " unsupported executable.");
+        Log("Graphics Options " MOD_VERSION " loaded.");
     }
-    if (!supported)
-        return;
 
     const auto options = ReadOptions(ini.c_str());
     jc2::DisplayOptionsV1 display{};
