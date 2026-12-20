@@ -9,6 +9,9 @@ namespace graphics
 namespace
 {
 constexpr DWORD kGameDevice = 0xFD9C74;     // JustCause2.exe RVA of the global ID3D10Device pointer.
+// On NVIDIA drivers JC2 creates its device through NvAPI instead of D3DX10CreateDevice. The call writes the device to
+// kNvDevice; the game moves it to kGameDevice afterwards.
+constexpr DWORD kNvCreateDeviceCall = 0x538608, kNvDevice = 0xFD9C78;
 constexpr unsigned kCreateSamplerState = 86; // ID3D10Device vtable index. The game calls [vtable+0x158].
 constexpr unsigned kLoggedSamplers = 24;
 
@@ -28,6 +31,9 @@ float mipBias{};
 DeviceCreated created{};
 LogLine log{};
 CreateDeviceFn createDevice{};
+using NvCreateDeviceFn = int(__cdecl*)(void*, void*, void*, void*, void*, void*, void*, void*);
+NvCreateDeviceFn nvCreateDevice{};
+BYTE* gameImage{};
 std::atomic<unsigned> samplers{}, biased{};
 
 void Write(const char* message)
@@ -146,6 +152,36 @@ HRESULT WINAPI CreateDevice(IDXGIAdapter* adapter, D3D10_DRIVER_TYPE type, HMODU
     }
     return result;
 }
+
+int __cdecl NvCreateDevice(void* a, void* b, void* c, void* d, void* e, void* f, void* g, void* h)
+{
+    const auto result = nvCreateDevice(a, b, c, d, e, f, g, h);
+    auto* device = *reinterpret_cast<ID3D10Device**>(gameImage + kNvDevice);
+    if (result == 0 && device)
+        Prepare(device, "Created NvAPI");
+    return result;
+}
+
+/// Chains the game's NvAPI device creation call to NvCreateDevice.
+bool HookNvDevice(BYTE* image)
+{
+    auto* call = image + kNvCreateDeviceCall;
+    if (*call != 0xE8)
+        return false;
+    gameImage = image;
+    LONG relative{};
+    std::memcpy(&relative, call + 1, sizeof(relative));
+    nvCreateDevice = reinterpret_cast<NvCreateDeviceFn>(call + 5 + relative);
+    const LONG next = static_cast<LONG>(reinterpret_cast<DWORD>(&NvCreateDevice) - reinterpret_cast<DWORD>(call + 5));
+    DWORD previous{};
+    if (!VirtualProtect(call + 1, sizeof(next), PAGE_EXECUTE_READWRITE, &previous))
+        return false;
+    std::memcpy(call + 1, &next, sizeof(next));
+    DWORD unused{};
+    VirtualProtect(call + 1, sizeof(next), previous, &unused);
+    FlushInstructionCache(GetCurrentProcess(), call, 5);
+    return true;
+}
 }
 
 bool WatchDevice(BYTE* image, float bias, DeviceCreated onCreated, LogLine logLine)
@@ -160,6 +196,7 @@ bool WatchDevice(BYTE* image, float bias, DeviceCreated onCreated, LogLine logLi
         Write("Samplers created before the plugin loaded keep the stock bias.");
         return true;
     }
+    Write(HookNvDevice(image) ? "Hooked NvAPI device creation." : "Could not hook NvAPI device creation.");
     // The slot holds the delay-load stub until the first call, or another plugin's hook. Either is safe to chain to.
     if (!jc2::HookImport(nullptr, "d3dx10_42.dll", "D3DX10CreateDevice", reinterpret_cast<void*>(&CreateDevice),
             reinterpret_cast<void**>(&createDevice)))
