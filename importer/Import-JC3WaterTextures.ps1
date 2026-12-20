@@ -47,14 +47,8 @@ try {
             Write-Progress -Activity 'Converting water textures' -Status "$done/$total" -PercentComplete (100 * $done / $total)
         })
     } finally { Write-Progress -Activity 'Converting water textures' -Completed }
-    [ordered]@{
-        id = 'JC3'
-        name = 'Just Cause 3'
-        version = $modInfo.version
-        author = 'Avalanche Studios'
-        source = "Imported from the user's Just Cause 3 install"
-        licence = 'Personal use only. Do not redistribute.'
-    } | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $target 'pack.json') -Encoding utf8
+    Write-PackInfo $target 'Just Cause 3' $modInfo.version 'Avalanche Studios' "Imported from the user's Just Cause 3 install" `
+        'Personal use only. Do not redistribute.' 
     Write-PackFomod $package "$($modInfo.name) - JC3 Water Textures" $modInfo.author $modInfo.version `
         "Water normals, caustics, foam, shore waves, underwater rays and rain ripples from Just Cause 3. Requires $($modInfo.name) $($modInfo.version) or later." `
         $modInfo.category $modInfo.name $modInfo.version @($packFolder) (Join-Path $PSScriptRoot 'cover.png')
