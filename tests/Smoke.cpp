@@ -790,6 +790,13 @@ int main(int argc, char** argv)
         return 8;
 
     options = {};
+    options.geometricDetail = 3;
+    wild = {};
+    wild.geometricDetail = 7;
+    if (LaunchOptions(options, stock, 0, 0) != "/lodfactor=3" || Sanitized(wild).geometricDetail != kGameSetting)
+        return 8;
+
+    options = {};
     options.anisotropy = 6;
     options.mipBias = 50;
     if (LaunchOptions(options, stock, 0, 0) != "/aniso=6")

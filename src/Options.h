@@ -39,6 +39,7 @@ struct Options
     int edgeFade{kGameSetting};
     int shadowDistance{100};
     int hbao{kGameSetting};
+    int geometricDetail{kGameSetting};
     int adapter{kGameSetting};
     int anisotropy{kGameSetting};
     int ambientOcclusion{kGameSetting};
@@ -86,6 +87,7 @@ inline Options Sanitized(Options options)
     options.edgeFade = Within(options.edgeFade, kGameSetting, 1, kGameSetting);
     options.shadowDistance = Within(options.shadowDistance, 50, 400, 100);
     options.hbao = Within(options.hbao, kGameSetting, 1, kGameSetting);
+    options.geometricDetail = Within(options.geometricDetail, kGameSetting, 3, kGameSetting);
     options.adapter = Within(options.adapter, kGameSetting, 7, kGameSetting);
     options.anisotropy = Within(options.anisotropy, kGameSetting, 6, kGameSetting);
     options.ambientOcclusion = Within(options.ambientOcclusion, kGameSetting, 1, kGameSetting);
@@ -195,6 +197,8 @@ inline std::string LaunchOptions(const Options& options, std::string_view comman
         add("shadowcull", factor(options.shadowDistance));
     if (options.hbao != kGameSetting)
         add("hbao", number(options.hbao));
+    if (options.geometricDetail != kGameSetting)
+        add("lodfactor", number(options.geometricDetail));
     if (options.adapter != kGameSetting)
         add("dxadapter", number(options.adapter));
     if (options.anisotropy != kGameSetting)

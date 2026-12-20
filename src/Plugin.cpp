@@ -63,6 +63,7 @@ graphics::Options ReadOptions(const wchar_t* ini)
     options.edgeFade = Setting(ini, L"EdgeFade", options.edgeFade);
     options.shadowDistance = Setting(ini, L"ShadowDistance", options.shadowDistance);
     options.hbao = Setting(ini, L"HBAO", options.hbao);
+    options.geometricDetail = Setting(ini, L"GeometricDetail", options.geometricDetail);
     options.adapter = Setting(ini, L"Adapter", options.adapter);
     options.anisotropy = Setting(ini, L"Anisotropy", options.anisotropy);
     options.ambientOcclusion = Setting(ini, L"AmbientOcclusion", options.ambientOcclusion);
