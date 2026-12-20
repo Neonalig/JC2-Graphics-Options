@@ -1339,7 +1339,8 @@ int RenderFlash(const char* folder)
 /// colour and for foam brighter than the scene's light.</summary>
 /// <remarks>A block is a water pixel whose brightness steps by more than a third against both the pixel two to the
 /// side and the pixel two below it. The brightest water, short of the sun's glint in the top half percent, may not
-/// outshine the brightest land or sky by half again.</remarks>
+/// outshine the brightest land or sky by half again. Under 1% of the water may show the land unchanged, which is
+/// where the water failed to draw.</remarks>
 int RenderGameWater(const Shot& setting, const char* folder)
 {
     // The hook's sea moves with the clock, so the mask gets a frame of its own rather than the image's depth.
@@ -1354,7 +1355,7 @@ int RenderGameWater(const Shot& setting, const char* folder)
         WriteImage(std::string(folder) + "/water-" + setting.name + "-game.bmp", image);
     float brightestLand = 0.0f;
     std::vector<float> lumas;
-    int water = 0, steps = 0;
+    int water = 0, steps = 0, undrawn = 0;
     for (UINT y = 0; y + 2 < kHeight; ++y)
         for (UINT x = 0; x + 2 < kWidth; ++x)
         {
@@ -1365,6 +1366,8 @@ int RenderGameWater(const Shot& setting, const char* folder)
                 continue;
             }
             lumas.push_back(Luma(&image[i * 4]));
+            undrawn += std::fabs(image[i * 4] - land[i * 4]) + std::fabs(image[i * 4 + 1] - land[i * 4 + 1]) +
+                std::fabs(image[i * 4 + 2] - land[i * 4 + 2]) < 1e-5f;
             const size_t right = i + 2, down = i + 2 * kWidth;
             if (mask[right * 4] < 0.5f || mask[down * 4] < 0.5f)
                 continue;
@@ -1375,9 +1378,9 @@ int RenderGameWater(const Shot& setting, const char* folder)
         }
     std::sort(lumas.begin(), lumas.end());
     const float brightestWater = lumas.empty() ? 0.0f : lumas[lumas.size() * 995 / 1000];
-    std::printf("  %s through the draw hook: %d of %d water pixels step sharply; brightest water %.3f, land %.3f.\n",
-        setting.name, steps, water, brightestWater, brightestLand);
-    return water > 1000 && steps < water / 40 && brightestWater < std::max(brightestLand * 1.5f, 0.05f) ? 0 : 1;
+    std::printf("  %s through the draw hook: %d of %d water pixels step sharply, %d show the land undrawn; brightest "
+        "water %.3f, land %.3f.\n", setting.name, steps, water, undrawn, brightestWater, brightestLand);
+    return water > 1000 && steps < water / 40 && undrawn < static_cast<int>(lumas.size() / 100) && brightestWater < std::max(brightestLand * 1.5f, 0.05f) ? 0 : 1;
 }
 
 int RenderWater(const Shot& setting, const char* folder)
