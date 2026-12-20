@@ -103,8 +103,8 @@ float3 Swell(float2 position, float scroll, out float2 gradient)
 
 // NVIDIA water surface, nvwatershader_lod0, pixel shader by default and vertex shader with VERTEX 1. WATER 0 compiles
 // the stock pair; 1 lifts the surface by Gerstner swell that carries to the horizon and adds depth absorption, swell and
-// roughness that last into the distance, Schlick fresnel, a sharper sun glint with a glitter path and wider shore foam;
-// 2 also traces screen-space reflections through the scene copy.
+// roughness that last into the distance, Schlick fresnel, a sharper sun glint with a glitter path, wider shore foam
+// and the wake of the trail in the Wake constants at b5; 2 also traces screen-space reflections through the scene copy.
 // Textures: t1 planar sky reflection, t2 caustics in alpha, t5 scene copy, t6 foam, t7 hardware depth copy, t9 and t10
 // wave normals, t11 ripple normals.
 constexpr char kWater[] = R"(
@@ -209,6 +209,77 @@ SamplerState detailSampler : register(s10);
 SamplerState rippleSampler : register(s11);
 )" JC2_WATER_SWELL R"(
 static const float3 kLuma = float3(0.2125, 0.7154, 0.0721);
+#if WATER >= 1
+// Wake trail, newest first: world x and z, age in seconds, speed in m/s. terms: sample count, hull half-width, reach
+// from the newest sample, lifetime in seconds.
+cbuffer Wake : register(b5) { float4 wakeTrail[16]; float4 wakeTerms; };
+
+float Square(float value)
+{
+    return value * value;
+}
+
+// Returns the wake's foam at a point on the water and adds its ripple slope. Behind the source a turbulent stripe as
+// wide as the hull and two Kelvin arms spread at about 19.5 degrees, fading with age; ahead of it a bow wave that grows
+// with speed.
+float Wake(float2 position, inout float2 slope)
+{
+    float count = wakeTerms.x;
+    [branch]
+    if (count < 2.0 || distance(position, wakeTrail[0].xy) > wakeTerms.z)
+        return 0.0;
+    float width = wakeTerms.y;
+    // The trail segment closest to the point.
+    float best = 1e9;
+    float2 closest = 0, along = 0;
+    float age = 0, speed = 0, start = 0;
+    [loop]
+    for (int i = 0; i < 15; ++i)
+    {
+        if (i + 1 >= count)
+            break;
+        float4 a = wakeTrail[i], b = wakeTrail[i + 1];
+        float2 step = b.xy - a.xy;
+        float length2 = dot(step, step);
+        float t = length2 > 1e-4 ? saturate(dot(position - a.xy, step) / length2) : 0.0;
+        float2 c = a.xy + step * t;
+        float d = distance(position, c);
+        if (d < best)
+        {
+            best = d;
+            closest = c;
+            along = length2 > 1e-4 ? step * rsqrt(length2) : 0;
+            age = lerp(a.z, b.z, t);
+            speed = lerp(a.w, b.w, t);
+            start = i == 0 ? t : 1.0;
+        }
+    }
+    float moving = saturate((speed - 0.5) / 4.0);
+    float life = Square(saturate(1.0 - age / wakeTerms.w));
+    float spread = width + age * speed * 0.35;
+    float lateral = best;
+    float centre = exp(-Square(lateral / (width * (1.0 + age * 0.6))));
+    float armWidth = 0.35 + age * 0.35;
+    float arm = exp(-Square((lateral - spread) / armWidth));
+    // Points beside or ahead of the newest sample get no trail wake; the bow wave covers them.
+    float2 heading = -normalize(wakeTrail[1].xy - wakeTrail[0].xy + float2(1e-5, 0));
+    float2 fromHead = position - wakeTrail[0].xy;
+    float behind = saturate(-dot(fromHead, heading) / max(width, 0.1) + 0.5);
+    float trail = (centre * 0.9 + arm * 0.7) * moving * life * (start > 0.0 ? 1.0 : behind);
+    // Ripples running out across the arms.
+    float2 side = lateral > 1e-3 ? (position - closest) / lateral : 0;
+    float rippleEnvelope = exp(-Square((lateral - spread) / (armWidth * 3.0))) * moving * life;
+    float phase = (lateral - spread) * 5.0;
+    slope -= side * (0.06 * 5.0 * cos(phase) * rippleEnvelope) * waves[0].x;
+    // Bow wave: a ring around the front of the hull, stronger with speed.
+    float headSpeed = wakeTrail[0].w;
+    float ring = exp(-Square((length(fromHead) - width * 1.2) / (width * 0.5)));
+    float front = saturate(dot(fromHead, heading) / max(width, 0.1) + 0.6);
+    float bow = ring * front * saturate((headSpeed - 1.0) / 8.0);
+    slope -= normalize(fromHead + 1e-5) * (0.4 * bow * cos(length(fromHead) * 4.0)) * waves[0].x;
+    return saturate(max(trail, bow));
+}
+#endif
 
 struct Surface
 {
@@ -319,6 +390,7 @@ Output main(Surface input)
     float2 swellGradient;
     Swell(input.foamUv.xy, waves[0].z, swellGradient);
     slope -= swellGradient * waves[0].x * lerp(1.0, 0.5, saturate(distance / 6000.0));
+    float wakeFoam = Wake(input.foamUv.xy, slope);
     float roughness = saturate(distance / 2000.0) * 0.6;
 #endif
     float3 normal = normalize(float3(slope, waves[0].x));
@@ -423,6 +495,8 @@ Output main(Surface input)
     float patches = foam.Sample(foamSampler, input.foamUv.xy * 0.061 - waves[0].zw * 0.13).y;
     foamAmount *= smoothstep(0.15, 0.75, patches) * 0.85;
     foamAmount = smoothstep(0.0, 1.0, foamAmount);
+    // Wake foam breaks up into bubbles where it thins.
+    foamAmount = max(foamAmount, wakeFoam * smoothstep(0.1, 0.7, wakeFoam * (0.6 + breakup * 0.5)));
 #endif
     float3 result = foamAmount * (foamColor - color) + color;
     result = (result - globals[13].xyz) * min(exp2(-input.foamUv.w), 1.0) + globals[13].xyz;

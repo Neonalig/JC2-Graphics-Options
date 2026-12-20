@@ -1,6 +1,7 @@
 #include "Shaders.h"
 #include "Scene.h"
 #include "ShaderSources.h"
+#include "Wake.h"
 #include "World.h"
 #include <d3dcompiler.h>
 #include <wrl/client.h>
@@ -109,6 +110,14 @@ bool loggedOcclusion{};
 // The game's own buffer in the sky slot, put back when the next pixel shader is set.
 ComPtr<ID3D10Buffer> savedSkySlot;
 bool skyBound{};
+ComPtr<ID3D10Buffer> wakeConstants;
+wake::Trail wakeTrail;
+// The wake source last logged, and when. Changes are logged at most once per kWakeLogGap.
+constexpr ULONGLONG kWakeLogGap = 2000;
+wake::Source loggedWakeSource{};
+const void* loggedWakeId{};
+ULONGLONG wakeLogTime{};
+bool loggedWakeStart{};
 UINT depthWidth{}, depthHeight{};
 // True from setting the linear depth shader until its R32_FLOAT target is seen. The pass after it downsamples into a
 // half size R32_FLOAT target, often bound before that pass sets its own shader.
@@ -250,6 +259,66 @@ void BindOcclusion(ID3D10Device* device)
     }
 }
 
+const char* WakeName(wake::Source source)
+{
+    switch (source)
+    {
+    case wake::Source::Swimmer:
+        return "Rico in the water";
+    case wake::Source::Boat:
+        return "Rico's boat";
+    case wake::Source::Vehicle:
+        return "Rico's vehicle in the water";
+    default:
+        return "nothing";
+    }
+}
+
+/// <summary>Records the wake source and binds the trail for the enhanced water shader.</summary>
+void BindWake(ID3D10Device* device)
+{
+    if (!wakeConstants)
+    {
+        const D3D10_BUFFER_DESC desc{sizeof(wake::Constants), D3D10_USAGE_DYNAMIC, D3D10_BIND_CONSTANT_BUFFER,
+            D3D10_CPU_ACCESS_WRITE, 0};
+        if (FAILED(device->CreateBuffer(&desc, nullptr, &wakeConstants)))
+        {
+            Write("Could not create the wake constants. Water draws without wakes.");
+            return;
+        }
+    }
+    const ULONGLONG now = GetTickCount64();
+    const double time = static_cast<double>(now) / 1000.0;
+    const auto reading = wake::ReadSource(gameImage);
+    const bool active = reading.source != wake::Source::None;
+    wakeTrail.Update(time, active, reading.position[0], reading.position[2], wake::HalfWidth(reading.source));
+    if ((reading.source != loggedWakeSource || reading.id != loggedWakeId || !loggedWakeStart) &&
+        now - wakeLogTime >= kWakeLogGap)
+    {
+        loggedWakeStart = true;
+        loggedWakeSource = reading.source;
+        loggedWakeId = reading.id;
+        wakeLogTime = now;
+        char line[160];
+        std::snprintf(line, sizeof(line), active ? "Wake tracking %s at %.1f, %.1f, %.1f." : "Wake tracking %s.",
+            WakeName(reading.source), reading.position[0], reading.position[1], reading.position[2]);
+        Write(line);
+    }
+    wake::Constants constants;
+    wakeTrail.Fill(time, constants);
+    void* data{};
+    if (SUCCEEDED(wakeConstants->Map(D3D10_MAP_WRITE_DISCARD, 0, &data)))
+    {
+        std::memcpy(data, &constants, sizeof(constants));
+        wakeConstants->Unmap();
+    }
+    savedSkySlot.Reset();
+    device->PSGetConstantBuffers(kSkySlot, 1, &savedSkySlot);
+    ID3D10Buffer* buffer = wakeConstants.Get();
+    device->PSSetConstantBuffers(kSkySlot, 1, &buffer);
+    skyBound = true;
+}
+
 /// <summary>Returns the enhanced sky pixel shader in place of any pixel shader drawn with the enhanced sky vertex shader.</summary>
 ID3D10PixelShader* SkyPixel(ID3D10PixelShader* shader)
 {
@@ -304,8 +373,11 @@ void STDMETHODCALLTYPE PSSetShader(ID3D10Device* device, ID3D10PixelShader* shad
         BindSky(device);
     else if (shader == occlusionPs)
         BindOcclusion(device);
-    else if (shader == waterPs && !loggedWater)
+    else if (shader == waterPs)
     {
+        BindWake(device);
+        if (loggedWater)
+            return;
         const ULONGLONG now = GetTickCount64();
         if (!waterCountStart)
             waterCountStart = now;

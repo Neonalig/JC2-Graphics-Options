@@ -2,6 +2,7 @@
 #include "../src/Device.cpp"
 #include "../src/Scene.cpp"
 #include "../src/World.cpp"
+#include "../src/Wake.cpp"
 #include "../src/Shaders.cpp"
 #include <cmath>
 #include <cstdio>
@@ -345,6 +346,44 @@ int CloudCoverageOnWarp(const char* dump)
     if (share[1][1] >= share[2][1] || share[2][1] >= share[3][1] || share[2][2] < 0.6f || none > 0.02f)
         return 45;
     return 0;
+}
+
+// A source moving at 8 m/s leaves a trail of timed samples; a stationary one leaves no speed, and one out of the water
+// ages out.
+int WakeTrail()
+{
+    using namespace graphics::wake;
+    Trail moving;
+    for (int frame = 0; frame <= 240; ++frame)
+    {
+        const double time = frame / 60.0;
+        moving.Update(time, true, 100.0f + 8.0f * static_cast<float>(time), 50.0f, 1.6f);
+    }
+    Constants constants;
+    moving.Fill(4.0, constants);
+    const float count = constants.terms[0];
+    const float tail = constants.trail[static_cast<int>(count) - 1][2];
+    std::printf("Wake trail: %.0f samples, newest at %.1f m going %.2f m/s, oldest %.2f s old, reach %.0f m.\n", count,
+        constants.trail[0][0], constants.trail[0][3], tail, constants.terms[2]);
+    if (count < 12 || std::fabs(constants.trail[0][0] - 132.0f) > 0.01f || std::fabs(constants.trail[1][3] - 8.0f) > 0.1f ||
+        tail > constants.terms[3] || constants.terms[1] != 1.6f || constants.terms[2] < 30.0f)
+        return 50;
+    Trail still;
+    for (int frame = 0; frame <= 240; ++frame)
+        still.Update(frame / 60.0, true, 100.0f, 50.0f, 1.6f);
+    still.Fill(4.0, constants);
+    for (int i = 0; i < static_cast<int>(constants.terms[0]); ++i)
+        if (constants.trail[i][3] != 0.0f)
+            return 51;
+    moving.Update(4.1, false, 0.0f, 0.0f, 0.0f);
+    moving.Fill(20.0, constants);
+    if (constants.terms[0] != 0.0f)
+        return 52;
+    // A teleport restarts the trail.
+    moving.Update(30.0, true, 0.0f, 0.0f, 1.6f);
+    moving.Update(30.3, true, 5000.0f, 0.0f, 1.6f);
+    moving.Fill(30.3, constants);
+    return constants.terms[0] == 0.0f ? 0 : 53;
 }
 
 // Bounce light brightens the nearest ground with the colour around it and leaves the sky alone.
@@ -904,6 +943,8 @@ int main(int argc, char** argv)
     if (const int result = HorizonOnWarp(argc > 1 ? argv[1] : nullptr))
         return result;
     if (const int result = BounceOnWarp(argc > 1 ? argv[1] : nullptr))
+        return result;
+    if (const int result = WakeTrail())
         return result;
     return AtmosphereOnWarp(argc > 1 ? argv[1] : nullptr);
 }

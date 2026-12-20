@@ -574,6 +574,54 @@ int WaterDepthColour(const std::vector<float>& globals, const std::vector<float>
     return greener && deep[2] > deep[0] ? 0 : 1;
 }
 
+// A boat moving along x at 8 m/s leaves foam on its centreline and along a Kelvin arm behind it, and none well to the
+// side or ahead. A stationary one changes nothing.
+int WaterWake(const std::vector<float>& globals, const std::vector<float>& material, const std::vector<float>& waves)
+{
+    const auto water = Compile(graphics::sources::kWater, "main", "ps_4_0", {{"WATER", "1"}});
+    const std::vector<Attribute> attributes{{"TEXCOORD", 0, {}, {}}, {"TEXCOORD", 1, {}, {}}, {"TEXCOORD", 2, {}, {}},
+        {"TEXCOORD", 3, {}, {}}, {"TEXCOORD", 4, {}, {}}, {"TEXCOORD", 5, {}, {}}};
+    const float raw = (1.0f / 60.0f - 2e-5f) / 2.0f;
+    std::vector<std::pair<UINT, ComPtr<ID3D10ShaderResourceView>>> textures{{1u, ConstantTexture(0.3f, 0.35f, 0.4f)},
+        {2u, ConstantTexture(0.5f, 0.5f, 0.5f)}, {5u, ConstantTexture(0.1f, 0.2f, 0.25f)},
+        {6u, ConstantTexture(0.5f, 0.5f, 0.5f)}, {7u, ConstantTexture(raw, raw, raw)},
+        {9u, ConstantTexture(0.0f, 0.0f, 0.0f)}, {10u, ConstantTexture(0.0f, 0.0f, 0.0f)},
+        {11u, ConstantTexture(0.0f, 0.0f, 0.0f)}};
+    // Centreline, Kelvin arm 1.25 s back, far to the side, ahead.
+    const float points[][2]{{-10.0f, 0.0f}, {-10.0f, 5.1f}, {-10.0f, 30.0f}, {12.0f, 0.0f}};
+    std::vector<float> inputs;
+    for (const auto& point : points)
+        inputs.insert(inputs.end(), {5, 5, 0, 0, 0, 30, -20, 0, point[0], point[1], 0, 0, 1, 0.1f, 0, 0, 0, 0.6f, 0.8f, 30,
+            250, 250, 300, 0});
+    const auto shade = [&](float speed) {
+        std::vector<float> wake;
+        for (int i = 0; i < 16; ++i)
+            wake.insert(wake.end(), {-2.0f * i * (speed > 0.0f ? 1.0f : 0.0f), 0.0f, 0.25f * i, speed});
+        wake.insert(wake.end(), {16, 1.6f, 60, 4});
+        return Shade(water.Get(), attributes, inputs,
+            {{0, Constants(globals)}, {1, Constants(material)}, {2, Constants(waves)}, {5, Constants(wake)}}, textures);
+    };
+    const auto none = Shade(water.Get(), attributes, inputs,
+        {{0, Constants(globals)}, {1, Constants(material)}, {2, Constants(waves)}, {5, Constants(std::vector<float>(68))}},
+        textures);
+    const auto moving = shade(8.0f), still = shade(0.0f);
+    if (none.size() < 16 || moving.size() < 16 || still.size() < 16)
+        return 1;
+    float gain[4]{}, stillChange = 0.0f;
+    for (int i = 0; i < 4; ++i)
+    {
+        const auto luma = [&](const std::vector<float>& out) {
+            return 0.2126f * out[i * 4] + 0.7152f * out[i * 4 + 1] + 0.0722f * out[i * 4 + 2];
+        };
+        gain[i] = luma(moving) - luma(none);
+        stillChange = std::max(stillChange, std::fabs(luma(still) - luma(none)));
+    }
+    std::printf("  Wake brightens the centreline by %.3f, the arm by %.3f, the side by %.4f and ahead by %.4f; "
+        "a stationary source by %.4f.\n", gain[0], gain[1], gain[2], gain[3], stillChange);
+    return gain[0] > 0.1f && gain[1] > 0.05f && std::fabs(gain[2]) < 1e-4f && std::fabs(gain[3]) < 1e-4f &&
+        stillChange < 1e-4f ? 0 : 1;
+}
+
 // Enhanced water keeps visible wave detail 800 m away, where the stock waves have faded to a flat sheet.
 int WaterDistance(const std::vector<float>& globals, const std::vector<float>& material, const std::vector<float>& waves)
 {
@@ -793,6 +841,7 @@ int main(int argc, char** argv)
     failures += SkyTint("1") + SkyTint("2");
     failures += WaterDistance(globals, material, waves);
     failures += WaterDepthColour(globals, material, waves);
+    failures += WaterWake(globals, material, waves);
     std::printf(failures ? "Parity failed.\n" : "Every translation matches the game's shaders.\n");
     return failures ? 1 : 0;
 }
