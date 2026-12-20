@@ -1,5 +1,5 @@
 // Renders the enhanced water and precipitation over synthetic terrain on WARP and checks the properties a player sees:
-// waves taller offshore than near the shore, foam on the waterline, rivers flowing along their channel. With an output
+// waves taller offshore than near the shore, foam on the waterline, calm rivers, water that stays put as the camera walks. With an output
 // folder argument, also writes the images.
 #include "../src/Plugin.cpp"
 #include "../src/Device.cpp"
@@ -957,6 +957,33 @@ Shot RiverNight()
     return setting;
 }
 
+// Centre line of the estuary's winding channel.
+float EstuaryMiddle(float z)
+{
+    return 30.0f * std::sin(z * 0.004f);
+}
+
+// A sea-level estuary 150 m wide and 6 m deep between hills, at dusk, from 13 m up on its west bank like a player on
+// foot.
+Shot Estuary()
+{
+    auto setting = RiverDusk();
+    setting.name = "estuary";
+    setting.camera = {-95, 213, 2300};
+    setting.forward = {0.55f, -0.22f, 1};
+    setting.height = [](float x, float z) {
+        const float across = std::fabs(x - EstuaryMiddle(z));
+        const float bank = std::clamp((across - 60.0f) / 25.0f, 0.0f, 1.0f);
+        const float hill = std::clamp((across - 110.0f) / 120.0f, 0.0f, 1.0f);
+        return 194.0f + 10.0f * bank * bank * (3.0f - 2.0f * bank) + 55.0f * hill * hill * (3.0f - 2.0f * hill) +
+            Noise(x, z) * (0.3f + bank + 6.0f * hill);
+    };
+    setting.centreX = 0;
+    setting.centreZ = 2600;
+    setting.extent = 1500;
+    return setting;
+}
+
 // Close over the water in heavy rain.
 Shot Rain()
 {
@@ -1046,37 +1073,88 @@ int FoamAtWaterline(const char* folder)
     return edges > 200 && foamy >= edges * 0.65 ? 0 : 1;
 }
 
-/// <summary>River vertices flow along the channel, away from the map's middle; open sea has no channel.</summary>
-int RiverFlows()
+/// <summary>A shallow river holds most of the swell back; open sea keeps it.</summary>
+int RiverCalm()
 {
     auto setting = River();
     auto frame = Prepare(setting);
-    std::vector<float> points{-0.0f + 12.0f * std::sin(2640 * 0.006f), 2640.0f, 12.0f * std::sin(2700 * 0.006f), 2700.0f};
+    std::vector<float> points{12.0f * std::sin(2640 * 0.006f), 2640.0f, 12.0f * std::sin(2700 * 0.006f), 2700.0f};
     const auto river = WaterVertices(frame, points);
     auto sea = Shore();
     auto seaFrame = Prepare(sea);
-    const auto open = WaterVertices(seaFrame, {0.0f, 60.0f});
+    const auto open = WaterVertices(seaFrame, {-30.0f, 30.0f});
     if (river.size() < 24 || open.size() < 12)
         return 1;
-    bool along = true;
+    bool calm = true;
     for (int i = 0; i < 2; ++i)
     {
         const float* r = &river[i * 12 + 4];
-        const float channel = std::sqrt(r[0] * r[0] + r[1] * r[1]);
-        std::printf("  River point %d: flow %.2f, %.2f with channel share %.2f over %.1f m of water.\n", i, r[0] / channel,
-            r[1] / channel, channel, r[3]);
-        along &= channel > 0.5f && r[1] / channel > 0.9f;
+        std::printf("  River point %d: swell held back %.2f over %.1f m of water.\n", i, r[2], r[3]);
+        calm &= r[2] > 0.5f;
     }
-    const float seaChannel = std::sqrt(open[4] * open[4] + open[5] * open[5]);
-    std::printf("  Open sea channel share %.2f.\n", seaChannel);
-    return along && seaChannel < 0.1f ? 0 : 1;
+    std::printf("  Open sea: swell held back %.2f over %.1f m of water.\n", open[6], open[7]);
+    return calm && open[6] < 0.3f ? 0 : 1;
 }
-
 void ShowcaseLog(const char* message)
 {
     std::printf("  %s\n", message);
 }
 
+/// <summary>Walking along the estuary bank at one instant, the water at fixed world points keeps its height, depth
+/// and swell share. Writes the frames drawn through the draw hook.</summary>
+/// <remarks>Six camera positions 30 m apart at the same clock. Points sit across the channel 150 to 450 m ahead of
+/// the first position; only points well inside the screen in every frame count, since the depth is read from the
+/// screen.</remarks>
+int EstuaryWalk(const char* folder)
+{
+    auto setting = Estuary();
+    std::vector<float> points;
+    for (float z = 2450.0f; z <= 2750.0f; z += 75.0f)
+        for (float offset : {-55.0f, -25.0f, 0.0f, 25.0f, 55.0f})
+            points.insert(points.end(), {EstuaryMiddle(z) + offset, z});
+    const size_t count = points.size() / 2;
+    std::vector<std::vector<float>> seen;
+    std::vector<bool> inside(count, true);
+    for (int step = 0; step < 6; ++step)
+    {
+        setting.camera.z = 2300.0f + 30.0f * step;
+        setting.camera.x = EstuaryMiddle(setting.camera.z) - 95.0f;
+        auto frame = Prepare(setting);
+        seen.push_back(WaterVertices(frame, points));
+        if (seen.back().size() < count * 12)
+            return 1;
+        for (size_t p = 0; p < count; ++p)
+        {
+            float clip[4];
+            for (int i = 0; i < 4; ++i)
+                clip[i] = points[p * 2] * frame.camera.rows[0][i] + kWater * frame.camera.rows[1][i] +
+                    points[p * 2 + 1] * frame.camera.rows[2][i] + frame.camera.rows[3][i];
+            inside[p] = inside[p] && clip[3] > 0.0f && std::fabs(clip[0] / clip[3]) < 0.75f && std::fabs(clip[1] / clip[3]) < 0.75f;
+        }
+        if (folder)
+            WriteImage(std::string(folder) + "/water-estuary-walk-" + std::to_string(step) + ".bmp",
+                DrawWater(setting, frame, false, true));
+    }
+    float height = 0, depth = 0, still = 0;
+    int used = 0;
+    for (size_t p = 0; p < count; ++p)
+    {
+        if (!inside[p])
+            continue;
+        ++used;
+        for (size_t f = 1; f < seen.size(); ++f)
+        {
+            const float* a = &seen[0][p * 12];
+            const float* b = &seen[f][p * 12];
+            height = std::max(height, std::fabs(a[1] - b[1]));
+            depth = std::max(depth, std::fabs(a[7] - b[7]));
+            still = std::max(still, std::fabs(a[6] - b[6]));
+        }
+    }
+    std::printf("  Estuary walk over %d points: the wave height moves %.3f m, the water depth %.2f m and the swell held "
+        "back %.2f as the camera walks.\n", used, height, depth, still);
+    return used >= 10 && height < 0.02f && depth < 1.5f && still < 0.15f ? 0 : 1;
+}
 /// <summary>Draws the scene filters over a rendered shot and returns the image.</summary>
 /// <remarks>With keep, the filters' resources and their sky history carry over to the next call.</remarks>
 std::vector<float> DrawScene(const Shot& setting, Frame& frame, const graphics::SceneFilters& chosen, bool keep = false)
@@ -1422,7 +1500,8 @@ int main(int argc, char** argv)
     int failures = 0;
     failures += OffshoreTaller();
     failures += FoamAtWaterline(folder);
-    failures += RiverFlows();
+    failures += RiverCalm();
+    failures += EstuaryWalk(folder);
     for (const auto& setting : {RiverDusk(), RiverNight()})
         failures += RenderGameWater(setting, folder);
     for (const auto& setting : {Calm(), Storm(), River(), Rain(), Shallows()})
