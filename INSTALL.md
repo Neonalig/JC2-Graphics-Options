@@ -23,14 +23,16 @@ The mod passes the choices to JC2 as launch options at startup, the same way Ste
 | Shadow Resolution | `/shadowres`. Very High also sets the cascade size to 2560 in game code |
 | Point Light Specular | `/plspec` |
 | Post Effects | `/posteffects` |
-| Soft Light Glow | None. Replaces the light glow shader with one that fades against the scene depth |
+| Soft Light Glow | None. Replaces the light glow shaders with ones that fade against the scene depth |
 | Anisotropic Filter | `/aniso` |
 | Texture Shimmer Reduction | None. Adds a mip bias to every mipmapped texture sampler |
 | Sharpening | None. Draws a CAS pass over the 3D scene before the HUD |
 | Post Anti-Aliasing | None. Draws FXAA over the 3D scene before the HUD |
 | Height Fog | None. Draws height fog over the 3D scene before the HUD |
 | Sun Shafts | None. Draws sun rays over the 3D scene before the HUD |
-| Volumetric Clouds | None. Draws a cloud layer over the 3D scene before the HUD |
+| Volumetric Clouds | None. Draws a cloud layer over the 3D scene before the HUD and hides the flat cloud layers |
+| Water | None. Replaces the sea surface shader |
+| Sky | None. Replaces the sky gradient shaders |
 | Texture Mips | None. Asset Composition rebuilds every texture with a short mip chain from the game archives, or from a loose texture mod over it |
 | Quality Preset | None. Sets the shadow, texture, anti-aliasing and atmosphere rows together |
 | Render Scale | None. Asset Composition renders the 3D scene at 50% to 200% of the window and scales it to fit |
@@ -83,4 +85,10 @@ V-Sync, Film Grain, Screen Edge Fade, Ambient Occlusion, HBAO, Shadow Resolution
 40. Shadow Distance 200% with Shadow Resolution Very High: distant shadows should reach further and keep their edges.
 41. Quality Preset: pick Recommended. Shadows, filtering, mips, anti-aliasing, fog, shafts and clouds rows should change. Change Height Fog and check the preset shows Custom. Pick Vanilla and check the game looks stock after restarting.
 42. With the Enhanced Edition road textures deployed and Texture Mips Fade Detail, check `JC2AssetComposition.log` has "base_atlas_dif.dds mip chain rebuilt from a loose asset" and the roads keep the Enhanced Edition look up close.
-43. Soft Light Glow: Soft. Check the log has "Shader swaps installed: soft light glow fades over 50% of each glow's radius.", "Found the linear depth shader.", "Replaced the light glow vertex shader", "Replaced light glow shader" and, once in the world, "Soft light glow reads WxH scene depth" once at the render size, repeated only after a resolution change. Report any "draws at another size" line. Stand near red alarm lights and lamps on walls: the glow should keep the size and brightness it has with Off and fade out where it meets the wall and ledge instead of ending in a hard line. Try Softer: the fade should be wider, the brightness the same. Check glows in water reflections, through windows and at a distance still show, and report any glow that vanishes or flickers.
+43. Soft Light Glow: Soft. Check the log has "Shader swaps installed: soft light glow fades over 50% of each glow's radius", "Found the linear depth shader.", "Replaced the soft light glow vertex shader." and "Replaced the soft light glow shader." and, once in the world, "Soft light glow reads WxH scene depth" once at the render size, repeated only after a resolution change. Report any "draws at another size" line. Stand near red alarm lights and lamps on walls: the glow should keep the size and brightness it has with Off and fade out where it meets the wall and ledge instead of ending in a hard line. Try Softer: the fade should be wider, the brightness the same. Check glows in water reflections, through windows and at a distance still show, and report any glow that vanishes or flickers.
+44. Water: Enhanced. Check the log has "water 1" in the "Shader swaps installed" line and "Replaced the water shader." once. At a beach in daylight the shallows should show the sand through clear, blue-green water that darkens with depth, a foam band should follow the shoreline, and the sun should leave a sharp glint. Compare with Vanilla at the same spot. Report flicker at the shore, foam floating away from the shore, black or white water, and any change under water or on lakes and rivers far away.
+45. Water: Enhanced + Reflections. Near a boat, a pier or a cliff the water should reflect them at shallow viewing angles. Pan the camera: reflections should fade out at the screen edges rather than cut. Report the frame rate against Enhanced.
+46. Sky: Enhanced. Check the log has "sky 1", "Replaced the sky shader.", "Replaced the sky vertex shader." and, once in the world, "The sky reads the sun at x, y, z" with y above 0 by day. The sky near the sun should be brighter and paler and the opposite horizon deeper blue. At sunrise and sunset the horizon under the sun should turn warmer. Check the sun, moon and stars still show and night looks as Vanilla. Then try Physical and report how its colours compare.
+47. Volumetric Clouds: Default. Check the log has "flat cloud layers hidden", "Replaced the soft cloud layer shader." and "Replaced the cirrus cloud layer shader.". Only the volumetric clouds should show in the sky, whiter and softer than in 0.9. Report any flat clouds left, clouds that look grey or dark against the sky, and how they compare with the game's own clouds with the setting Off.
+48. Quality Preset: Recommended should also set Water Enhanced and Sky Enhanced; Extreme sets Water Enhanced + Reflections.
+49. With a weather mod that uses the atmosphere interface, check the log has "Another mod set the atmosphere" once with its values, and that fog, cloud coverage and sky haze follow the weather.

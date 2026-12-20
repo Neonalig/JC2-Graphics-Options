@@ -80,6 +80,9 @@ ID3D10PixelShader* depthPs{};
 ID3D10Resource* depthTexture{};
 ComPtr<ID3D10ShaderResourceView> depthView;
 ComPtr<ID3D10Buffer> skyConstants;
+// The game's own buffer in the sky slot, put back when the next pixel shader is set.
+ComPtr<ID3D10Buffer> savedSkySlot;
+bool skyBound{};
 UINT depthWidth{}, depthHeight{};
 // True from setting the linear depth shader until its R32_FLOAT target is seen. The pass after it downsamples into a
 // half size R32_FLOAT target, often bound before that pass sets its own shader.
@@ -167,8 +170,11 @@ void BindSky(ID3D10Device* device)
         std::memcpy(data, values, sizeof(values));
         skyConstants->Unmap();
     }
+    savedSkySlot.Reset();
+    device->PSGetConstantBuffers(kSkySlot, 1, &savedSkySlot);
     ID3D10Buffer* buffer = skyConstants.Get();
     device->PSSetConstantBuffers(kSkySlot, 1, &buffer);
+    skyBound = true;
     if (!loggedSky)
     {
         loggedSky = true;
@@ -183,6 +189,13 @@ void STDMETHODCALLTYPE PSSetShader(ID3D10Device* device, ID3D10PixelShader* shad
 {
     psSetShader(device, shader);
     awaitingDepth = false;
+    if (skyBound && shader != skyPs)
+    {
+        ID3D10Buffer* saved = savedSkySlot.Get();
+        device->PSSetConstantBuffers(kSkySlot, 1, &saved);
+        savedSkySlot.Reset();
+        skyBound = false;
+    }
     if (!shader)
         return;
     if (shader == depthPs)

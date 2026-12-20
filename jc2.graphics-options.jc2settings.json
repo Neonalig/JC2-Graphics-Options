@@ -1,5 +1,5 @@
 {
-  "version": 1,
+  "version": "0.10.0",
   "id": "jc2.graphics-options",
   "name": "Graphics Options",
   "asi": "JC2GraphicsOptions.asi",
@@ -12,7 +12,7 @@
       "default": "0",
       "group": "Display",
       "apply": "restart",
-      "description": "Sets shadows, texture filtering, anti-aliasing, light glow and atmosphere together. Changing one of them shows Custom.",
+      "description": "Sets shadows, texture filtering, anti-aliasing, light glow, water, sky and atmosphere together. Changing one of them shows Custom.",
       "choices": [
         {
           "value": "0",
@@ -30,14 +30,16 @@
             "HeightFog": "0",
             "SunShafts": "0",
             "VolumetricClouds": "0",
-            "SoftLightGlow": "0"
+            "SoftLightGlow": "0",
+            "Water": "0",
+            "Sky": "0"
           }
         },
         {
           "value": "1",
           "label": "Recommended",
           "chip": "Recommended",
-          "description": "Sharper shadows and textures, FXAA, soft light glow, fog, sun shafts and clouds.",
+          "description": "Sharper shadows and textures, FXAA, soft light glow, enhanced water and sky, fog, sun shafts and clouds.",
           "sets": {
             "ShadowDistance": "100",
             "ShadowResolution": "2",
@@ -49,13 +51,15 @@
             "HeightFog": "2",
             "SunShafts": "2",
             "VolumetricClouds": "2",
-            "SoftLightGlow": "1"
+            "SoftLightGlow": "1",
+            "Water": "1",
+            "Sky": "1"
           }
         },
         {
           "value": "2",
           "label": "Extreme",
-          "description": "Recommended with double shadow distance and heavier sun shafts and clouds.",
+          "description": "Recommended with double shadow distance, water reflections and heavier sun shafts and clouds.",
           "sets": {
             "ShadowDistance": "200",
             "ShadowResolution": "2",
@@ -67,7 +71,9 @@
             "HeightFog": "2",
             "SunShafts": "3",
             "VolumetricClouds": "3",
-            "SoftLightGlow": "2"
+            "SoftLightGlow": "2",
+            "Water": "2",
+            "Sky": "1"
           }
         },
         {
@@ -831,18 +837,72 @@
       ]
     },
     {
+      "key": "Water",
+      "label": "Water",
+      "default": "0",
+      "group": "Atmosphere",
+      "apply": "restart",
+      "description": "Clearer shallows that tint with depth, foam along shores, sharper sun glints and stronger reflections at grazing angles.",
+      "choices": [
+        {
+          "value": "0",
+          "label": "Vanilla",
+          "chip": "Vanilla",
+          "description": "The game's own water."
+        },
+        {
+          "value": "1",
+          "label": "Enhanced",
+          "chip": "Recommended",
+          "description": "Depth colour, shore foam and sharper glints."
+        },
+        {
+          "value": "2",
+          "label": "Enhanced + Reflections",
+          "description": "Enhanced, with screen-space reflections of the land and boats."
+        }
+      ]
+    },
+    {
+      "key": "Sky",
+      "label": "Sky",
+      "default": "0",
+      "group": "Atmosphere",
+      "apply": "restart",
+      "description": "Adds sunlight scattering to the sky: a brighter glow around the sun and warmer horizons at sunrise and sunset. The sun, moon and stars stay.",
+      "choices": [
+        {
+          "value": "0",
+          "label": "Vanilla",
+          "chip": "Vanilla",
+          "description": "The game's own sky."
+        },
+        {
+          "value": "1",
+          "label": "Enhanced",
+          "chip": "Recommended",
+          "description": "The game's sky colours, shaded by sunlight scattering."
+        },
+        {
+          "value": "2",
+          "label": "Physical",
+          "description": "Sky colours from sunlight scattering, at the game's brightness."
+        }
+      ]
+    },
+    {
       "key": "VolumetricClouds",
       "label": "Volumetric Clouds",
       "default": "0",
       "group": "Atmosphere",
       "apply": "restart",
-      "description": "A layer of 3D clouds between 1,500 and 2,700 m, lit by the sun and drifting with the wind. Coverage follows the weather, from broken in dry weather to overcast in rain. You can fly through it.",
+      "description": "A layer of 3D clouds between 1,500 and 2,700 m, lit by the sun and drifting with the wind. Coverage follows the weather, from broken in dry weather to overcast in rain. You can fly through it. Replaces the game's flat cloud layers.",
       "choices": [
         {
           "value": "0",
           "label": "Off",
           "chip": "Vanilla",
-          "description": "Only the game's own clouds."
+          "description": "The game's flat clouds."
         },
         {
           "value": "1",

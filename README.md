@@ -2,13 +2,36 @@
 
 ![Graphics Options](artwork/cover.png)
 
-Borderless window, render scale, HDR, frame rate limit, field of view, anisotropic filtering, texture shimmer reduction, sharpening, FXAA before the HUD, height fog, sun shafts, volumetric clouds, soft light glow, texture mips, quality presets, larger shadow maps, input smoothing, ambient occlusion and other display options from JC2's launch options, set in the in-game Mods menu.
+Borderless window, render scale, HDR, frame rate limit, field of view, anisotropic filtering, texture shimmer reduction, sharpening, FXAA before the HUD, height fog, sun shafts, volumetric clouds, enhanced water and sky, soft light glow, texture mips, quality presets, larger shadow maps, input smoothing, ambient occlusion and other display options from JC2's launch options, set in the in-game Mods menu.
 
 [Installation and testing](INSTALL.md)
 
 ## Build
 
 From the JC2 workspace, run `& './Vortex Extension/build-fomods.ps1' -Project 'Graphics Options'`. Packages go in `releases/`. Staging builds the Texture Mips deltas from the Steam installation, or from `JC2_GAME_PATH` when set.
+
+The Parity test reads `DX10_Shaders_F.shader_bundle` from the same game folder and checks on WARP that the HLSL in `src/ShaderSources.h` matches the game's water, sky and light glow shaders over random inputs. The game's shaders are never copied into the repository.
+
+## Atmosphere interface
+
+Other mods, such as a weather mod, can set the atmosphere at runtime. Include `include/GraphicsOptionsAtmosphere.h` and look the export up:
+
+```cpp
+auto set = reinterpret_cast<GraphicsOptionsSetAtmosphereFn>(
+    GetProcAddress(GetModuleHandleW(L"JC2GraphicsOptions.asi"), GRAPHICS_OPTIONS_SET_ATMOSPHERE));
+GraphicsOptionsAtmosphereV1 storm{sizeof(storm), 2.5f, {0.55f, 0.58f, 0.62f}, 0.6f, 0.95f, 2.0f};
+if (set)
+    set(&storm);
+```
+
+| Field | Effect | Stock |
+| --- | --- | --- |
+| `fogDensity` | Multiplies the Height Fog density, 0 to 10. | 1 |
+| `fogColor`, `fogColorWeight` | Tints the height fog and the volumetric cloud ambient, linear RGB 0 to 1, weight 0 to 1. | weight 0 |
+| `cloudCoverage` | Volumetric cloud base coverage, 0 to 1, before the Volumetric Clouds setting scales it. Negative follows the game's rain. | -1 |
+| `haze` | Multiplies the haze of the Enhanced and Physical Sky, 0 to 10. | 1 |
+
+`set(nullptr)` restores the stock values. The call is thread safe and returns 0 when `size` is wrong. Values only change features the player has turned on.
 
 ## Tools
 
