@@ -69,6 +69,10 @@ ID3D10Resource* depthTexture{};
 ComPtr<ID3D10ShaderResourceView> depthView;
 UINT depthWidth{}, depthHeight{};
 unsigned glowCount{};
+// True from setting the linear depth shader until its R32_FLOAT target is seen. The pass after it downsamples into a
+// half size R32_FLOAT target, often bound before that pass sets its own shader.
+bool awaitingDepth{};
+bool loggedMismatch{};
 
 void Write(const char* message)
 {
@@ -86,11 +90,11 @@ void CaptureDepth(ID3D10Device* device, ID3D10RenderTargetView* target)
 {
     if (!target)
         return;
-    // The linear depth shader's target is R32_FLOAT. Any other target is the next pass binding before its shader.
     D3D10_RENDER_TARGET_VIEW_DESC desc{};
     target->GetDesc(&desc);
     if (desc.Format != DXGI_FORMAT_R32_FLOAT)
         return;
+    awaitingDepth = false;
     ComPtr<ID3D10Resource> resource;
     target->GetResource(&resource);
     if (!resource || resource.Get() == depthTexture)
@@ -129,10 +133,12 @@ void STDMETHODCALLTYPE PSSetShader(ID3D10Device* device, ID3D10PixelShader* shad
 {
     psSetShader(device, shader);
     currentPs = shader;
+    awaitingDepth = false;
     if (!shader)
         return;
     if (shader == depthPs)
     {
+        awaitingDepth = true;
         ComPtr<ID3D10RenderTargetView> target;
         device->OMGetRenderTargets(1, &target, nullptr);
         CaptureDepth(device, target.Get());
@@ -145,6 +151,11 @@ void STDMETHODCALLTYPE PSSetShader(ID3D10Device* device, ID3D10PixelShader* shad
         ID3D10ShaderResourceView* view{};
         if (target && SameSize(target.Get()))
             view = depthView.Get();
+        else if (!loggedMismatch)
+        {
+            loggedMismatch = true;
+            Write("A light glow pass draws at another size than the scene depth and stays stock.");
+        }
         device->PSSetShaderResources(kDepthSlot, 1, &view);
     }
 }
@@ -153,7 +164,7 @@ void STDMETHODCALLTYPE OMSetRenderTargets(ID3D10Device* device, UINT count, ID3D
                                           ID3D10DepthStencilView* depth)
 {
     omSetRenderTargets(device, count, targets, depth);
-    if (currentPs && currentPs == depthPs && count && targets)
+    if (awaitingDepth && count && targets)
         CaptureDepth(device, targets[0]);
 }
 

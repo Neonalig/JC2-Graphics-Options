@@ -360,6 +360,17 @@ float DepthMain(float4 position : SV_Position) : SV_Target { return position.x <
     ID3D10RenderTargetView* view = depthTarget.Get();
     device->OMSetRenderTargets(1, &view, nullptr);
     device->Draw(3, 0);
+    // The game's next pass binds a half size R32_FLOAT target before setting its own shader.
+    ComPtr<ID3D10Texture2D> halfTexture;
+    ComPtr<ID3D10RenderTargetView> halfTarget;
+    D3D10_TEXTURE2D_DESC halfDesc{width / 2, height / 2, 1, 1, DXGI_FORMAT_R32_FLOAT, {1, 0}, D3D10_USAGE_DEFAULT,
+        D3D10_BIND_RENDER_TARGET | D3D10_BIND_SHADER_RESOURCE, 0, 0};
+    if (FAILED(device->CreateTexture2D(&halfDesc, nullptr, &halfTexture)) ||
+        FAILED(device->CreateRenderTargetView(halfTexture.Get(), nullptr, &halfTarget)))
+        return 64;
+    view = halfTarget.Get();
+    device->OMSetRenderTargets(1, &view, nullptr);
+    device->PSSetShader(nullptr);
 
     view = colourTarget.Get();
     device->OMSetRenderTargets(1, &view, nullptr);
