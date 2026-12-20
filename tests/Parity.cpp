@@ -1,3 +1,4 @@
+#include <array>
 // Proves the HLSL translations in ShaderSources.h match the game's own shaders. Each pair runs on WARP over thousands
 // of random inputs and the outputs are compared. The stock bytecode is read from the installed game's shader bundle.
 #include "../src/ShaderSources.h"
@@ -539,6 +540,33 @@ std::vector<float> Floats(std::initializer_list<float> values)
 {
     return values;
 }
+// Enhanced water over a sea bed 1 m down is greener than over one 40 m down, which is deep blue.
+int WaterDepthColour(const std::vector<float>& globals, const std::vector<float>& material, const std::vector<float>& waves)
+{
+    const auto water = Compile(graphics::sources::kWater, "main", "ps_4_0", {{"WATER", "1"}});
+    const std::vector<Attribute> attributes{{"TEXCOORD", 0, {}, {}}, {"TEXCOORD", 1, {}, {}}, {"TEXCOORD", 2, {}, {}},
+        {"TEXCOORD", 3, {}, {}}, {"TEXCOORD", 4, {}, {}}, {"TEXCOORD", 5, {}, {}}};
+    const auto shade = [&](float bed) {
+        // material[1] maps hardware depth d to 1 / (2 d + 2e-5): the surface is 30 m away.
+        const float raw = (1.0f / (30.0f + bed) - 2e-5f) / 2.0f;
+        std::vector<std::pair<UINT, ComPtr<ID3D10ShaderResourceView>>> textures{{1u, ConstantTexture(0.3f, 0.35f, 0.4f)},
+            {2u, ConstantTexture(0.5f, 0.5f, 0.5f)}, {5u, ConstantTexture(0.6f, 0.55f, 0.4f)},
+            {6u, ConstantTexture(0.0f, 0.0f, 0.0f)}, {7u, ConstantTexture(raw, raw, raw)},
+            {9u, ConstantTexture(0.0f, 0.0f, 0.0f)}, {10u, ConstantTexture(0.0f, 0.0f, 0.0f)},
+            {11u, ConstantTexture(0.0f, 0.0f, 0.0f)}};
+        const std::vector<float> inputs{5, 5, 0, 0, 0, 30, -20, 0, 5, 5, 0, 0, 1, 0.1f, 0, 0, 0, 0.6f, 0.8f, 30, 250, 250,
+            300, 0};
+        const auto out = Shade(water.Get(), attributes, inputs,
+            {{0, Constants(globals)}, {1, Constants(material)}, {2, Constants(waves)}}, textures);
+        return out.size() >= 3 ? std::array<float, 3>{out[0], out[1], out[2]} : std::array<float, 3>{};
+    };
+    const auto shallow = shade(1.0f), deep = shade(40.0f);
+    std::printf("  Water colour over a 1 m bed %.3f %.3f %.3f, over a 40 m bed %.3f %.3f %.3f.\n", shallow[0], shallow[1],
+        shallow[2], deep[0], deep[1], deep[2]);
+    const bool greener = shallow[1] / std::max(shallow[2], 1e-4f) > deep[1] / std::max(deep[2], 1e-4f);
+    return greener && deep[2] > deep[0] ? 0 : 1;
+}
+
 // Enhanced water keeps visible wave detail 800 m away, where the stock waves have faded to a flat sheet.
 int WaterDistance(const std::vector<float>& globals, const std::vector<float>& material, const std::vector<float>& waves)
 {
@@ -699,6 +727,7 @@ int main(int argc, char** argv)
     failures += SkyHorizon("1") + SkyHorizon("2");
     failures += SkyTint("1") + SkyTint("2");
     failures += WaterDistance(globals, material, waves);
+    failures += WaterDepthColour(globals, material, waves);
     std::printf(failures ? "Parity failed.\n" : "Every translation matches the game's shaders.\n");
     return failures ? 1 : 0;
 }

@@ -199,8 +199,11 @@ Output main(Surface input)
     // the filtering. Distance also roughens the surface for the fresnel and the sun.
     float distance = length(input.view.xy);
     float2 swell = waveNormals.Sample(waveSampler, input.uv * 0.37 + waves[0].zw * 0.11).xy * 0.6 +
-        waveNormals.Sample(waveSampler, input.uv * 0.13 - waves[0].zw * 0.07).xy * 0.4;
+        waveNormals.Sample(waveSampler, input.uv * 0.13 - waves[0].zw * 0.07).xy * 0.4 +
+        waveNormals.Sample(waveSampler, input.uv * 0.051 + waves[0].zw * 0.03).xy * 0.35;
     slope += swell * (1.0 - waveWeight / 0.8) * lerp(0.4, 1.0, saturate(distance / 1500.0));
+    // Steeper near waves so the surface reads as moving water, easing off with distance to avoid shimmer.
+    slope *= lerp(1.4, 1.0, saturate(distance / 400.0));
     float roughness = saturate(distance / 2000.0) * 0.6;
 #endif
     float3 normal = normalize(float3(slope, waves[0].x));
@@ -232,8 +235,13 @@ Output main(Surface input)
     float foamFloor = (thickness - 0.3) * 0.18;
 #if WATER >= 1
     // Red light is absorbed first, so deep water turns blue-green and shallow water shows the bed.
+    // The scattered colour runs from turquoise over sand to deep blue, at the brightness of the game's water colour.
     float3 transmit = exp2(-max(thickness, 0.0) * globals[14].w * float3(2.2, 1.0, 0.7));
-    float3 under = lit * transmit + globals[14].xyz * (1.0 - transmit);
+    float waterLuma = dot(globals[14].xyz, kLuma);
+    float3 shallow = float3(0.25, 1.1, 0.95) * waterLuma * 1.6;
+    float3 deep = float3(0.15, 0.6, 1.5) * waterLuma * 0.7;
+    float3 scatter = lerp(shallow, deep, saturate(thickness / 15.0));
+    float3 under = lit * transmit + scatter * (1.0 - transmit);
 #else
     float murk = max(1.0 - exp2(-(thickness * globals[14].w)), 0.0);
     float3 under = murk * (globals[14].xyz - lit) + lit;
@@ -295,7 +303,11 @@ Output main(Surface input)
     // A wider band of broken foam where the water meets the shore, rocks and hulls.
     float band = saturate(1.0 - belowSurface / 1.5) * saturate(belowSurface * 4.0);
     float breakup = foam.Sample(foamSampler, input.foamUv.xy * 0.37 + waves[0].zw * 0.5).y + foamTexel.y;
-    foamAmount = max(foamAmount, saturate((band * breakup - 0.55) * 2.0) * (1.0 - rim));
+    foamAmount = max(foamAmount, smoothstep(0.4, 1.2, band * breakup) * (1.0 - rim));
+    // Large, slowly drifting patches break the foam lines up, and foam thins to bubbles at its edges.
+    float patches = foam.Sample(foamSampler, input.foamUv.xy * 0.061 - waves[0].zw * 0.13).y;
+    foamAmount *= smoothstep(0.15, 0.75, patches) * 0.85;
+    foamAmount = smoothstep(0.0, 1.0, foamAmount);
 #endif
     float3 result = foamAmount * (foamColor - color) + color;
     result = (result - globals[13].xyz) * min(exp2(-input.foamUv.w), 1.0) + globals[13].xyz;
