@@ -59,6 +59,7 @@ Texture2D<float4> horizonColor : register(t2);
 Texture2D<float4> skyAverage : register(t3);
 Texture2D<float> shafts : register(t4);
 Texture2D<float4> clouds : register(t5);
+Texture2D<float4> bounceLight : register(t6);
 SamplerState linearClamp : register(s0);
 
 float4 SharpenMain(float4 position : SV_Position) : SV_Target
@@ -481,6 +482,33 @@ float4 CloudCompositeMain(float4 position : SV_Position) : SV_Target
     return total > 1e-4 ? sum / total : nearest;
 }
 
+// Bounce light. The gather pass writes a quarter-size copy of the lit scene with the sky left out, so its mips average
+// the light around each point; weight in alpha.
+float4 BounceGatherMain(float4 position : SV_Position) : SV_Target
+{
+    float2 uv = position.xy / passTerms.zw;
+    float ground = IsSky(DepthAt(uv)) ? 0.0 : 1.0;
+    return float4(image.SampleLevel(linearClamp, uv, 0).rgb * ground, ground);
+}
+
+// Lights each surface with the average colour of the surfaces within about 6 m, tinted by its own colour, fading out
+// by 300 m. passTerms.x holds the last mip and y the strength.
+float4 BounceMain(float4 position : SV_Position) : SV_Target
+{
+    float2 uv = position.xy / sizes.xy;
+    float depth = DepthAt(uv);
+    if (IsSky(depth))
+        discard;
+    float distance = length(ViewOffset(uv, depth));
+    float radius = 6.0 * projection.y * passTerms.w * 0.5 / max(distance, 1.0);
+    float level = clamp(log2(max(radius, 1.0)), 0.0, passTerms.x);
+    float4 around = bounceLight.SampleLevel(linearClamp, uv, level);
+    float3 light = around.rgb / max(around.a, 1e-3);
+    float3 albedo = image.Load(int3(position.xy, 0)).rgb;
+    float fade = 1.0 - smoothstep(80.0, 300.0, distance);
+    return float4(albedo * light * passTerms.y * fade, 0.0);
+}
+
 float4 ShaftCompositeMain(float4 position : SV_Position) : SV_Target
 {
     float2 uv = position.xy / sizes.xy;
@@ -502,7 +530,7 @@ struct Resources
     ComPtr<ID3D10Device> device;
     ComPtr<ID3D10VertexShader> vertex;
     ComPtr<ID3D10PixelShader> fxaa, sharpen, sky, history, fog, shaftMask, shaftBlur, shaftComposite, cloud,
-        cloudComposite;
+        cloudComposite, bounceGather, bounce;
     ComPtr<ID3D10RasterizerState> raster;
     ComPtr<ID3D10SamplerState> sampler;
     ComPtr<ID3D10BlendState> blend, add, over;
@@ -511,7 +539,8 @@ struct Resources
     ComPtr<ID3D10Texture2D> copy;
     ComPtr<ID3D10ShaderResourceView> view;
     D3D10_TEXTURE2D_DESC copyDesc{};
-    Target skyAverage, horizon[2], shafts[2], clouds;
+    Target skyAverage, horizon[2], shafts[2], clouds, bounceLight;
+    UINT bounceMips{};
     unsigned historyIndex{};
 };
 
@@ -638,6 +667,9 @@ bool Initialize(Resources& next, ID3D10Device* device)
         (filters.clouds > 0 && (!CreatePixel(device, "CloudMain", macros, &next.cloud) ||
                                 !CreatePixel(device, "CloudCompositeMain", macros, &next.cloudComposite) ||
                                 !CreateBlend(device, D3D10_BLEND_ONE, D3D10_BLEND_SRC_ALPHA, &next.over))) ||
+        (filters.bounce > 0 && (!CreatePixel(device, "BounceGatherMain", macros, &next.bounceGather) ||
+                                !CreatePixel(device, "BounceMain", macros, &next.bounce) ||
+                                (!next.add && !CreateBlend(device, D3D10_BLEND_ONE, D3D10_BLEND_ONE, &next.add)))) ||
         (filters.Atmosphere() && FAILED(device->CreateBuffer(&constants, nullptr, &next.constants))) ||
         FAILED(device->CreateRasterizerState(&raster, &next.raster)) ||
         FAILED(device->CreateSamplerState(&sampler, &next.sampler)) || FAILED(D3D10StateBlockMaskEnableAll(&mask)) ||
@@ -663,6 +695,7 @@ bool PrepareCopy(Resources& current, const D3D10_TEXTURE2D_DESC& back)
     for (auto& target : current.shafts)
         target = {};
     current.clouds = {};
+    current.bounceLight = {};
     desc = {};
     desc.Width = back.Width;
     desc.Height = back.Height;
@@ -683,7 +716,9 @@ bool PrepareCopy(Resources& current, const D3D10_TEXTURE2D_DESC& back)
                                !CreateTarget(current.device.Get(), halfWidth, halfHeight, DXGI_FORMAT_R16_FLOAT, false,
                                    current.shafts[1]))) ||
         (current.cloud && !CreateTarget(current.device.Get(), std::max(back.Width / 2, 1u), std::max(back.Height / 2, 1u),
-                              DXGI_FORMAT_R16G16B16A16_FLOAT, false, current.clouds)))
+                              DXGI_FORMAT_R16G16B16A16_FLOAT, false, current.clouds)) ||
+        (current.bounce && !CreateTarget(current.device.Get(), std::max(back.Width / 4, 1u), std::max(back.Height / 4, 1u),
+                               DXGI_FORMAT_R16G16B16A16_FLOAT, true, current.bounceLight)))
     {
         current.copy.Reset();
         current.view.Reset();
@@ -726,7 +761,7 @@ void SetConstants(Resources& current, const AtmosphereConstants& constants)
 void Pass(ID3D10Device* device, ID3D10PixelShader* shader, ID3D10RenderTargetView* target, UINT width, UINT height,
           ID3D10BlendState* blend, std::initializer_list<ID3D10ShaderResourceView*> inputs)
 {
-    ID3D10ShaderResourceView* views[6]{};
+    ID3D10ShaderResourceView* views[7]{};
     std::copy(inputs.begin(), inputs.end(), views);
     D3D10_VIEWPORT viewport{0, 0, width, height, 0.0f, 1.0f};
     device->OMSetRenderTargets(1, &target, nullptr);
@@ -735,7 +770,7 @@ void Pass(ID3D10Device* device, ID3D10PixelShader* shader, ID3D10RenderTargetVie
     device->PSSetShader(shader);
     device->PSSetShaderResources(0, static_cast<UINT>(std::size(views)), views);
     device->Draw(3, 0);
-    ID3D10ShaderResourceView* const none[6]{};
+    ID3D10ShaderResourceView* const none[7]{};
     device->PSSetShaderResources(0, static_cast<UINT>(std::size(none)), none);
 }
 
@@ -823,6 +858,23 @@ void DrawAtmosphere(Resources& current, const View& view, ID3D10RenderTargetView
     const auto buffer = current.constants.Get();
     device->PSSetConstantBuffers(0, 1, &buffer);
     const auto image = current.view.Get();
+    if (current.bounce)
+    {
+        // Bounce strength per setting.
+        constexpr float kBounce[] = {0.0f, 0.25f, 0.45f};
+        D3D10_TEXTURE2D_DESC bounceDesc{};
+        current.bounceLight.texture->GetDesc(&bounceDesc);
+        constants.pass[0] = static_cast<float>(bounceDesc.MipLevels - 1);
+        constants.pass[1] = kBounce[std::clamp(filters.bounce, 0, 2)];
+        constants.pass[2] = static_cast<float>(bounceDesc.Width);
+        constants.pass[3] = static_cast<float>(bounceDesc.Height);
+        SetConstants(current, constants);
+        Pass(device, current.bounceGather.Get(), current.bounceLight.target.Get(), bounceDesc.Width, bounceDesc.Height,
+            nullptr, {image, view.depth});
+        device->GenerateMips(current.bounceLight.view.Get());
+        Pass(device, current.bounce.Get(), back, backDesc.Width, backDesc.Height, current.add.Get(),
+            {image, view.depth, nullptr, nullptr, nullptr, nullptr, current.bounceLight.view.Get()});
+    }
     if (current.sky && view.origin[1] > kSeaLevel)
     {
         constants.pass[1] = 0.05f;

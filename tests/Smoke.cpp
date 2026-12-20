@@ -347,6 +347,32 @@ int CloudCoverageOnWarp(const char* dump)
     return 0;
 }
 
+// Bounce light brightens the nearest ground with the colour around it and leaves the sky alone.
+int BounceOnWarp(const char* dump)
+{
+    constexpr int width = 320, height = 180;
+    auto view = TestView(width, height);
+    view.origin[1] = graphics::kSeaLevel + 20.0f;
+    Image pixels, plain, bounced;
+    std::vector<float> depth;
+    TestScene(view, width, height, pixels, depth);
+    if (const int failure = RenderOnWarp({}, width, height, pixels, &depth, &view, plain))
+        return failure;
+    graphics::SceneFilters bounce{};
+    bounce.bounce = 2;
+    if (const int failure = RenderOnWarp(bounce, width, height, pixels, &depth, &view, bounced))
+        return failure;
+    if (dump)
+        WriteBitmap(std::string(dump) + "/bounce.bmp", width, height, bounced);
+    const auto at = [&](const Image& image, int x, int y) { return image[static_cast<size_t>(y) * width + x]; };
+    int nearGain = 0;
+    for (size_t i = 0; i < plain.size(); ++i)
+        nearGain = std::max(nearGain, Brightness(bounced[i]) - Brightness(plain[i]));
+    const bool skyKept = at(bounced, 20, 10) == at(plain, 20, 10);
+    std::printf("Bounce light: ground gains up to %d, sky %s.\n", nearGain, skyKept ? "unchanged" : "changed");
+    return nearGain > 3 && skyKept ? 0 : 49;
+}
+
 // From a hill 60 m above the sea, as in the tour's first capture, a pale horizon sky over a saturated blue sea shows a
 // band without the filters. With Height Fog the far sea meets the sky in one colour and the near sea stays blue.
 int HorizonOnWarp(const char* dump)
@@ -876,6 +902,8 @@ int main(int argc, char** argv)
     if (const int result = CloudCoverageOnWarp(argc > 1 ? argv[1] : nullptr))
         return result;
     if (const int result = HorizonOnWarp(argc > 1 ? argv[1] : nullptr))
+        return result;
+    if (const int result = BounceOnWarp(argc > 1 ? argv[1] : nullptr))
         return result;
     return AtmosphereOnWarp(argc > 1 ? argv[1] : nullptr);
 }

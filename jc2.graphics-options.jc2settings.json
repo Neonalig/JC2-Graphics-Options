@@ -1048,6 +1048,33 @@
       ]
     },
     {
+      "key": "BounceLight",
+      "label": "Bounce Light",
+      "default": "0",
+      "group": "Atmosphere",
+      "apply": "restart",
+      "description": "Lights surfaces with the colour of the surfaces around them, like sunlight bouncing off sand and grass.",
+      "choices": [
+        {
+          "value": "0",
+          "label": "Off",
+          "chip": "Vanilla",
+          "description": "No bounce light."
+        },
+        {
+          "value": "1",
+          "label": "Low",
+          "description": "A subtle colour bleed close to the camera."
+        },
+        {
+          "value": "2",
+          "label": "High",
+          "chip": "Experimental",
+          "description": "Stronger bounce light. May brighten shaded areas too much."
+        }
+      ]
+    },
+    {
       "key": "Logging",
       "label": "Diagnostic Logging",
       "description": "Record diagnostic information in the mod log.",

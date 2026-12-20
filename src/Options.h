@@ -53,6 +53,7 @@ struct Options
     int fog{};
     int sunShafts{};
     int clouds{};
+    int bounce{}; // Bounce light: 0 off, 1 Low, 2 High.
     int softGlow{}; // 0 off, 1 Soft, 2 Softer.
     int water{};    // 0 Vanilla, 1 Enhanced, 2 Enhanced with screen-space reflections.
     int sky{};      // 0 Vanilla, 1 Enhanced, 2 Physical.
@@ -102,6 +103,7 @@ inline Options Sanitized(Options options)
     options.fog = Within(options.fog, 0, 3, 0);
     options.sunShafts = Within(options.sunShafts, 0, 3, 0);
     options.clouds = Within(options.clouds, 0, 3, 0);
+    options.bounce = Within(options.bounce, 0, 2, 0);
     options.renderScale = Within(options.renderScale, 50, 200, 100);
     options.hdr = Within(options.hdr, 0, 2, 0);
     options.softGlow = Within(options.softGlow, 0, 2, 0);
