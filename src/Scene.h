@@ -131,7 +131,8 @@ AtmosphereConstants MakeAtmosphere(const View& view, const SceneFilters& filters
                                    float depthWidth, float depthHeight, float seconds = 0.0f,
                                    const AtmosphereOverride& weather = {});
 
-/// <summary>Fixes the cloud drift clock at a time in seconds, or restores the real clock when negative.</summary>
+/// <summary>Fixes the cloud drift and precipitation clock at a time in seconds, or restores the real clock when
+/// negative.</summary>
 void SetCloudClock(float seconds);
 
 /// <summary>Returns the view-space distance along the camera axis for a hardware depth value.</summary>

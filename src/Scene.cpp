@@ -702,12 +702,34 @@ Particle ParticleVertex(uint id : SV_VertexID)
     [branch]
     if (kind == kSplash)
     {
-        // A fresh spot on screen every life, kept where the ground faces up within 30 m.
+        // A fresh spot every life, fixed in the world for that life: a random point in a 60 m square that wraps around
+        // the camera, placed on the ground the scene depth shows there, and kept where the ground faces up within
+        // 30 m.
         float life = particleDrift.w / particleLook.z + seed.x;
         age = frac(life);
-        float2 uv = Random3(index, (uint)floor(life) * 7u + 5u).xy;
+        float2 pick = Random3(index, (uint)floor(life) * 7u + 5u).xy;
+        float2 ground = (frac(pick - cameraOrigin.xz / 60.0 + 0.5) - 0.5) * 60.0 + cameraOrigin.xz;
+        // The ground height under the spot, by bisection along the vertical through it: a point in front of the scene
+        // depth is in the air, one behind it is under the ground.
+        float low = cameraOrigin.y - 60.0, high = cameraOrigin.y + 2.0;
+        [unroll]
+        for (int step = 0; step < 12; ++step)
+        {
+            float middle = 0.5 * (low + high);
+            float4 at = ToClip(float3(ground.x, middle, ground.y));
+            float2 seen = at.xy / max(at.w, 1e-3) * float2(0.5, -0.5) + 0.5;
+            bool above = at.w < 0.3 || seen.y < 0.0 || (seen.y <= 1.0 && DepthAt(saturate(seen)) > at.w);
+            low = above ? low : middle;
+            high = above ? middle : high;
+        }
+        float3 surface = float3(ground.x, 0.5 * (low + high), ground.y);
+        float4 at = ToClip(surface);
+        float2 uv = at.xy / max(at.w, 1e-3) * float2(0.5, -0.5) + 0.5;
+        if (at.w < 0.3 || any(uv < 0.0) || any(uv > 1.0))
+            return Hidden();
         float depth = DepthAt(uv);
-        if (IsSky(depth) || depth > 30.0)
+        // Hidden behind something nearer, or off the end of the search.
+        if (IsSky(depth) || depth > 30.0 || abs(depth - at.w) > 0.05 * at.w + 0.3)
             return Hidden();
         float2 texel = 2.0 / sizes.zw;
         float3 here = ViewOffset(uv, depth);
@@ -717,7 +739,7 @@ Particle ParticleVertex(uint id : SV_VertexID)
             return Hidden();
         // A ring lying on the ground, spreading as it fades. Drawn in perspective, not as a capsule.
         float radius = size * (1.0 + 1.5 * seed.z);
-        float3 spot = cameraOrigin.xyz + here + float3(0.0, 0.02, 0.0);
+        float3 spot = surface + float3(0.0, 0.02, 0.0);
         float4 clip = ToClip(spot + float3(corner.x, 0.0, corner.y) * radius);
         float4 centreClip = ToClip(spot);
         if (centreClip.w < 0.3)
@@ -888,9 +910,9 @@ float4 SheetMain(float4 position : SV_Position) : SV_Target
         float3 c = light;
         if (particleBox.x > 0.0)
         {
-            // Streaks lean with the wind across the view: 9 m/s down against the wind around the cylinder.
+            // Streaks lie along their fall: 9 m/s down and the wind around the cylinder.
             float spacing = 0.009 * distance, cell = 30.0 * spacing;
-            float2 coord = float2(around - height * windAround / 9.0, height + particleLift.y + i * 3.1);
+            float2 coord = float2(around + height * windAround / 9.0, height + particleLift.y + i * 3.1);
             float column = floor(coord.x / spacing);
             float offset = Hash(float3(column, i, 1.0)), start = Hash(float3(column, i, 2.0));
             float x = (frac(coord.x / spacing) - 0.2 - 0.6 * offset) * spacing;
@@ -902,7 +924,7 @@ float4 SheetMain(float4 position : SV_Position) : SV_Target
         if (particleBox.y > 0.0)
         {
             float spacing = 0.03 * distance;
-            float2 coord = float2(around - height * windAround / 1.0, height + particleLift.z + i * 5.3) / spacing;
+            float2 coord = float2(around + height * windAround / 1.0, height + particleLift.z + i * 5.3) / spacing;
             float2 cellIndex = floor(coord);
             float2 at = float2(Hash(float3(cellIndex, i + 4.0)), Hash(float3(cellIndex, i + 8.0)));
             float r = length((frac(coord) - 0.2 - 0.6 * at) * spacing);
@@ -1284,7 +1306,7 @@ constexpr ParticleKind kKinds[] = {
     {"snowflakes", 22.0f, 18.0f, 0.2f, 0.4f, 1.0f, 0.8f, 0.012f, 0.9f, 0.006f, 0.35f, {0.95f, 0.97f, 1.0f}},
     {"dust motes", 12.0f, 8.0f, 0.1f, 3.0f, 0.3f, 1.0f, 0.0015f, 0.7f, 0.03f, 0.15f, {0.80f, 0.63f, 0.43f}},
     {"dust streaks", 25.0f, 4.0f, -0.3f, 0.05f, 0.1f, 1.25f, 0.02f, 0.1f, 0.18f, 0.4f, {0.80f, 0.63f, 0.43f}},
-    {"splashes", 0.0f, 0.0f, 0.0f, 700.0f, 0.0f, 0.0f, 0.06f, 0.45f, 0.2f, 0.0f, {1.0f, 1.0f, 1.0f}},
+    {"splashes", 0.0f, 0.0f, 0.0f, 4000.0f, 0.0f, 0.0f, 0.06f, 0.45f, 0.2f, 0.0f, {1.0f, 1.0f, 1.0f}},
 };
 constexpr float kSplash = 4.0f;
 // Sheet fall offsets wrap at this many metres, a few minutes of fall.
@@ -1332,7 +1354,7 @@ void DrawPrecipitation(Resources& current, const View& view, ID3D10RenderTargetV
     state.tick = now;
     std::copy(view.origin, view.origin + 3, state.origin);
     const float wind[2]{weather.windDirection[0] * weather.windSpeed, weather.windDirection[1] * weather.windSpeed};
-    const float clock = static_cast<float>(now % 256000ull) / 1000.0f;
+    const float clock = cloudClock >= 0.0f ? std::fmod(cloudClock, 256.0f) : static_cast<float>(now % 256000ull) / 1000.0f;
     for (size_t k = 0; k < std::size(kKinds); ++k)
     {
         const auto& kind = kKinds[k];
@@ -1341,8 +1363,9 @@ void DrawPrecipitation(Resources& current, const View& view, ID3D10RenderTargetV
         for (int i = 0; i < 3; ++i)
             state.drift[k][i] = extent[i] > 0.0 ? Wrapped(state.drift[k][i] + velocity[i] * seconds, extent[i]) : 0.0;
     }
-    state.sheets[0] = Wrapped(state.sheets[0] - kKinds[0].fall * seconds, kSheetPeriod);
-    state.sheets[1] = Wrapped(state.sheets[1] - kKinds[1].fall * seconds, kSheetPeriod);
+    // A sheet's pattern sits at height minus its offset, so a growing offset carries the streaks down.
+    state.sheets[0] = Wrapped(state.sheets[0] + kKinds[0].fall * seconds, kSheetPeriod);
+    state.sheets[1] = Wrapped(state.sheets[1] + kKinds[1].fall * seconds, kSheetPeriod);
     state.sheets[2] = Wrapped(state.sheets[2] + weather.windSpeed * seconds, kSheetPeriod);
     // Ground soaks through over about 45 s of heavy rain and dries over 3 minutes.
     state.wetness = std::clamp(state.wetness + seconds * (rain > 0.05f ? rain / 45.0f : -1.0f / 180.0f), 0.0f, 1.0f);
