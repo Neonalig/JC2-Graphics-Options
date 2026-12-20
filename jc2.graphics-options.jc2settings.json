@@ -33,14 +33,17 @@
             "SoftLightGlow": "0",
             "Water": "0",
             "Sky": "0",
-            "Precipitation": "0"
+            "Precipitation": "0",
+            "CloudShadows": "0",
+            "SkyAmbient": "0",
+            "WeatherGrade": "0"
           }
         },
         {
           "value": "1",
           "label": "Recommended",
           "chip": "Recommended",
-          "description": "Sharper shadows and textures, FXAA, soft light glow, enhanced water and sky, fog, sun shafts and clouds.",
+          "description": "Sharper shadows and textures, FXAA, soft light glow, enhanced water and sky, fog, sun shafts, clouds with shadows, sky ambient and a weather grade.",
           "sets": {
             "ShadowDistance": "100",
             "ShadowResolution": "2",
@@ -55,7 +58,10 @@
             "SoftLightGlow": "1",
             "Water": "1",
             "Sky": "1",
-            "Precipitation": "1"
+            "Precipitation": "1",
+            "CloudShadows": "1",
+            "SkyAmbient": "1",
+            "WeatherGrade": "1"
           }
         },
         {
@@ -76,7 +82,10 @@
             "SoftLightGlow": "2",
             "Water": "2",
             "Sky": "1",
-            "Precipitation": "1"
+            "Precipitation": "1",
+            "CloudShadows": "1",
+            "SkyAmbient": "1",
+            "WeatherGrade": "1"
           }
         },
         {
@@ -1071,6 +1080,72 @@
           "label": "High",
           "chip": "Experimental",
           "description": "Stronger bounce light. May brighten shaded areas too much."
+        }
+      ]
+    },
+    {
+      "key": "CloudShadows",
+      "label": "Cloud Shadows",
+      "default": "0",
+      "group": "Atmosphere",
+      "apply": "restart",
+      "description": "Volumetric Clouds cast moving shadows on the ground and the sea. Needs Volumetric Clouds.",
+      "choices": [
+        {
+          "value": "0",
+          "label": "Off",
+          "chip": "Vanilla",
+          "description": "No cloud shadows."
+        },
+        {
+          "value": "1",
+          "label": "On",
+          "chip": "Recommended",
+          "description": "Shadows that drift with the clouds and grow with the cloud cover."
+        }
+      ]
+    },
+    {
+      "key": "SkyAmbient",
+      "label": "Sky Ambient",
+      "default": "0",
+      "group": "Atmosphere",
+      "apply": "restart",
+      "description": "Shaded areas take the colour of the sky: blue by day, warm at dusk.",
+      "choices": [
+        {
+          "value": "0",
+          "label": "Off",
+          "chip": "Vanilla",
+          "description": "The game's shading."
+        },
+        {
+          "value": "1",
+          "label": "On",
+          "chip": "Recommended",
+          "description": "Sky-coloured shade."
+        }
+      ]
+    },
+    {
+      "key": "WeatherGrade",
+      "label": "Weather Grade",
+      "default": "0",
+      "group": "Atmosphere",
+      "apply": "restart",
+      "description": "A colour grade that follows the weather: teal and muted in storms, pale and dusty in sandstorms, bright and warm over sunny sand.",
+      "choices": [
+        {
+          "value": "0",
+          "label": "Off",
+          "chip": "Vanilla",
+          "description": "No colour grade."
+        },
+        {
+          "value": "1",
+          "label": "On",
+          "chip": "Recommended",
+          "description": "Grade the picture by the weather."
         }
       ]
     },
