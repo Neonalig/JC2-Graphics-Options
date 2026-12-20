@@ -345,6 +345,56 @@ int CloudCoverageOnWarp(const char* dump)
     return 0;
 }
 
+// From a hill 60 m above the sea, as in the tour's first capture, a pale horizon sky over a saturated blue sea shows a
+// band without the filters. With Height Fog the far sea meets the sky in one colour and the near sea stays blue.
+int HorizonOnWarp(const char* dump)
+{
+    constexpr int width = 240, height = 720;
+    auto view = TestView(width, height);
+    view.origin[1] = graphics::kSeaLevel + 60.0f;
+    const float yScale = view.projection[5], nearPlane = 0.5f, farPlane = 50000.0f;
+    view.projection[10] = farPlane / (nearPlane - farPlane);
+    view.projection[14] = nearPlane * farPlane / (nearPlane - farPlane);
+    Image pixels(static_cast<size_t>(width) * height);
+    std::vector<float> depth(pixels.size(), farPlane);
+    for (int y = 0; y < height; ++y)
+        for (int x = 0; x < width; ++x)
+        {
+            const float ndcY = 1.0f - (y + 0.5f) / height * 2.0f, rayY = ndcY / yScale;
+            const size_t i = static_cast<size_t>(y) * width + x;
+            if (rayY >= 0.0f)
+            {
+                const float t = std::min(rayY * 6.0f, 1.0f);
+                pixels[i] = Pack(0.82f - 0.6f * t, 0.93f - 0.5f * t, 1.0f - 0.2f * t);
+                continue;
+            }
+            depth[i] = std::min(60.0f / -rayY, 45000.0f);
+            pixels[i] = Pack(0.1f, 0.55f, 0.9f);
+        }
+    Image plain, fogged;
+    if (const int failure = RenderOnWarp({}, width, height, pixels, &depth, &view, plain))
+        return failure;
+    graphics::SceneFilters fog{};
+    fog.fog = 2;
+    if (const int failure = RenderOnWarp(fog, width, height, pixels, &depth, &view, fogged))
+        return failure;
+    if (dump)
+        WriteBitmap(std::string(dump) + "/horizon.bmp", width, height, fogged);
+    const auto difference = [&](const Image& image, int a, int b) {
+        int sum = 0;
+        for (int channel = 0; channel < 3; ++channel)
+            sum += std::abs(Channel(image[static_cast<size_t>(a) * width + width / 2], channel) -
+                Channel(image[static_cast<size_t>(b) * width + width / 2], channel));
+        return sum;
+    };
+    const int above = height / 2 - 3, below = height / 2 + 3;
+    const int bandBefore = difference(plain, above, below), bandAfter = difference(fogged, above, below);
+    const int nearSea = difference(fogged, height - 2, above);
+    std::printf("Horizon step: %d without filters, %d with Height Fog; near sea differs from the sky by %d.\n", bandBefore,
+        bandAfter, nearSea);
+    return bandBefore > 200 && bandAfter < 40 && nearSea > 150 ? 0 : 48;
+}
+
 // A glow quad of radius 2 m, 4 m from the camera, keeps full brightness where a wall sits 5 cm behind it and fades to
 // half where a ledge stands 1.5 m in front of it. Stand-in stock shaders take the checksums of the game's glow and
 // linear depth shaders.
@@ -807,6 +857,8 @@ int main(int argc, char** argv)
     if (const int result = SceneTextureOnWarp())
         return result;
     if (const int result = CloudCoverageOnWarp(argc > 1 ? argv[1] : nullptr))
+        return result;
+    if (const int result = HorizonOnWarp(argc > 1 ? argv[1] : nullptr))
         return result;
     return AtmosphereOnWarp(argc > 1 ? argv[1] : nullptr);
 }

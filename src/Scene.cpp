@@ -245,7 +245,7 @@ float4 SkyMain(float4 position : SV_Position) : SV_Target
         for (int i = 0; i < 4; ++i)
         {
             float2 uv = (floor(position.xy) + (float2(i, j) + 0.5) / 4.0) / passTerms.zw;
-            float band = saturate(1.0 - abs(ViewRay(uv).y) * 4.0);
+            float band = saturate(1.0 - abs(ViewRay(uv).y) * 20.0);
             float weight = IsSky(DepthAt(uv)) ? band : 0.0;
             float3 color = image.Load(int3(clamp(int2(uv * sizes.xy), 0, last), 0)).rgb;
             sum += float4(color * weight, weight);
@@ -281,10 +281,15 @@ float4 FogMain(float4 position : SV_Position) : SV_Target
     float mean = abs(climb) > 1e-4 ? (atCamera - exp(-pointHeight * rate)) / climb : atCamera;
     float amount = min(1.0 - exp(-fogTerms.x * distance * mean), 0.97);
     float4 history = horizonColor.Load(int3(0, 0, 0));
-    float3 color = history.a > 0.0 ? history.rgb : float3(0.62, 0.68, 0.75);
-    color = lerp(color, tintTerms.rgb, tintTerms.w);
+    float3 sky = history.a > 0.0 ? history.rgb : float3(0.62, 0.68, 0.75);
+    float3 color = lerp(sky, tintTerms.rgb, tintTerms.w);
     float glow = pow(saturate(dot(ray, sunDirection.xyz)), 8.0) * fogTerms.w * sunDirection.w;
-    return float4(saturate(color + sunColor.rgb * glow), amount);
+    color = saturate(color + sunColor.rgb * glow);
+    // Far land and sea near the horizon line take the sky's horizon colour, so they meet the sky without a band.
+    float horizon = smoothstep(3000.0, 15000.0, distance) * saturate(1.0 - abs(ray.y) * 12.0);
+    float total = 1.0 - (1.0 - amount) * (1.0 - horizon);
+    color = (color * amount + sky * horizon * (1.0 - amount)) / max(total, 1e-4);
+    return float4(color, total);
 }
 
 float ShaftMaskMain(float4 position : SV_Position) : SV_Target
