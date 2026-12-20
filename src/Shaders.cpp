@@ -375,11 +375,16 @@ ID3D10Buffer* OceanConstants(ID3D10Device* device)
     }
     if (!loggedSea || now - seaLogTime >= kSeaLogGap)
     {
-        char line[224];
+        const auto* tallest = &constants.waves[0];
+        for (const auto& wave : constants.waves)
+            tallest = wave[3] > (*tallest)[3] ? &wave : tallest;
+        const float k = std::max((*tallest)[2], 1e-3f);
+        char line[320];
         std::snprintf(line, sizeof(line), "%s the sea: wind %.1f m/s towards %.2f, %.2f, significant wave height %.2f m, "
-            "storm %.2f, rain %.2f, snow %.2f.", loggedSea ? "Drawing" : "Started drawing", constants.wind[2],
-            constants.wind[0], constants.wind[1], ocean::SignificantHeight(constants.wind[2]), constants.wind[3],
-            constants.weather[0], constants.weather[1]);
+            "storm %.2f, rain %.2f, snow %.2f; tallest waves %.1f m long at %.1f m/s, held back over water 3 to 15 m deep.",
+            loggedSea ? "Drawing" : "Started drawing", constants.wind[2], constants.wind[0], constants.wind[1],
+            ocean::SignificantHeight(constants.wind[2]), constants.wind[3], constants.weather[0], constants.weather[1],
+            6.2831853f / k, std::sqrt(9.81f / k));
         Write(line);
         loggedSea = true;
         seaLogTime = now;
