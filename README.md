@@ -44,3 +44,22 @@ The drawn atmosphere eases to each new call's values over about 20 s, including 
 
 - `tools/Build-TextureMips.py` stages a delta for every texture whose mip chain stops short. `--self-test` checks the mip maths without the game.
 - `tools/Inspect-Executable.py` disassembles JustCause2.exe and finds vtables by RTTI name, for locating render hooks.
+
+## Importing JC3 Water Textures
+
+`importer/` builds a water texture pack from your own Just Cause 3 install. JC3 art is never shipped; the generated ZIP stays on your machine.
+
+1. Run `importer/Build-ImporterZip.ps1` to make `releases/JC2-Graphics-Options-JC3-Water-Importer-<version>.zip`, or use a released copy.
+2. Extract it and double-click `Import Water Textures.cmd`. It finds JC3 through Steam or asks for the folder.
+3. Install the generated `JC2-Graphics-Options-JC3-Water-Textures-<version>.zip` with Vortex. It adds `JC2AssetComposition/GraphicsOptions/WaterTextures/JC3/`.
+
+| Pack file | JC3 source |
+| --- | --- |
+| `normal_detail_a.dds` | `textures/water/water_bump.ddsc` RG |
+| `caustics.dds` | `textures/water/water_bump.ddsc` alpha |
+| `foam.dds` | `textures/water/foam_merge.ddsc` green |
+| `foam_shore.dds` | `textures/water/wave_dif.ddsc`, linear |
+| `noise.dds` | `textures/noise/noise_perlin_dif.ddsc` red, linear |
+| `rain_ripples.dds` | `textures/ripple_alpha_mpm.ddsc`, remapped to direction, time and falloff |
+
+JC3 has no second water normal, so the pack has no `normal_detail_b.dds`. Each source is checked against a SHA-256 of the verified file.
