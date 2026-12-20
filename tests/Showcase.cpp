@@ -1768,7 +1768,7 @@ int RenderDistantGrass(const char* folder)
 /// <summary>Looking up from under the sea with the sea surface drawn, as the game draws it over the scene.</summary>
 /// <remarks>Writes each view with its contrast boosted. No five rows' medians may all be darker than both rows 16 px
 /// beyond them by more than 12% of their mean: a dark band across the view. A view drawn while the game skips its depth pass
-/// must stay within a third of the brightness of the same view with depth.</remarks>
+/// must keep its median brightness within a third of the same view with depth.</remarks>
 int RenderUnderwaterUp(const char* folder)
 {
     if (!BakePanau())
@@ -1778,6 +1778,7 @@ int RenderUnderwaterUp(const char* folder)
     Float3 deep{island.x - 900, 185, island.z - 700};
     while (deep.x > island.x - 6000 && PanauHeight(deep.x, deep.z) > 165.0f)
         deep.x -= 100;
+    graphics::SetCloudClock(37.0f);
     for (const char* light : {"midday", "sunset", "night"})
         for (const float pitch : {0.15f, 0.5f, 1.2f})
             for (const float down : {0.6f, 4.0f})
@@ -1832,10 +1833,17 @@ int RenderUnderwaterUp(const char* folder)
                         worst = dip / std::max(around, 1e-4f), band = static_cast<int>(y);
                 }
                 const auto guessed = render(true);
-                double fresh = 0, found = 0;
-                for (size_t i = 0; i < image.size() / 4 && guessed.size() == image.size(); ++i)
-                    fresh += Luma(&image[i * 4]), found += Luma(&guessed[i * 4]);
-                const double ratio = fresh > 0 ? found / fresh : 0;
+                // Medians, so the bright window to the sky above, which a scene without depth places a little
+                // differently, does not swing the comparison.
+                const auto median = [](const std::vector<float>& pixels) {
+                    std::vector<float> lumas(pixels.size() / 4);
+                    for (size_t i = 0; i < lumas.size(); ++i)
+                        lumas[i] = Luma(&pixels[i * 4]);
+                    std::nth_element(lumas.begin(), lumas.begin() + lumas.size() / 2, lumas.end());
+                    return lumas.empty() ? 0.0 : static_cast<double>(lumas[lumas.size() / 2]);
+                };
+                const double fresh = median(image);
+                const double ratio = fresh > 0 && guessed.size() == image.size() ? median(guessed) / fresh : 0;
                 std::printf("  %s: %s; without the game's depth %.0f%% as bright.\n", shot.name,
                     band < 0 ? "no dark band" : "a dark band", ratio * 100.0);
                 failures += ratio > 0.67 && ratio < 1.5 ? 0 : 1;
@@ -1854,6 +1862,7 @@ int RenderUnderwaterUp(const char* folder)
                     WriteImage(std::string(folder) + "/" + (shot.name + 6) + ".bmp", boosted);
                 }
             }
+    graphics::SetCloudClock(-1.0f);
     return failures;
 }
 
