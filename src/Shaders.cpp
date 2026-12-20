@@ -7,6 +7,7 @@
 #include "World.h"
 #include <d3dcompiler.h>
 #include <wrl/client.h>
+#include <algorithm>
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
@@ -99,8 +100,11 @@ ID3D10PixelShader* glowPs{};
 ID3D10VertexShader* glowVs{};
 ID3D10PixelShader* skyPs{};
 ID3D10VertexShader* skyVs{};
-ID3D10PixelShader* waterPs{};
-ID3D10VertexShader* waterVs{};
+// Every enhanced water shader the game created. The game creates the water vertex shader more than once and draws with
+// any of them.
+std::vector<ID3D10PixelShader*> waterPs;
+std::vector<ID3D10VertexShader*> waterVs;
+bool loggedWaterDraw{};
 ComPtr<ID3D10Buffer> oceanConstants;
 ocean::Sea sea;
 ULONGLONG seaTick{};
@@ -490,7 +494,7 @@ void BindWater(ID3D10Device* device, WaterSlots& saved)
     flashWatch.Sample(device);
     device->PSGetShaderResources(water::kFirstSlot, water::kCount, saved.packViews);
     device->PSGetSamplers(water::kSamplerSlot, 1, &saved.packSampler);
-    water::Bind(device);
+    water::Bind(device, &Write);
 }
 
 void RestoreWater(ID3D10Device* device, const WaterSlots& saved)
@@ -512,9 +516,35 @@ void RestoreWater(ID3D10Device* device, const WaterSlots& saved)
         saved.packSampler->Release();
 }
 
+/// <summary>Returns the 1-based position of shader among shaders, or 0 when absent or null.</summary>
+template <typename T>
+unsigned Position(const std::vector<T*>& shaders, T* shader)
+{
+    const auto found = std::find(shaders.begin(), shaders.end(), shader);
+    return shader && found != shaders.end() ? static_cast<unsigned>(found - shaders.begin()) + 1 : 0;
+}
+
+/// <summary>Returns whether the next draw uses an enhanced water shader.</summary>
+bool DrawsWater()
+{
+    const unsigned vertex = Position(waterVs, currentVs), pixel = Position(waterPs, currentPs);
+    if (!vertex && !pixel)
+        return false;
+    if (!loggedWaterDraw)
+    {
+        loggedWaterDraw = true;
+        char line[160];
+        std::snprintf(line, sizeof(line), "Drawing the water with vertex shader %u of %u and pixel shader %u of %u "
+            "(0 is a stock shader).", vertex, static_cast<unsigned>(waterVs.size()), pixel,
+            static_cast<unsigned>(waterPs.size()));
+        Write(line);
+    }
+    return true;
+}
+
 void STDMETHODCALLTYPE DrawIndexed(ID3D10Device* device, UINT count, UINT start, INT base)
 {
-    if (!waterVs || currentVs != waterVs)
+    if (!DrawsWater())
         return drawIndexed(device, count, start, base);
     WaterSlots saved;
     BindWater(device, saved);
@@ -524,7 +554,7 @@ void STDMETHODCALLTYPE DrawIndexed(ID3D10Device* device, UINT count, UINT start,
 
 void STDMETHODCALLTYPE Draw(ID3D10Device* device, UINT count, UINT start)
 {
-    if (!waterVs || currentVs != waterVs)
+    if (!DrawsWater())
         return draw(device, count, start);
     WaterSlots saved;
     BindWater(device, saved);
@@ -586,7 +616,7 @@ void STDMETHODCALLTYPE PSSetShader(ID3D10Device* device, ID3D10PixelShader* shad
         BindSky(device);
     else if (shader == occlusionPs)
         BindOcclusion(device);
-    else if (shader == waterPs)
+    else if (Position(waterPs, shader))
     {
         BindWake(device);
         if (loggedWater)
@@ -643,9 +673,9 @@ void Replaced(const Swap& swap, void* shader)
     else if (swap.stock == &skyVertexShader)
         skyVs = static_cast<ID3D10VertexShader*>(shader);
     else if (swap.stock == &waterShader)
-        waterPs = static_cast<ID3D10PixelShader*>(shader);
+        waterPs.push_back(static_cast<ID3D10PixelShader*>(shader));
     else if (swap.stock == &waterVertexShader)
-        waterVs = static_cast<ID3D10VertexShader*>(shader);
+        waterVs.push_back(static_cast<ID3D10VertexShader*>(shader));
     else if (swap.stock == &occlusionShader)
         occlusionPs = static_cast<ID3D10PixelShader*>(shader);
     char line[96];

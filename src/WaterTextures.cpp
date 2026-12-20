@@ -40,9 +40,27 @@ std::string Narrow(const std::filesystem::path& path)
 {
     return path.filename().string();
 }
+
+const char* FormatName(DXGI_FORMAT format)
+{
+    switch (format)
+    {
+    case DXGI_FORMAT_BC1_UNORM:
+        return "BC1";
+    case DXGI_FORMAT_BC3_UNORM:
+        return "BC3";
+    case DXGI_FORMAT_BC4_UNORM:
+        return "BC4";
+    case DXGI_FORMAT_BC5_UNORM:
+        return "BC5";
+    default:
+        return "RGBA8";
+    }
+}
 }
 
-ID3D10ShaderResourceView* LoadDds(ID3D10Device* device, const std::filesystem::path& path, std::string& error)
+ID3D10ShaderResourceView* LoadDds(ID3D10Device* device, const std::filesystem::path& path, std::string& error,
+                                   std::string* summary)
 {
     std::ifstream file(path, std::ios::binary);
     std::vector<char> bytes((std::istreambuf_iterator<char>(file)), std::istreambuf_iterator<char>());
@@ -96,6 +114,9 @@ ID3D10ShaderResourceView* LoadDds(ID3D10Device* device, const std::filesystem::p
         error = "Could not create the texture for " + Narrow(path);
     if (texture)
         texture->Release();
+    if (view && summary)
+        *summary = std::string(FormatName(format)) + " " + std::to_string(width) + "x" + std::to_string(height) + ", " +
+            std::to_string(mips) + (mips == 1 ? " mip" : " mips");
     return view;
 }
 
@@ -110,26 +131,41 @@ bool TextureSet::Load(ID3D10Device* device, const std::function<std::filesystem:
     sampler.ComparisonFunc = D3D10_COMPARISON_NEVER;
     sampler.MaxLOD = D3D10_FLOAT32_MAX;
     bool complete = SUCCEEDED(device->CreateSamplerState(&sampler, &sampler_));
+    if (!complete && write)
+        write("Could not create the water texture sampler.");
     for (UINT i = 0; i < kCount; ++i)
     {
         const auto chosen = resolve(kFiles[i]);
-        std::string error;
+        std::string error, summary;
         if (!chosen.empty())
-            views_[i] = LoadDds(device, chosen, error);
-        if (views_[i])
-            continue;
-        std::string baseError;
-        views_[i] = LoadDds(device, base / kFiles[i], baseError);
-        if (write && !chosen.empty())
-            write(("Could not load the water texture: " + error + ". Using the Base pack's.").c_str());
+            views_[i] = LoadDds(device, chosen, error, &summary);
         if (!views_[i])
         {
-            complete = false;
-            if (write)
-                write(("Could not load the Base water texture: " + baseError + ".").c_str());
+            if (write && !chosen.empty())
+                write(("Could not load the water texture: " + error + ". Using the Base pack's.").c_str());
+            std::string baseError;
+            views_[i] = LoadDds(device, base / kFiles[i], baseError, &summary);
+            if (!views_[i])
+            {
+                complete = false;
+                if (write)
+                    write(("Could not load the Base water texture: " + baseError + ".").c_str());
+                continue;
+            }
         }
+        if (write)
+            write(("Loaded the water texture " + (chosen.empty() || error.size() ? base / kFiles[i] : chosen).string() +
+                ": " + summary + ".").c_str());
     }
     return complete;
+}
+
+UINT TextureSet::Count() const
+{
+    UINT count = 0;
+    for (const auto* view : views_)
+        count += view ? 1 : 0;
+    return count;
 }
 
 void TextureSet::Bind(ID3D10Device* device) const
@@ -167,6 +203,9 @@ std::string activeName = "Base";
 std::unique_ptr<TextureSet> textures;
 ID3D10Device* texturesDevice{};
 unsigned loadedGeneration{};
+bool loggedBind{};
+// The Base pack's folder. Empty until the first load, which takes it from the game folder.
+std::filesystem::path baseFolder;
 }
 
 bool RegisterPacks(const std::filesystem::path& root, LogLine write)
@@ -191,18 +230,22 @@ bool RegisterPacks(const std::filesystem::path& root, LogLine write)
     return registered;
 }
 
-void Bind(ID3D10Device* device)
+void Bind(ID3D10Device* device, LogLine write)
 {
     const unsigned wanted = generation.load();
     if (!textures || texturesDevice != device || loadedGeneration != wanted)
     {
         loadedGeneration = wanted;
         texturesDevice = device;
-        if (gameRoot.empty())
+        if (baseFolder.empty())
         {
-            wchar_t exe[MAX_PATH]{};
-            if (GetModuleFileNameW(nullptr, exe, MAX_PATH))
-                gameRoot = std::filesystem::path(exe).parent_path();
+            if (gameRoot.empty())
+            {
+                wchar_t exe[MAX_PATH]{};
+                if (GetModuleFileNameW(nullptr, exe, MAX_PATH))
+                    gameRoot = std::filesystem::path(exe).parent_path();
+            }
+            baseFolder = gameRoot / kBaseFolder;
         }
         std::string name;
         {
@@ -210,13 +253,19 @@ void Bind(ID3D10Device* device)
             name = activeName;
         }
         auto next = std::make_unique<TextureSet>();
-        const bool loaded = next->Load(device, [](const wchar_t* file) { return packs.Resolve(file); },
-            gameRoot / kBaseFolder, packLog);
+        const bool loaded = next->Load(device, [](const wchar_t* file) { return packs.Resolve(file); }, baseFolder,
+            write);
         textures = std::move(next);
-        if (packLog)
-            packLog(loaded ? ("Loaded the " + name + " water textures.").c_str() :
+        if (write)
+            write(loaded ? ("Loaded the " + name + " water textures.").c_str() :
                 "Some water textures are missing. Reinstall Graphics Options.");
     }
     textures->Bind(device);
+    if (!loggedBind && write)
+    {
+        loggedBind = true;
+        write(("Bound " + std::to_string(textures->Count()) + " of " + std::to_string(kCount) +
+            " water textures to the first water draw.").c_str());
+    }
 }
 }

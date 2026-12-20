@@ -636,6 +636,62 @@ float DepthMain(float4 position : SV_Position) : SV_Target { return position.x <
     return 0;
 }
 
+/// <summary>Draws through the hooked device the way the game draws its water: the water vertex shader created twice and
+/// the first one bound. The pack textures must load from the Base folder, reach the draw and be put back after it.</summary>
+int WaterBindOnWarp()
+{
+    using Microsoft::WRL::ComPtr;
+    ComPtr<ID3D10Device1> device;
+    if (FAILED(D3D10CreateDevice1(nullptr, D3D10_DRIVER_TYPE_WARP, nullptr, 0, D3D10_FEATURE_LEVEL_10_0,
+            D3D10_1_SDK_VERSION, &device)))
+        return 90;
+    const char source[] = R"(
+float4 StockVs(float4 position : POSITION) : SV_Position { return position; }
+float4 StockPs() : SV_Target { return 1.0; }
+)";
+    ComPtr<ID3DBlob> vertexCode, pixelCode;
+    if (FAILED(D3DCompile(source, sizeof(source) - 1, "WaterBindTest", nullptr, nullptr, "StockVs", "vs_4_0", 0, 0,
+            &vertexCode, nullptr)) ||
+        FAILED(D3DCompile(source, sizeof(source) - 1, "WaterBindTest", nullptr, nullptr, "StockPs", "ps_4_0", 0, 0,
+            &pixelCode, nullptr)))
+        return 91;
+    std::memcpy(graphics::shaders::waterVertexShader.bytes, static_cast<BYTE*>(vertexCode->GetBufferPointer()) + 4, 16);
+    std::memcpy(graphics::shaders::waterShader.bytes, static_cast<BYTE*>(pixelCode->GetBufferPointer()) + 4, 16);
+    static std::vector<std::string> lines;
+    const auto log = [](const char* line) {
+        std::printf("  %s\n", line);
+        lines.emplace_back(line);
+    };
+    if (!graphics::InstallShaderSwaps(device.Get(), {0.0f, 2, 0, false}, nullptr, log))
+        return 92;
+    graphics::water::baseFolder = WATER_TEXTURES_BASE;
+    ComPtr<ID3D10VertexShader> first, second;
+    ComPtr<ID3D10PixelShader> pixel;
+    device->CreateVertexShader(vertexCode->GetBufferPointer(), vertexCode->GetBufferSize(), &first);
+    device->CreateVertexShader(vertexCode->GetBufferPointer(), vertexCode->GetBufferSize(), &second);
+    device->CreatePixelShader(pixelCode->GetBufferPointer(), pixelCode->GetBufferSize(), &pixel);
+    if (!first || !second || !pixel || graphics::shaders::waterVs.size() != 2 || graphics::shaders::waterPs.size() != 1)
+        return 93;
+    device->VSSetShader(first.Get());
+    device->PSSetShader(pixel.Get());
+    device->Draw(0, 0);
+    ComPtr<ID3D10ShaderResourceView> after;
+    device->PSGetShaderResources(graphics::water::kFirstSlot, 1, &after);
+    const auto has = [](const std::string& text) {
+        for (const auto& line : lines)
+            if (line.find(text) != std::string::npos)
+                return true;
+        return false;
+    };
+    const std::string bound = "Bound " + std::to_string(graphics::water::kCount) + " of ";
+    if (!has("Drawing the water with vertex shader 1 of 2") || !has("Loaded the Base water textures.") ||
+        !has(bound) || !has("normal_detail_a.dds: BC5"))
+        return 94;
+    if (after)
+        return 95;
+    return 0;
+}
+
 // The sun projects above the centre of a level camera looking towards it, and depth values convert back to distance.
 int AtmosphereMaths()
 {
@@ -937,6 +993,8 @@ int main(int argc, char** argv)
     if (const int result = DisplayOptions())
         return result;
     if (const int result = SoftGlowOnWarp())
+        return result;
+    if (const int result = WaterBindOnWarp())
         return result;
     if (const int result = SceneTextureOnWarp())
         return result;

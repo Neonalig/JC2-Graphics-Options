@@ -512,11 +512,12 @@ float Hash(float2 p)
     return frac((p.x + p.y) * p.x);
 }
 
-// Slope of a pack normal map texel: XY stored as n * 0.5 + 0.5, X along +U and Y along +V.
+// Slope of a pack normal map texel: XY stored as n * 0.5 + 0.5, X along +U and Y along +V. Steeper than about 70
+// degrees is held there, so a texel off the unit sphere stays finite.
 float2 PackSlope(float2 texel)
 {
-    float2 n = texel * 2.0 - 1.0;
-    return n / sqrt(max(1.0 - dot(n, n), 0.04));
+    float2 n = saturate(texel) * 2.0 - 1.0;
+    return n / max(sqrt(saturate(1.0 - dot(n, n))), 0.35);
 }
 
 // One detail layer: a pack normal map at a scale in tiles per metre, turned by angle and carried downwind at the
@@ -684,6 +685,8 @@ Output main(Surface input)
     gradient -= (detail + wakeSlope) / waves[0].x;
     gradient -= packDetail;
     gradient += RainDrops(input.foamUv.xy, rain, clock) * step(0.01, rain) * saturate(1.5 - footprint * 10.0);
+    // min and max return the other operand for a NaN, so the clamp also keeps a NaN off the screen.
+    gradient = clamp(gradient, -4.0, 4.0);
     float3 normal = normalize(float3(-gradient, max(sea.lift, 0.2)));
 
     // Roughness from the wind, the rain and the slopes too fine for the pixel: the waves the pixel lost and the spread
@@ -817,6 +820,7 @@ Output main(Surface input)
 
     float3 result = lerp(color + glint, foamColor, foamAmount);
     result = (result - globals[13].xyz) * min(exp2(-input.foamUv.w), 1.0) + globals[13].xyz;
+    result = clamp(result, 0.0, 65504.0);
     float edge = saturate(input.halfway.w * 0.0005 + saturate((thickness - 0.5) * 4.0));
     Output output;
     output.color = float4(result, exp2(log2(nh) * (material[0].w * 8.0)) * clear * material[0].x * 4.5 * (1.0 - foamAmount));
