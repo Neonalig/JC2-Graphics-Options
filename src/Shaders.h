@@ -28,8 +28,8 @@ struct ShaderOptions
 /// <remarks>
 /// Call once per device, before the game creates its shaders. Hooks ID3D10Device::CreateVertexShader and
 /// CreatePixelShader in the device's own vtable and gives the device a private vtable that forwards every call except
-/// PSSetShader and OMSetRenderTargets. image is the game executable, read for the sun direction. Returns false when a
-/// shader does not compile or the hooks could not be placed.
+/// VSSetShader, PSSetShader and OMSetRenderTargets. image is the game executable, read for the sun direction. Returns
+/// false when a shader does not compile or the hooks could not be placed.
 /// </remarks>
 bool InstallShaderSwaps(ID3D10Device* device, const ShaderOptions& options, const BYTE* image, ShaderLog logger);
 

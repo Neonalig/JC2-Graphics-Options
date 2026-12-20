@@ -17,7 +17,7 @@ using Microsoft::WRL::ComPtr;
 
 // ID3D10Device1 vtable indices.
 constexpr unsigned kTableSlots = 101;
-constexpr unsigned kPSSetShader = 5, kOMSetRenderTargets = 24, kCreateVertexShader = 79, kCreatePixelShader = 82;
+constexpr unsigned kPSSetShader = 5, kVSSetShader = 7, kOMSetRenderTargets = 24, kCreateVertexShader = 79, kCreatePixelShader = 82;
 constexpr unsigned kThunkBytes = 8;
 constexpr UINT kDepthSlot = 15, kSkySlot = 5;
 
@@ -58,6 +58,7 @@ struct Swap
 using CreateVertexShaderFn = HRESULT(STDMETHODCALLTYPE*)(ID3D10Device*, const void*, SIZE_T, ID3D10VertexShader**);
 using CreatePixelShaderFn = HRESULT(STDMETHODCALLTYPE*)(ID3D10Device*, const void*, SIZE_T, ID3D10PixelShader**);
 using PSSetShaderFn = void(STDMETHODCALLTYPE*)(ID3D10Device*, ID3D10PixelShader*);
+using VSSetShaderFn = void(STDMETHODCALLTYPE*)(ID3D10Device*, ID3D10VertexShader*);
 using OMSetRenderTargetsFn = void(STDMETHODCALLTYPE*)(ID3D10Device*, UINT, ID3D10RenderTargetView* const*,
                                                       ID3D10DepthStencilView*);
 
@@ -68,6 +69,7 @@ unsigned swapCount{};
 CreateVertexShaderFn createVertexShader{};
 CreatePixelShaderFn createPixelShader{};
 PSSetShaderFn psSetShader{};
+VSSetShaderFn vsSetShader{};
 OMSetRenderTargetsFn omSetRenderTargets{};
 void** privateTable{};
 void** baseTable{};
@@ -76,6 +78,13 @@ void** baseTable{};
 ID3D10PixelShader* glowPs{};
 ID3D10VertexShader* glowVs{};
 ID3D10PixelShader* skyPs{};
+ID3D10VertexShader* skyVs{};
+// The enhanced sky pixel shader, created with the sky vertex shader. The game's sky pixel shader can be created before
+// the swaps are installed, so the sky pass gets this one whenever the enhanced sky vertex shader is bound.
+ComPtr<ID3D10PixelShader> skyPixel;
+ID3D10VertexShader* currentVs{};
+ID3D10PixelShader* currentPs{};
+bool loggedSkyBind{};
 ID3D10PixelShader* depthPs{};
 ID3D10Resource* depthTexture{};
 ComPtr<ID3D10ShaderResourceView> depthView;
@@ -185,11 +194,26 @@ void BindSky(ID3D10Device* device)
     }
 }
 
+/// <summary>Returns the enhanced sky pixel shader in place of any pixel shader drawn with the enhanced sky vertex shader.</summary>
+ID3D10PixelShader* SkyPixel(ID3D10PixelShader* shader)
+{
+    if (!shader || !skyPixel || !skyVs || currentVs != skyVs || shader == skyPixel.Get())
+        return shader;
+    if (!loggedSkyBind)
+    {
+        loggedSkyBind = true;
+        Write("Drawing the sky with the enhanced sky shader.");
+    }
+    return skyPixel.Get();
+}
+
 void STDMETHODCALLTYPE PSSetShader(ID3D10Device* device, ID3D10PixelShader* shader)
 {
+    shader = SkyPixel(shader);
+    currentPs = shader;
     psSetShader(device, shader);
     awaitingDepth = false;
-    if (skyBound && shader != skyPs)
+    if (skyBound && shader != skyPs && shader != skyPixel.Get())
     {
         ID3D10Buffer* saved = savedSkySlot.Get();
         device->PSSetConstantBuffers(kSkySlot, 1, &saved);
@@ -220,8 +244,17 @@ void STDMETHODCALLTYPE PSSetShader(ID3D10Device* device, ID3D10PixelShader* shad
         }
         device->PSSetShaderResources(kDepthSlot, 1, &view);
     }
-    else if (shader == skyPs)
+    else if (shader == skyPs || shader == skyPixel.Get())
         BindSky(device);
+}
+
+void STDMETHODCALLTYPE VSSetShader(ID3D10Device* device, ID3D10VertexShader* shader)
+{
+    vsSetShader(device, shader);
+    currentVs = shader;
+    // The sky pixel shader may already be bound when the sky vertex shader follows it.
+    if (currentPs && SkyPixel(currentPs) != currentPs)
+        PSSetShader(device, currentPs);
 }
 
 void STDMETHODCALLTYPE OMSetRenderTargets(ID3D10Device* device, UINT count, ID3D10RenderTargetView* const* targets,
@@ -249,6 +282,8 @@ void Replaced(const Swap& swap, void* shader)
         glowVs = static_cast<ID3D10VertexShader*>(shader);
     else if (swap.stock == &skyShader)
         skyPs = static_cast<ID3D10PixelShader*>(shader);
+    else if (swap.stock == &skyVertexShader)
+        skyVs = static_cast<ID3D10VertexShader*>(shader);
     char line[96];
     std::snprintf(line, sizeof(line), "Replaced the %s shader.", swap.name);
     Write(line);
@@ -293,6 +328,15 @@ HRESULT STDMETHODCALLTYPE CreateVertexShader(ID3D10Device* device, const void* c
         if (SUCCEEDED(result))
         {
             Replaced(*swap, *shader);
+            if (swap->stock == &skyVertexShader && !skyPixel)
+                for (unsigned i = 0; i < swapCount; ++i)
+                    if (swaps[i].stock == &skyShader)
+                    {
+                        const auto pixel = createPixelShader(device, swaps[i].code->GetBufferPointer(),
+                            swaps[i].code->GetBufferSize(), &skyPixel);
+                        if (FAILED(pixel))
+                            Failed(swaps[i], pixel);
+                    }
             return result;
         }
         Failed(*swap, result);
@@ -344,8 +388,10 @@ void** BuildTable(void** base)
         table[i] = thunk;
     }
     psSetShader = reinterpret_cast<PSSetShaderFn>(table[kPSSetShader]);
+    vsSetShader = reinterpret_cast<VSSetShaderFn>(table[kVSSetShader]);
     omSetRenderTargets = reinterpret_cast<OMSetRenderTargetsFn>(table[kOMSetRenderTargets]);
     table[kPSSetShader] = reinterpret_cast<void*>(&PSSetShader);
+    table[kVSSetShader] = reinterpret_cast<void*>(&VSSetShader);
     table[kOMSetRenderTargets] = reinterpret_cast<void*>(&OMSetRenderTargets);
     DWORD previous{};
     if (!VirtualProtect(memory, bytes, PAGE_EXECUTE_READ, &previous))
