@@ -2680,6 +2680,210 @@ int RenderPanau(const char* folder)
 }
 }
 
+/// <summary>Draws a night star field at 1920x1080 with the stock star shaders and a round sprite standing in for the
+/// game's, then with STARS 1, and writes both side by side with a crop.</summary>
+/// <remarks>Stock stars are 5-pixel discs. The median STARS 1 star must cover at most 5 pixels above a quarter of its peak, keep a
+/// bright tail (the brightest 1% of stars at least 4 times the median), and keep the image's total light within 5%
+/// when the camera jitters by half a pixel, so TAA sees steady stars.</remarks>
+int RenderStars(const char* folder)
+{
+    constexpr UINT width = 1920, height = 1080, kStars = 4000;
+    const float tanY = std::tan(30.0f * 3.14159265f / 180.0f), tanX = tanY * width / height;
+    const Float3 forward = Normalize({0.0f, 0.5f, 0.866f}), right{1.0f, 0.0f, 0.0f};
+    const Float3 up = Cross(forward, right);
+    // Six vertices per star share its position; the vertex index picks the quad corner.
+    std::vector<float> vertices;
+    std::uint32_t random = 12345u;
+    const auto next = [&] {
+        random = random * 1664525u + 1013904223u;
+        return (random >> 8) / 16777216.0f;
+    };
+    for (UINT i = 0; i < kStars; ++i)
+    {
+        Float3 direction{};
+        do
+            direction = {next() * 2.0f - 1.0f, next() * 2.0f - 1.0f, next() * 2.0f - 1.0f};
+        while (Dot(direction, direction) > 1.0f || Dot(direction, direction) < 0.01f || direction.y < -0.05f);
+        direction = Normalize(direction) * 1000.0f;
+        for (int corner = 0; corner < 6; ++corner)
+            vertices.insert(vertices.end(), {direction.x, direction.y, direction.z, 1.0f});
+    }
+    const auto quad = [&](float jitterX) {
+        // Row-vector clip x, y and w per world axis, read as .xyw.
+        const float sx = 1.0f / tanX, sy = 1.0f / tanY;
+        return std::vector<float>{right.x * sx + forward.x * jitterX, up.x * sy, 0, forward.x,
+            right.y * sx + forward.y * jitterX, up.y * sy, 0, forward.y,
+            right.z * sx + forward.z * jitterX, up.z * sy, 0, forward.z, 0, 0, 0, 0,
+            2.5f * 2.0f / width, 2.5f * 2.0f / height, 0, 0};
+    };
+    // Stand-in stock sprite: a white disc with a one-texel soft edge.
+    constexpr UINT kSprite = 32;
+    std::vector<float> sprite(kSprite * kSprite * 4);
+    for (UINT y = 0; y < kSprite; ++y)
+        for (UINT x = 0; x < kSprite; ++x)
+        {
+            const float dx = (x + 0.5f) / kSprite * 2.0f - 1.0f, dy = (y + 0.5f) / kSprite * 2.0f - 1.0f;
+            const float value = std::clamp((1.0f - std::sqrt(dx * dx + dy * dy)) * kSprite * 0.5f, 0.0f, 1.0f) * 0.8f;
+            std::fill_n(&sprite[(y * kSprite + x) * 4], 4, value);
+        }
+    const D3D10_TEXTURE2D_DESC spriteDesc{kSprite, kSprite, 1, 1, DXGI_FORMAT_R32G32B32A32_FLOAT, {1, 0},
+        D3D10_USAGE_DEFAULT, D3D10_BIND_SHADER_RESOURCE, 0, 0};
+    const D3D10_SUBRESOURCE_DATA spriteData{sprite.data(), kSprite * 16, 0};
+    ComPtr<ID3D10Texture2D> spriteTexture;
+    ComPtr<ID3D10ShaderResourceView> spriteView;
+    const D3D10_BUFFER_DESC vbDesc{static_cast<UINT>(vertices.size() * 4), D3D10_USAGE_DEFAULT, D3D10_BIND_VERTEX_BUFFER,
+        0, 0};
+    const D3D10_SUBRESOURCE_DATA vbData{vertices.data(), 0, 0};
+    ComPtr<ID3D10Buffer> vb;
+    D3D10_BLEND_DESC blendDesc{};
+    blendDesc.BlendEnable[0] = TRUE;
+    blendDesc.SrcBlend = D3D10_BLEND_SRC_ALPHA;
+    blendDesc.DestBlend = D3D10_BLEND_ONE;
+    blendDesc.BlendOp = D3D10_BLEND_OP_ADD;
+    blendDesc.SrcBlendAlpha = D3D10_BLEND_ZERO;
+    blendDesc.DestBlendAlpha = D3D10_BLEND_ONE;
+    blendDesc.BlendOpAlpha = D3D10_BLEND_OP_ADD;
+    blendDesc.RenderTargetWriteMask[0] = D3D10_COLOR_WRITE_ENABLE_ALL;
+    ComPtr<ID3D10BlendState> additive;
+    D3D10_RASTERIZER_DESC rasterDesc{};
+    rasterDesc.FillMode = D3D10_FILL_SOLID;
+    rasterDesc.CullMode = D3D10_CULL_NONE;
+    rasterDesc.DepthClipEnable = TRUE;
+    ComPtr<ID3D10RasterizerState> raster;
+    const D3D10_INPUT_ELEMENT_DESC element{"POSITION", 0, DXGI_FORMAT_R32G32B32A32_FLOAT, 0, 0, D3D10_INPUT_PER_VERTEX_DATA, 0};
+    if (FAILED(device->CreateTexture2D(&spriteDesc, &spriteData, &spriteTexture)) ||
+        FAILED(device->CreateShaderResourceView(spriteTexture.Get(), nullptr, &spriteView)) ||
+        FAILED(device->CreateBuffer(&vbDesc, &vbData, &vb)) || FAILED(device->CreateBlendState(&blendDesc, &additive)) ||
+        FAILED(device->CreateRasterizerState(&rasterDesc, &raster)))
+        return 1;
+
+    const auto render = [&](const char* level, float jitterPixels) -> std::vector<float> {
+        ComPtr<ID3DBlob> vertexCode, pixelCode, errors;
+        const D3D_SHADER_MACRO vertexMacros[]{{"STARS", level}, {"VERTEX", "1"}, {}}, pixelMacros[]{{"STARS", level}, {}};
+        const char* source = graphics::sources::kStars;
+        if (FAILED(D3DCompile(source, std::strlen(source), "Stars", vertexMacros, nullptr, "VertexMain", "vs_4_0", 0, 0,
+                &vertexCode, &errors)) ||
+            FAILED(D3DCompile(source, std::strlen(source), "Stars", pixelMacros, nullptr, "PixelMain", "ps_4_0", 0, 0,
+                &pixelCode, &errors)))
+        {
+            std::printf("  Stars: %s\n", errors ? static_cast<const char*>(errors->GetBufferPointer()) : "no compiler");
+            return {};
+        }
+        ComPtr<ID3D10VertexShader> vertex;
+        ComPtr<ID3D10PixelShader> pixel;
+        ComPtr<ID3D10InputLayout> layout;
+        device->CreateVertexShader(vertexCode->GetBufferPointer(), vertexCode->GetBufferSize(), &vertex);
+        device->CreatePixelShader(pixelCode->GetBufferPointer(), pixelCode->GetBufferSize(), &pixel);
+        device->CreateInputLayout(&element, 1, vertexCode->GetBufferPointer(), vertexCode->GetBufferSize(), &layout);
+        const D3D10_TEXTURE2D_DESC targetDesc{width, height, 1, 1, DXGI_FORMAT_R32G32B32A32_FLOAT, {1, 0},
+            D3D10_USAGE_DEFAULT, D3D10_BIND_RENDER_TARGET, 0, 0};
+        ComPtr<ID3D10Texture2D> target;
+        ComPtr<ID3D10RenderTargetView> targetView;
+        device->CreateTexture2D(&targetDesc, nullptr, &target);
+        device->CreateRenderTargetView(target.Get(), nullptr, &targetView);
+        const float night[4]{0.004f, 0.007f, 0.018f, 1.0f};
+        device->ClearRenderTargetView(targetView.Get(), night);
+        ID3D10RenderTargetView* targets = targetView.Get();
+        device->OMSetRenderTargets(1, &targets, nullptr);
+        const float factor[4]{};
+        device->OMSetBlendState(additive.Get(), factor, ~0u);
+        device->RSSetState(raster.Get());
+        const D3D10_VIEWPORT viewport{0, 0, width, height, 0.0f, 1.0f};
+        device->RSSetViewports(1, &viewport);
+        device->IASetInputLayout(layout.Get());
+        device->IASetPrimitiveTopology(D3D10_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+        ID3D10Buffer* buffer = vb.Get();
+        const UINT stride = 16, offset = 0;
+        device->IASetVertexBuffers(0, 1, &buffer, &stride, &offset);
+        auto starGlobals = Constants(quad(jitterPixels * 2.0f / width));
+        auto pixelGlobals = Constants({0, 0, 0, 1.0f});
+        auto screen = Constants({2.0f / width, 2.0f / height, 0.0f, height / 1080.0f});
+        ID3D10Buffer* vertexBuffers[2]{starGlobals.Get(), nullptr};
+        device->VSSetConstantBuffers(1, 1, &vertexBuffers[0]);
+        ID3D10Buffer* screenBuffer = screen.Get();
+        device->VSSetConstantBuffers(5, 1, &screenBuffer);
+        ID3D10Buffer* pixelBuffer = pixelGlobals.Get();
+        device->PSSetConstantBuffers(1, 1, &pixelBuffer);
+        ID3D10ShaderResourceView* view = spriteView.Get();
+        device->PSSetShaderResources(0, 1, &view);
+        ID3D10SamplerState* sampler = clamp.Get();
+        device->PSSetSamplers(0, 1, &sampler);
+        device->VSSetShader(vertex.Get());
+        device->GSSetShader(nullptr);
+        device->PSSetShader(pixel.Get());
+        device->Draw(static_cast<UINT>(vertices.size() / 4), 0);
+        device->OMSetBlendState(nullptr, factor, ~0u);
+        return Read(target.Get());
+    };
+    const auto before = render("0", 0.0f), after = render("1", 0.0f), shifted = render("1", 0.5f);
+    if (before.empty() || after.empty() || shifted.empty())
+        return 1;
+    // Total light above the sky, for the jitter check.
+    const auto total = [&](const std::vector<float>& image) {
+        double sum = 0.0;
+        for (size_t i = 0; i < image.size(); i += 4)
+            sum += std::max(image[i] + image[i + 1] + image[i + 2] - 0.029f, 0.0f);
+        return sum;
+    };
+    // Per star in view: the peak near its projected centre, and its footprint, the pixels above a quarter of the peak.
+    std::vector<float> peaks, footprints[2];
+    for (UINT i = 0; i < kStars; ++i)
+    {
+        const Float3 p{vertices[i * 24], vertices[i * 24 + 1], vertices[i * 24 + 2]};
+        const float w = Dot(p, forward);
+        if (w <= 0.0f)
+            continue;
+        const float x = (Dot(p, right) / tanX / w * 0.5f + 0.5f) * width, y = (0.5f - Dot(p, up) / tanY / w * 0.5f) * height;
+        if (x < 4 || y < 4 || x > width - 5 || y > height - 5)
+            continue;
+        for (int k = 0; k < 2; ++k)
+        {
+            const auto& image = k ? after : before;
+            const auto light = [&](int dx, int dy) {
+                const size_t at = (static_cast<size_t>(y + dy) * width + static_cast<size_t>(x + dx)) * 4;
+                return image[at] + image[at + 1] + image[at + 2] - 0.029f;
+            };
+            float peak = 0.0f;
+            for (int dy = -3; dy <= 3; ++dy)
+                for (int dx = -3; dx <= 3; ++dx)
+                    peak = std::max(peak, light(dx, dy));
+            int footprint = 0;
+            for (int dy = -3; dy <= 3; ++dy)
+                for (int dx = -3; dx <= 3; ++dx)
+                    footprint += light(dx, dy) > peak * 0.25f;
+            footprints[k].push_back(static_cast<float>(footprint));
+            if (k)
+                peaks.push_back(peak);
+        }
+    }
+    if (peaks.empty())
+        return 1;
+    for (auto& values : footprints)
+        std::sort(values.begin(), values.end());
+    std::sort(peaks.begin(), peaks.end());
+    const float median = peaks[peaks.size() / 2], top = peaks[peaks.size() * 99 / 100];
+    const float stockSize = footprints[0][footprints[0].size() / 2], pointSize = footprints[1][footprints[1].size() / 2];
+    const double totalAfter = total(after), change = totalAfter > 0.0 ? std::fabs(total(shifted) - totalAfter) / totalAfter : 1.0;
+    std::printf("  Stars: %zu in view; median star covers %.0f pixels stock and %.0f as points; brightest 1%% %.2f against "
+        "median %.2f; half-pixel jitter changes total light by %.2f%%.\n", peaks.size(), stockSize, pointSize, top, median,
+        change * 100.0);
+    if (folder)
+    {
+        std::vector<float> crops[2];
+        for (int k = 0; k < 2; ++k)
+        {
+            const auto& source = k ? after : before;
+            crops[k].resize(kWidth * kHeight * 4);
+            // The pair shows the middle 960x540 of each image at full resolution.
+            for (UINT y = 0; y < kHeight; ++y)
+                std::copy_n(&source[((static_cast<size_t>(y) + height / 4) * width + width / 4) * 4], kWidth * 4,
+                    &crops[k][static_cast<size_t>(y) * kWidth * 4]);
+        }
+        WritePair(std::string(folder) + "/stars-night.bmp", crops[0], crops[1], kWidth / 4, kHeight / 4);
+    }
+    return pointSize <= 5.0f && stockSize >= 12.0f && top >= median * 4.0f && change <= 0.05 ? 0 : 1;
+}
+
 int main(int argc, char** argv)
 {
     const char* folder = argc > 1 ? argv[1] : nullptr;
@@ -2717,6 +2921,8 @@ int main(int argc, char** argv)
         return RenderUnderwaterUp(folder) ? 1 : 0;
     if (!std::strcmp(only, "night"))
         return RenderNightClouds(folder) ? 1 : 0;
+    if (!std::strcmp(only, "stars"))
+        return RenderStars(folder);
     if (!std::strcmp(only, "wet"))
         return RenderWetGround(folder) ? 1 : 0;
     if (!std::strcmp(only, "aa"))
@@ -2758,6 +2964,7 @@ int main(int argc, char** argv)
     failures += RenderUnderwaterUp(folder);
     failures += RenderNightClouds(folder);
     failures += RenderWetGround(folder);
+    failures += RenderStars(folder);
     std::printf(failures ? "Showcase failed.\n" : "Water and precipitation behave.\n");
     waterPack.reset();
     return failures ? 1 : 0;

@@ -10,7 +10,7 @@ using ShaderLog = void (*)(const char* message);
 /// <summary>Which stock shaders to replace.</summary>
 /// <remarks>
 /// glowEdge is the depth fade width of light glow sprites as a fraction of each sprite's radius, 0 for stock. water and
-/// sky are the Water and Sky setting levels, 0 for stock. hideClouds discards the flat cloud layers. sceneDepth keeps
+/// sky are the Water and Sky setting levels, 0 for stock; any Sky level also draws the stars as points. hideClouds discards the flat cloud layers. sceneDepth keeps
 /// the game's linear depth for SceneDepth.
 /// </remarks>
 struct ShaderOptions

@@ -1446,6 +1446,20 @@ int main(int argc, char** argv)
         {{"SV_Position", 0, 0, 4, 0}, {"TEXCOORD", 0, 0, 4, 0}}, 32,
         {{1, Constants({1.5033f, 0.064061f, -2.408E-06f, 0.24079f, -7.5495E-06f, 2.7417f, 9.6121E-07f, -0.09612f, 0.37481f,
             -0.25689f, 9.6581E-06f, -0.96581f, 0, 0, 0.50001f, 0.00048828f, 0.51562f, 0.57812f, 0, 0})}});
+    const auto star = Compile(graphics::sources::kStars, "PixelMain", "ps_4_0", {{"STARS", "0"}});
+    failures += PixelParity("Stars", Stock("5d0c83ebc6c6e19a64afb20ca3e4b49b"), star.Get(),
+        {{"TEXCOORD", 0, {0, 0, 0, 0}, {1, 1, 0, 0}}}, 1, {{1, Constants({0, 0, 0, Uniform(0, 1)})}},
+        {{0, RandomTexture(0.0f, 1.0f)}});
+    const auto starVertex = Compile(graphics::sources::kStars, "VertexMain", "vs_4_0", {{"STARS", "0"}, {"VERTEX", "1"}});
+    std::vector<float> starGlobals(20);
+    for (auto& value : starGlobals)
+        value = Uniform(-2.0f, 2.0f);
+    failures += VertexParity("Star vertices", Stock("7db0cbfa576704eeab7f9188c78aa75f"), starVertex.Get(),
+        {{"POSITION", 0, DXGI_FORMAT_R32G32B32A32_FLOAT, 0, 0, D3D10_INPUT_PER_VERTEX_DATA, 0}},
+        {{-1, 1}, {-1, 1}, {-1, 1}, {0, 3}},
+        {{"SV_Position", 0, 0, 4, 0}, {"TEXCOORD", 0, 0, 2, 0}}, 24, {{1, Constants(starGlobals)}});
+    failures += !Compile(graphics::sources::kStars, "PixelMain", "ps_4_0", {{"STARS", "1"}}) ||
+        !Compile(graphics::sources::kStars, "VertexMain", "vs_4_0", {{"STARS", "1"}, {"VERTEX", "1"}});
     const auto glowVertex = Compile(graphics::sources::kGlow, "VertexMain", "vs_4_0", {});
     std::vector<float> vertexGlobals(56);
     for (auto& value : vertexGlobals)

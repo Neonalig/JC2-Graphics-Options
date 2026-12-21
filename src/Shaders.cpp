@@ -64,6 +64,9 @@ Checksum dirtRoadShader{{0xd7, 0x2d, 0x14, 0x48, 0x6c, 0xbc, 0xfd, 0xe6, 0x0e, 0
 // NVIDIA water surface, nvwatershader_lod0.
 Checksum waterShader{{0xd0, 0xd4, 0xa9, 0x89, 0x12, 0x22, 0x69, 0xd0, 0xfa, 0xc1, 0x1f, 0x5c, 0xf8, 0x03, 0xd3, 0xc6}};
 // Sky dome gradient, skygradientshader.
+// Night stars, starsshader.
+Checksum starShader{{0x5d, 0x0c, 0x83, 0xeb, 0xc6, 0xc6, 0xe1, 0x9a, 0x64, 0xaf, 0xb2, 0x0c, 0xa3, 0xe4, 0xb4, 0x9b}};
+Checksum starVertexShader{{0x7d, 0xb0, 0xcb, 0xfa, 0x57, 0x67, 0x04, 0xee, 0xab, 0x7f, 0x91, 0x88, 0xc7, 0x8a, 0xa7, 0x5f}};
 Checksum skyShader{{0x06, 0x10, 0xee, 0x5b, 0xd8, 0xc0, 0xe3, 0xe2, 0xad, 0xc2, 0x7a, 0xdd, 0xc2, 0xa2, 0xdc, 0x20}};
 Checksum waterVertexShader{
     {0x3c, 0xa0, 0x5b, 0x32, 0xb9, 0x8a, 0x8d, 0x7b, 0xe6, 0x77, 0x9f, 0xb4, 0x4f, 0x37, 0xf5, 0x77}};
@@ -151,6 +154,9 @@ ID3D10Resource* depthTexture{};
 ComPtr<ID3D10ShaderResourceView> depthView;
 unsigned depthDraws{};
 ComPtr<ID3D10Buffer> skyConstants;
+ID3D10VertexShader* starVs{};
+ComPtr<ID3D10Buffer> starConstants, savedStarSlot;
+bool starBound{}, loggedStars{};
 ComPtr<ID3D10Buffer> occlusionConstants;
 ID3D10PixelShader* occlusionPs{};
 bool loggedOcclusion{};
@@ -289,6 +295,46 @@ bool SameSize(ID3D10RenderTargetView* target)
     D3D10_TEXTURE2D_DESC desc{};
     texture->GetDesc(&desc);
     return desc.Width == depthWidth && desc.Height == depthHeight;
+}
+
+/// <summary>Fills and binds the star constants at VS b5: the size of a pixel in NDC, the clock and the image height
+/// over 1080.</summary>
+void BindStars(ID3D10Device* device)
+{
+    if (!starConstants)
+    {
+        const D3D10_BUFFER_DESC desc{16, D3D10_USAGE_DYNAMIC, D3D10_BIND_CONSTANT_BUFFER, D3D10_CPU_ACCESS_WRITE, 0};
+        if (FAILED(device->CreateBuffer(&desc, nullptr, &starConstants)))
+        {
+            Write("Could not create the star constants. The stars stay stock.");
+            return;
+        }
+    }
+    UINT count = 1;
+    D3D10_VIEWPORT viewport{};
+    device->RSGetViewports(&count, &viewport);
+    if (!viewport.Width || !viewport.Height)
+        return;
+    const float values[4]{2.0f / viewport.Width, 2.0f / viewport.Height,
+        static_cast<float>(GetTickCount64() % 3600000ull) / 1000.0f, viewport.Height / 1080.0f};
+    void* data{};
+    if (SUCCEEDED(starConstants->Map(D3D10_MAP_WRITE_DISCARD, 0, &data)))
+    {
+        std::memcpy(data, values, sizeof(values));
+        starConstants->Unmap();
+    }
+    if (!starBound)
+        device->VSGetConstantBuffers(kSkySlot, 1, &savedStarSlot);
+    ID3D10Buffer* buffer = starConstants.Get();
+    device->VSSetConstantBuffers(kSkySlot, 1, &buffer);
+    starBound = true;
+    if (!loggedStars)
+    {
+        loggedStars = true;
+        char line[96];
+        std::snprintf(line, sizeof(line), "Drawing the stars as points at %ux%u.", viewport.Width, viewport.Height);
+        Write(line);
+    }
 }
 
 /// <summary>Fills and binds the sky constants: the sun direction, and the haze and fog colour another mod set.</summary>
@@ -765,6 +811,8 @@ void STDMETHODCALLTYPE DrawIndexed(ID3D10Device* device, UINT count, UINT start,
 {
     if (shadowCasters.atlasHeight)
         CountShadowCaster(device, count, start, base);
+    if (starVs && currentVs == starVs)
+        BindStars(device);
     if (Position(terrainPs, currentPs))
     {
         if (!smoothTerrain)
@@ -810,6 +858,9 @@ void STDMETHODCALLTYPE DrawIndexed(ID3D10Device* device, UINT count, UINT start,
 
 void STDMETHODCALLTYPE Draw(ID3D10Device* device, UINT count, UINT start)
 {
+    // The star quads read the viewport, which is only certain at the draw.
+    if (starVs && currentVs == starVs)
+        BindStars(device);
     // The linear depth pass draws one full-screen triangle; its target is only certain at the draw.
     if (currentPs && (currentPs == depthPs || currentPs == depthSinglePs))
     {
@@ -899,6 +950,13 @@ void STDMETHODCALLTYPE VSSetShader(ID3D10Device* device, ID3D10VertexShader* sha
 {
     vsSetShader(device, shader);
     currentVs = shader;
+    if (starBound && shader != starVs)
+    {
+        ID3D10Buffer* saved = savedStarSlot.Get();
+        device->VSSetConstantBuffers(kSkySlot, 1, &saved);
+        savedStarSlot.Reset();
+        starBound = false;
+    }
     // The sky pixel shader may already be bound when the sky vertex shader follows it.
     if (currentPs && SkyPixel(currentPs) != currentPs)
         PSSetShader(device, currentPs);
@@ -936,6 +994,8 @@ void Replaced(const Swap& swap, void* shader)
         skyPs = static_cast<ID3D10PixelShader*>(shader);
     else if (swap.stock == &skyVertexShader)
         skyVs = static_cast<ID3D10VertexShader*>(shader);
+    else if (swap.stock == &starVertexShader)
+        starVs = static_cast<ID3D10VertexShader*>(shader);
     else if (swap.stock == &waterShader)
         waterPs.push_back(static_cast<ID3D10PixelShader*>(shader));
     else if (swap.stock == &waterVertexShader)
@@ -1113,7 +1173,9 @@ bool Compile(const ShaderOptions& options)
             Add("water vertex", waterVertexShader, true, sources::kWater, "VertexMain", {{"WATER", water}, {"VERTEX", "1"}});
     if (options.sky > 0)
         compiled &= Add("sky", skyShader, false, sources::kSky, "PixelMain", {{"SKY", sky}}) &&
-            Add("sky vertex", skyVertexShader, true, sources::kSky, "VertexMain", {{"SKY", sky}, {"VERTEX", "1"}});
+            Add("sky vertex", skyVertexShader, true, sources::kSky, "VertexMain", {{"SKY", sky}, {"VERTEX", "1"}}) &&
+            Add("star", starShader, false, sources::kStars, "PixelMain", {{"STARS", "1"}}) &&
+            Add("star vertex", starVertexShader, true, sources::kStars, "VertexMain", {{"STARS", "1"}, {"VERTEX", "1"}});
     if (options.precipitation > 0)
         compiled &= Add("precipitation vertex", precipitationShader, true, sources::kPrecipitation, "VertexMain",
             {{"PRECIPITATION", "1"}});

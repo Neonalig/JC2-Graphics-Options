@@ -1017,6 +1017,93 @@ float4 PixelMain(Sky sky) : SV_Target
 #endif
 )";
 
+// Night stars, the stock "starsshader" pair. Each star is six vertices of a quad around POSITION.xyz, sized by
+// POSITION.w times the screen-fixed cb1[4].xy and textured with a round sprite. STARS 0 compiles the stock pair. 1 draws
+// each star as a point of light a pixel or two across at 1080p, scaled with the image height: brightness, a slight
+// colour temperature and a twinkle phase come from a hash of the star's position, a few bright stars get a soft glow,
+// and stars low over the horizon twinkle more. Star constants at VS b5 hold the size of a pixel in NDC in xy, the clock
+// in seconds in z and the image height over 1080 in w. The stock fade in cb1[0].w still sets the alpha.
+constexpr char kStars[] = R"(
+cbuffer Star : register(b1) { float4 star[5]; };
+#if STARS > 0
+cbuffer Stars : register(b5) { float4 starScreen; };
+#endif
+Texture2D sprite : register(t0);
+SamplerState spriteSampler : register(s0);
+
+struct Star
+{
+    float4 position : SV_Position;
+    float2 texcoord : TEXCOORD0;
+#if STARS > 0
+    float4 light : TEXCOORD1;  // rgb: colour times brightness, a: glow weight
+    float2 shape : TEXCOORD2;  // x: quad radius, y: core width, both in pixels
+#endif
+};
+
+#if VERTEX
+// A 0 to 1 hash of a star's position bits and a salt, the same every frame.
+float Hash(float3 p, uint salt)
+{
+    uint3 v = asuint(p);
+    uint h = v.x * 747796405u + v.y * 2891336453u + v.z * 277803737u + salt * 3266489917u;
+    h ^= h >> 16;
+    h *= 2246822519u;
+    h ^= h >> 13;
+    h *= 3266489917u;
+    h ^= h >> 16;
+    return (h & 0xFFFFFFu) / 16777216.0;
+}
+
+Star VertexMain(float4 position : POSITION, uint id : SV_VertexID)
+{
+    float2 corner = float2((id & 1) ? 1.0 : -1.0, (id + 1) % 6 < 3 ? 1.0 : -1.0);
+    float3 clip = position.y * star[1].xyw;
+    clip = position.x * star[0].xyw + clip;
+    clip = position.z * star[2].xyw + clip;
+    clip += star[3].xyw;
+    Star output;
+    output.texcoord = corner * 0.5 + 0.5;
+#if STARS == 0
+    output.position = float4(corner * star[4].xy * (clip.z * position.w) + clip.xy, 0.0, clip.z);
+#else
+    float level = Hash(position.xyz, 1u), warmth = Hash(position.xyz, 2u), phase = Hash(position.xyz, 3u) * 6.2832;
+    // Many faint stars and a few bright ones.
+    float bright = pow(level, 7.0);
+    float scale = max(starScreen.w, 0.5);
+    float core = 0.6 * scale;
+    float glow = smoothstep(0.45, 1.0, bright);
+    float radius = lerp(2.2, 6.0, glow) * scale;
+    output.position = float4(corner * starScreen.xy * (radius * clip.z) + clip.xy, 0.0, clip.z);
+    // Cooler red-orange through white to pale blue.
+    float3 colour = warmth < 0.5 ? lerp(float3(1.0, 0.76, 0.55), 1.0, warmth * 2.0) :
+        lerp(1.0, float3(0.75, 0.85, 1.0), warmth * 2.0 - 1.0);
+    // Air near the horizon makes stars twinkle more.
+    float low = 1.0 - saturate(normalize(position.xyz).y * 3.0);
+    float clock = starScreen.z;
+    float twinkle = sin(clock * (2.0 + 3.0 * warmth) + phase) * 0.6 + sin(clock * (5.3 - 2.0 * level) + phase * 2.3) * 0.4;
+    twinkle = 1.0 + twinkle * lerp(0.08, 0.45, low);
+    output.light = float4(colour * (0.3 + 2.7 * bright) * twinkle, glow);
+    output.shape = float2(radius, core);
+#endif
+    return output;
+}
+#else
+float4 PixelMain(Star input) : SV_Target
+{
+#if STARS == 0
+    return float4(sprite.Sample(spriteSampler, input.texcoord).xyz, star[0].w);
+#else
+    float2 offset = (input.texcoord * 2.0 - 1.0) * input.shape.x;
+    float d2 = dot(offset, offset);
+    float core = exp(-0.5 * d2 / (input.shape.y * input.shape.y));
+    float halo = exp(-0.5 * d2 / (9.0 * input.shape.y * input.shape.y)) * 0.12 * input.light.a;
+    return float4(input.light.rgb * (core + halo), star[0].w);
+#endif
+}
+#endif
+)";
+
 // Rain and snow particles, the stock "weather" vertex shader. Each particle is a quad stretched along its motion
 // relative to the camera. TEXCOORD1.z packs the quad corner, the kind (rain below 0.5) and the opacity. PRECIPITATION 0
 // compiles the stock shader; 1 clips every particle, for the scene filters' own precipitation to replace.
