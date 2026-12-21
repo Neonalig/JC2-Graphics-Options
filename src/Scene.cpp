@@ -993,7 +993,8 @@ float RainCovered(float3 world)
 
 // Rain-soaked ground. Upward surfaces not under rain cover within 200 m darken and mirror the scene and the sky with
 // Schlick's Fresnel, more as the rain goes on; particleBox.w is the wetness, 0 to 1. Normals come from the scene depth
-// over a span that widens with distance, and flatten towards straight up past 40 m so far triangles do not show.
+// over a span that widens with distance. How wet a surface gets follows its own slope at every distance; only the
+// reflection direction flattens towards straight up past 40 m, so far triangles do not show in it.
 // Reflections march the scene depth in 16 growing steps and fall back to the horizon sky.
 float4 WetMain(float4 position : SV_Position) : SV_Target
 {
@@ -1006,13 +1007,12 @@ float4 WetMain(float4 position : SV_Position) : SV_Target
     float3 normal = normalize(cross(SurfaceStep(uv, here, depth, float2(texel.x, 0.0)),
         SurfaceStep(uv, here, depth, float2(0.0, texel.y))));
     normal *= dot(normal, here) > 0.0 ? -1.0 : 1.0;
-    if (normal.y < 0.6)
-        discard;
+    float level = smoothstep(0.8, 0.97, normal.y);
     normal = normalize(lerp(normal, float3(0.0, 1.0, 0.0), 0.85 * smoothstep(40.0, 160.0, depth)));
     float2 ground = cameraOrigin.xz + here.xz;
     float puddle = smoothstep(0.45, 0.7, Fbm(float3(ground * 0.35, 0.0), 2));
     // The sea keeps its own surface: wetting fades in from 0.1 to 0.8 m above sea level.
-    float wet = particleBox.w * smoothstep(0.7, 0.95, normal.y) * (1.0 - smoothstep(120.0, 200.0, depth)) *
+    float wet = particleBox.w * level * (1.0 - smoothstep(120.0, 200.0, depth)) *
         lerp(0.6, 1.0, puddle) * smoothstep(0.1, 0.8, cameraOrigin.y + here.y - fogTerms.z);
     if (wet <= 0.01)
         discard;

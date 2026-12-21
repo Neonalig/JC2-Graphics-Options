@@ -2415,10 +2415,47 @@ int RenderWetGround(const char* folder)
         shot.sunColor = {1.2f, 1.2f, 1.3f};
         shot.skyTop = {0.3f, 0.33f, 0.38f};
         shot.skyHorizon = {0.45f, 0.48f, 0.52f};
+        shotWetness = 0.0f;
+        auto dryFrame = Prepare(shot);
+        const auto dry = DrawScene(shot, dryFrame, chosen);
+        shotWetness = 1.0f;
         auto frame = Prepare(shot);
         const auto wet = DrawScene(shot, frame, chosen);
+        shotWetness = -1.0f;
+        if (dry.empty() || wet.size() != dry.size())
+            ++failures;
+        else
+        {
+            // Steep ground stays as dry far away as near by, rather than turning wet in a band past 40 m.
+            const auto depth = Read(frame.linear.texture.Get());
+            const auto& lens = frame.camera;
+            size_t count[2]{}, changed[2]{};
+            for (UINT y = 0; y < kHeight; ++y)
+                for (UINT x = 0; x < kWidth; ++x)
+                {
+                    const size_t i = static_cast<size_t>(y) * kWidth + x;
+                    const float sx = (x + 0.5f) / kWidth * 2.0f - 1.0f, sy = 1.0f - (y + 0.5f) / kHeight * 2.0f;
+                    const Float3 at = shot.camera + (lens.forward + lens.right * (sx * lens.tanX) + lens.up * (sy * lens.tanY)) * depth[i];
+                    const float dx = PanauHeight(at.x + 2.0f, at.z) - PanauHeight(at.x - 2.0f, at.z);
+                    const float dz = PanauHeight(at.x, at.z + 2.0f) - PanauHeight(at.x, at.z - 2.0f);
+                    const float up = 4.0f / std::sqrt(dx * dx + dz * dz + 16.0f);
+                    const int bin = depth[i] < 35.0f ? 0 : depth[i] > 45.0f && depth[i] < 150.0f ? 1 : -1;
+                    if (bin < 0 || up > 0.86f || std::fabs(at.y - PanauHeight(at.x, at.z)) > 1.0f)
+                        continue;
+                    ++count[bin];
+                    changed[bin] += std::fabs(Luma(&wet[i * 4]) - Luma(&dry[i * 4])) > 0.04f * Luma(&dry[i * 4]) + 0.002f;
+                }
+            const double nearShare = count[0] ? double(changed[0]) / count[0] : 0.0;
+            const double farShare = count[1] ? double(changed[1]) / count[1] : 0.0;
+            std::printf("  wet-hills: rain wets %.1f%% of steep ground within 35 m (%zu px) and %.1f%% at 45 to 150 m (%zu px).\n",
+                nearShare * 100.0, count[0], farShare * 100.0, count[1]);
+            failures += count[1] > 500 && farShare < 0.1 && nearShare < 0.2 ? 0 : 1;
+        }
         if (folder && !wet.empty())
+        {
+            WriteImage(std::string(folder) + "/wet-hills-dry.bmp", dry);
             WriteImage(std::string(folder) + "/wet-hills.bmp", wet);
+        }
     }
     graphics::SetCloudClock(-1.0f);
     return failures;

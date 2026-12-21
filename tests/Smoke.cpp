@@ -1148,9 +1148,8 @@ int main(int argc, char** argv)
     wild.distantLights = 3;
     wild.farTraffic = 2;
     wild.terrainDetail = 2;
-    wild.terrainSmoothing = 2;
     wild.terrainDistance = 2;
-    if (Sanitized(wild).distantLights || Sanitized(wild).farTraffic || Sanitized(wild).terrainDetail || Sanitized(wild).terrainSmoothing ||
+    if (Sanitized(wild).distantLights || Sanitized(wild).farTraffic || Sanitized(wild).terrainDetail ||
         Sanitized(wild).terrainDistance)
         return 28;
     if (const int result = SharpenOnWarp())
@@ -1186,7 +1185,7 @@ int main(int argc, char** argv)
     // Every swap compiles with all options on, in the startup job, and the job signals the device hook.
     {
         using namespace graphics::shaders;
-        queuedOptions = {0.5f, 2, 2, true, true, true, 1, 1, 1};
+        queuedOptions = {0.5f, 2, 2, true, true, true, 1, 1};
         queuedDone = CreateEventW(nullptr, TRUE, FALSE, nullptr);
         if (!CompileJob() || WaitForSingleObject(queuedDone, 0) != WAIT_OBJECT_0)
             return 54;

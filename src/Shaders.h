@@ -22,10 +22,9 @@ struct ShaderOptions
     bool sceneDepth{};
     bool fadeOcclusion{};
     int precipitation{};
-    int terrain{};   // 0 stock, 1 detail noise.
-    int smoothing{}; // 0 stock, 1 smoothed normals.
+    int terrain{}; // Road detail: 0 stock, 1 warped surface and hashed cracks.
 
-    bool Any() const { return glowEdge > 0.0f || water > 0 || sky > 0 || hideClouds || sceneDepth || fadeOcclusion || precipitation > 0 || terrain > 0 || smoothing > 0; }
+    bool Any() const { return glowEdge > 0.0f || water > 0 || sky > 0 || hideClouds || sceneDepth || fadeOcclusion || precipitation > 0 || terrain > 0; }
 };
 
 /// <summary>Replaces stock shaders with extended versions as the game creates them.</summary>

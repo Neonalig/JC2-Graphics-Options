@@ -135,7 +135,6 @@ graphics::Options ReadOptions(const wchar_t* ini)
     options.distantLights = Setting(ini, L"DistantLights", options.distantLights);
     options.farTraffic = Setting(ini, L"FarTraffic", options.farTraffic);
     options.terrainDetail = Setting(ini, L"TerrainDetail", options.terrainDetail);
-    options.terrainSmoothing = Setting(ini, L"TerrainSmoothing", options.terrainSmoothing);
     options.terrainDistance = Setting(ini, L"TerrainDistance", options.terrainDistance);
     options.renderScale = Setting(ini, L"RenderScale", options.renderScale);
     options.nativeHud = Setting(ini, L"HudResolution", 0) == 0;
@@ -454,7 +453,7 @@ extern "C" __declspec(dllexport) void __cdecl InitializeASI()
         options.fog > 0 || options.sunShafts > 0 || options.clouds > 0 || options.bounce > 0 || options.precipitation > 0 ||
             options.skyAmbient > 0 || options.cloudShadows > 0 || options.weatherGrade > 0 || options.distantGrass > 0 ||
             options.distantLights > 0 || options.farTraffic > 0, true,
-        options.precipitation, options.terrainDetail, options.terrainSmoothing};
+        options.precipitation, options.terrainDetail};
     if (shaderOptions.Any())
         graphics::QueueShaderCompile(shaderOptions, &Log);
     if ((options.mipBias > 0 || shaderOptions.Any()) &&
@@ -467,7 +466,7 @@ extern "C" __declspec(dllexport) void __cdecl InitializeASI()
         if (!jc2::ScheduleStartup("GraphicsOptions::WaterTextures", [] { return graphics::water::RegisterPacks(packRoot, &Log); }))
             Log("Could not queue the water texture packs. Install Asset Composition 0.23.0 or later.");
     }
-    if (options.water > 0 || options.distantGrass > 0 || options.terrainSmoothing > 0)
+    if (options.water > 0 || options.distantGrass > 0)
         graphics::watermap::Start(root, &Log);
     if (options.distantLights > 0)
         graphics::lights::Start(root, &Log);

@@ -65,8 +65,7 @@ struct Options
     int distantGrass{};  // 0 off, then grass to 200, 400 and 800 m.
     int distantLights{}; // 0 off, 1 Dim, 2 Bright.
     int farTraffic{};    // 0 off, 1 on.
-    int terrainDetail{}; // 0 stock terrain, 1 detail noise.
-    int terrainSmoothing{}; // 0 off, 1 smoothed normals.
+    int terrainDetail{}; // Road detail: 0 stock roads, 1 warped surface and hashed cracks.
     int terrainDistance{};  // 0 stock terrain mesh rings, 1 extended.
     int renderScale{100};
     bool nativeHud{true};
@@ -160,7 +159,6 @@ inline Options Sanitized(Options options)
     options.distantLights = Within(options.distantLights, 0, 2, 0);
     options.farTraffic = Within(options.farTraffic, 0, 1, 0);
     options.terrainDetail = Within(options.terrainDetail, 0, 1, 0);
-    options.terrainSmoothing = Within(options.terrainSmoothing, 0, 1, 0);
     options.terrainDistance = Within(options.terrainDistance, 0, 1, 0);
     options.hdrPaperWhite = options.hdrPaperWhite == 0 ? 0 : Within(options.hdrPaperWhite, 80, 500, 0);
     options.hdrContrast = Within(options.hdrContrast, 50, 200, 115);

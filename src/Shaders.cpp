@@ -53,12 +53,6 @@ Checksum linearDepthShader{
 // The same linear view depth from the single-sample depth buffer, drawn when MSAA is off.
 Checksum linearDepthSingleShader{
     {0x4e, 0x31, 0x01, 0x24, 0xa9, 0x69, 0xe0, 0x20, 0xae, 0xbd, 0xb7, 0x1e, 0xae, 0x62, 0x4a, 0xa3}};
-// Near terrain, fastterrainshader.
-Checksum terrainShader{{0x98, 0x43, 0xee, 0x84, 0xb4, 0x60, 0xc7, 0xea, 0xda, 0x04, 0xc9, 0xf9, 0x46, 0x2d, 0xbc, 0x34}};
-Checksum terrainVertexShader{{0x38, 0x7c, 0xcb, 0x38, 0xf5, 0xca, 0xdb, 0x7c, 0x20, 0xc4, 0x37, 0x0b, 0x24, 0x44, 0x0e, 0x88}};
-// Mid-distance terrain patches, fastterrainshader_blend, and far terrain, fastterrainshader_global.
-Checksum blendTerrainShader{{0xb9, 0x07, 0xdf, 0xc9, 0x55, 0xd7, 0x87, 0xe3, 0x5f, 0xae, 0x37, 0xc3, 0x68, 0x83, 0x97, 0x5a}};
-Checksum farTerrainShader{{0x01, 0xd5, 0x1b, 0xae, 0xe0, 0x54, 0x61, 0x77, 0x5c, 0x1d, 0x0f, 0xf4, 0x60, 0x6c, 0x66, 0x35}};
 // Paved roads, splineroad, and dirt roads, dirtroad.
 Checksum roadShader{{0xb9, 0x9e, 0x49, 0x18, 0x74, 0x46, 0xce, 0x5d, 0x3a, 0x12, 0xbd, 0x9c, 0x26, 0x34, 0x28, 0xee}};
 Checksum dirtRoadShader{{0xd7, 0x2d, 0x14, 0x48, 0x6c, 0xbf, 0xcd, 0xe6, 0x0e, 0xe8, 0xa9, 0xca, 0x51, 0x3e, 0x55, 0xc6}};
@@ -124,12 +118,7 @@ ID3D10VertexShader* skyVs{};
 // any of them.
 std::vector<ID3D10PixelShader*> waterPs;
 std::vector<ID3D10VertexShader*> waterVs;
-std::vector<ID3D10PixelShader*> terrainPs;
 std::vector<ID3D10PixelShader*> roadPs;
-// Terrain Smoothing: the terrain shaders read the height map, filtered by heightSampler at kHeightSamplerSlot.
-bool smoothTerrain{};
-constexpr UINT kHeightSamplerSlot = 13;
-ComPtr<ID3D10SamplerState> heightSampler;
 bool loggedWaterDraw{};
 ComPtr<ID3D10Buffer> oceanConstants;
 ocean::Sea sea;
@@ -820,33 +809,6 @@ void STDMETHODCALLTYPE DrawIndexed(ID3D10Device* device, UINT count, UINT start,
         ++shadowCasters.depthOnlyDraws;
     if (starVs && currentVs == starVs)
         BindStars(device);
-    if (Position(terrainPs, currentPs))
-    {
-        if (!smoothTerrain)
-        {
-            gpu::Begin(device, gpu::kTerrain);
-            drawIndexed(device, count, start, base);
-            return gpu::End(device, gpu::kTerrain);
-        }
-        // The smoothed terrain shaders read the height map at t24 through s13.
-        ComPtr<ID3D10ShaderResourceView> vertexMap, pixelMap;
-        ComPtr<ID3D10SamplerState> sampler;
-        device->VSGetShaderResources(watermap::kSlot, 1, &vertexMap);
-        device->PSGetShaderResources(watermap::kSlot, 1, &pixelMap);
-        device->PSGetSamplers(kHeightSamplerSlot, 1, &sampler);
-        watermap::Bind(device);
-        ID3D10SamplerState* linear = heightSampler.Get();
-        device->PSSetSamplers(kHeightSamplerSlot, 1, &linear);
-        gpu::Begin(device, gpu::kSmoothing);
-        drawIndexed(device, count, start, base);
-        gpu::End(device, gpu::kSmoothing);
-        ID3D10ShaderResourceView* views[2]{vertexMap.Get(), pixelMap.Get()};
-        device->VSSetShaderResources(watermap::kSlot, 1, &views[0]);
-        device->PSSetShaderResources(watermap::kSlot, 1, &views[1]);
-        ID3D10SamplerState* restored = sampler.Get();
-        device->PSSetSamplers(kHeightSamplerSlot, 1, &restored);
-        return;
-    }
     if (Position(roadPs, currentPs))
     {
         gpu::Begin(device, gpu::kRoads);
@@ -1007,8 +969,6 @@ void Replaced(const Swap& swap, void* shader)
         waterPs.push_back(static_cast<ID3D10PixelShader*>(shader));
     else if (swap.stock == &waterVertexShader)
         waterVs.push_back(static_cast<ID3D10VertexShader*>(shader));
-    else if (swap.stock == &terrainShader || swap.stock == &blendTerrainShader || swap.stock == &farTerrainShader)
-        terrainPs.push_back(static_cast<ID3D10PixelShader*>(shader));
     else if (swap.stock == &roadShader || swap.stock == &dirtRoadShader)
         roadPs.push_back(static_cast<ID3D10PixelShader*>(shader));
     else if (swap.stock == &occlusionShader)
@@ -1186,17 +1146,11 @@ bool Compile(const ShaderOptions& options)
     if (options.precipitation > 0)
         compiled &= Add("precipitation vertex", precipitationShader, true, sources::kPrecipitation, "VertexMain",
             {{"PRECIPITATION", "1"}});
-    if (options.terrain > 0 || options.smoothing > 0)
-    {
-        const char* detail = options.terrain > 0 ? "1" : "0";
-        const char* smooth = options.smoothing > 0 ? "1" : "0";
-        compiled &= Add("terrain", terrainShader, false, sources::kTerrain, "main", {{"TERRAIN", detail}, {"SMOOTH", smooth}}) &&
-            Add("blend terrain", blendTerrainShader, false, sources::kTerrain, "BlendMain", {{"TERRAIN", detail}, {"SMOOTH", smooth}}) &&
-            Add("far terrain", farTerrainShader, false, sources::kTerrain, "FarMain", {{"TERRAIN", detail}, {"SMOOTH", smooth}});
-    }
+    // TODO: The game draws near ground with the 35 fastter_lod*sh* pixel shaders, not fastterrainshader. Terrain detail
+    // and smoothing need translations of those, or the near and far ground no longer match. The game picks each patch's
+    // permutation by square distance, so the terrain vertex shader must keep its square tier fades.
     if (options.terrain > 0)
-        compiled &= Add("terrain vertex", terrainVertexShader, true, sources::kTerrain, "VertexMain", {{"TERRAIN", "1"}, {"VERTEX", "1"}}) &&
-            Add("road", roadShader, false, sources::kRoad, "main", {{"ROAD", "1"}}) &&
+        compiled &= Add("road", roadShader, false, sources::kRoad, "main", {{"ROAD", "1"}}) &&
             Add("dirt road", dirtRoadShader, false, sources::kRoad, "DirtMain", {{"ROAD", "1"}});
     if (options.fadeOcclusion)
         compiled &= Add("ambient occlusion", occlusionShader, false, sources::kAmbientOcclusion, "main", {{"AO", "1"}});
@@ -1246,13 +1200,6 @@ bool Install(ID3D10Device* device, const ShaderOptions& options, const BYTE* ima
         WaitForSingleObject(queuedDone, INFINITE);
     if (queuedDone ? !queuedResult : !Compile(options))
         return false;
-    smoothTerrain = options.smoothing > 0;
-    if (smoothTerrain && !heightSampler)
-    {
-        const D3D10_SAMPLER_DESC desc{D3D10_FILTER_MIN_MAG_MIP_LINEAR, D3D10_TEXTURE_ADDRESS_CLAMP, D3D10_TEXTURE_ADDRESS_CLAMP,
-            D3D10_TEXTURE_ADDRESS_CLAMP, 0.0f, 1, D3D10_COMPARISON_NEVER, {}, 0.0f, D3D10_FLOAT32_MAX};
-        device->CreateSamplerState(&desc, &heightSampler);
-    }
     auto** base = *reinterpret_cast<void***>(device);
     if (base == privateTable)
         return true;
@@ -1280,9 +1227,9 @@ bool Install(ID3D10Device* device, const ShaderOptions& options, const BYTE* ima
     char line[224];
     std::snprintf(line, sizeof(line),
         "Shader swaps installed: soft light glow fades over %.0f%% of each glow's radius, water %d, sky %d, flat cloud "
-        "layers %s, scene depth %s, precipitation %d, terrain %d, smoothing %d.",
+        "layers %s, scene depth %s, precipitation %d, road detail %d.",
         options.glowEdge * 100.0f, options.water, options.sky, options.hideClouds ? "hidden" : "kept",
-        options.sceneDepth ? "kept" : "unused", options.precipitation, options.terrain, options.smoothing);
+        options.sceneDepth ? "kept" : "unused", options.precipitation, options.terrain);
     Write(line);
     return true;
 }

@@ -1359,22 +1359,22 @@
     },
     {
       "key": "TerrainDetail",
-      "label": "Terrain Detail",
+      "label": "Road Detail",
       "default": "0",
       "group": "Distance",
       "apply": "restart",
-      "description": "Hides the repeating ground texture pattern with noise, varies the ground's colour over large areas out to the horizon, turns the square ground type borders into natural ones, stops road cracks repeating every few metres and fades ground detail in circles instead of squares around you.",
+      "description": "Stops road cracks repeating every few metres and breaks up the repeating road surface pattern.",
       "choices": [
         {
           "value": "0",
           "label": "Off",
           "chip": "Vanilla",
-          "description": "The game's terrain shading."
+          "description": "The game's road shading."
         },
         {
           "value": "1",
           "label": "On",
-          "description": "Break up tiling and vary the ground colour."
+          "description": "Vary the road surface and cracks."
         }
       ]
     },
@@ -1396,27 +1396,6 @@
           "value": "1",
           "label": "Extended",
           "description": "Each mesh level reaches 22% further."
-        }
-      ]
-    },
-    {
-      "key": "TerrainSmoothing",
-      "label": "Terrain Smoothing",
-      "default": "0",
-      "group": "Distance",
-      "apply": "restart",
-      "description": "Lights the ground by its true, smoothed slope, so hills near you take sun and shade like distant ones.",
-      "choices": [
-        {
-          "value": "0",
-          "label": "Off",
-          "chip": "Vanilla",
-          "description": "The game's terrain lighting."
-        },
-        {
-          "value": "1",
-          "label": "Normals",
-          "description": "Light the ground by a smoothed slope."
         }
       ]
     },

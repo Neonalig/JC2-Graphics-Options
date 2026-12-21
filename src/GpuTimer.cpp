@@ -12,7 +12,7 @@ namespace
 {
 using Microsoft::WRL::ComPtr;
 
-constexpr const char* kNames[kSectionCount] = {"game scene", "shadows", "water", "distant grass", "distant lights", "far traffic", "terrain", "roads", "smoothed terrain", "bounce", "sky", "shade", "clouds",
+constexpr const char* kNames[kSectionCount] = {"game scene", "shadows", "water", "distant grass", "distant lights", "far traffic", "roads", "bounce", "sky", "shade", "clouds",
     "fog", "shafts", "grade", "precipitation", "underwater", "levels", "anti-aliasing", "sharpen"};
 constexpr ULONGLONG kLogInterval = 30000;
 // Frames longer than this are menus, loads or pauses and stay out of the figures.
