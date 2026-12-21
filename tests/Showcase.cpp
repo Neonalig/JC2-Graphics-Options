@@ -4,6 +4,7 @@
 // images.
 #include "../src/Plugin.cpp"
 #include "../src/Device.cpp"
+#include "../src/GpuTimer.cpp"
 #include "../src/Scene.cpp"
 #include "../src/World.cpp"
 #include "../src/Wake.cpp"
@@ -1525,6 +1526,82 @@ int RenderLook(const Shot& setting, const char* folder)
     return share > 0.05f ? 0 : 1;
 }
 
+/// <summary>The scene filters at their recommended levels keep the brightness of the game's own picture.</summary>
+/// <remarks>Compares the mean linear light of the land, with the image squared out of its gamma 2, against the picture
+/// with no filters, which must stay above 80% of it. Writes the two side by side.</remarks>
+int RenderBrightness(const Shot& setting, const char* folder)
+{
+    graphics::SetCloudClock(900.0f);
+    auto plain = Prepare(setting);
+    DrawWater(setting, plain, false);
+    const auto stock = Read(plain.color.texture.Get());
+    graphics::SceneFilters chosen{};
+    chosen.fog = 2;
+    chosen.clouds = 3;
+    chosen.sunShafts = 3;
+    chosen.bounce = 1;
+    chosen.cloudShadows = chosen.skyAmbient = chosen.weatherGrade = true;
+    auto filtered = Prepare(setting);
+    DrawWater(setting, filtered, false);
+    const auto after = DrawScene(setting, filtered, chosen);
+    graphics::SetCloudClock(-1.0f);
+    if (after.size() != stock.size())
+        return 1;
+    const auto depth = Read(plain.linear.texture.Get());
+    double before = 0, now = 0;
+    for (size_t i = 0; i < depth.size(); ++i)
+    {
+        if (depth[i] > 40000.0f)
+            continue;
+        const float a = Luma(&stock[i * 4]), b = Luma(&after[i * 4]);
+        before += a * a, now += b * b;
+    }
+    const double ratio = before > 0 ? now / before : 0;
+    std::printf("  %s: the filters keep %.0f%% of the land's light.\n", setting.name, ratio * 100.0);
+    if (folder)
+    {
+        std::vector<float> both(stock.size() * 2);
+        for (UINT y = 0; y < kHeight; ++y)
+        {
+            std::copy_n(&stock[y * kWidth * 4], kWidth * 4, &both[y * kWidth * 8]);
+            std::copy_n(&after[y * kWidth * 4], kWidth * 4, &both[y * kWidth * 8 + kWidth * 4]);
+        }
+        WriteImage(std::string(folder) + "/brightness-" + setting.name + ".bmp", both, kWidth * 2);
+    }
+    return ratio > 0.8 ? 0 : 1;
+}
+
+/// <summary>Brightness 150% gives the land half as much light again, and gamma 1.2 lifts it without moving black or
+/// white.</summary>
+int RenderLevels(const char* folder)
+{
+    const auto setting = JungleNoon();
+    graphics::SceneFilters chosen{};
+    chosen.levels = true;
+    const auto draw = [&](float brightness, float gamma) {
+        graphics::SetLevels(brightness, gamma);
+        auto frame = Prepare(setting);
+        DrawWater(setting, frame, false);
+        auto image = DrawScene(setting, frame, chosen);
+        graphics::SetLevels(1.0f, 1.0f);
+        return image;
+    };
+    const auto plain = draw(1.0f, 1.0f), brighter = draw(1.5f, 1.0f), lifted = draw(1.0f, 1.2f);
+    if (plain.empty() || brighter.size() != plain.size() || lifted.size() != plain.size())
+        return 1;
+    double light[3]{};
+    for (size_t i = 0; i < plain.size(); i += 4)
+    {
+        const float a = Luma(&plain[i]), b = Luma(&brighter[i]), c = Luma(&lifted[i]);
+        light[0] += a * a, light[1] += b * b, light[2] += c * c;
+    }
+    const double ratio = light[1] / light[0], lift = light[2] / light[0];
+    std::printf("  Brightness 150%% gives %.0f%% of the light, gamma 1.2 gives %.0f%%.\n", ratio * 100.0, lift * 100.0);
+    if (folder)
+        WriteImage(std::string(folder) + "/levels-brighter.bmp", brighter);
+    return ratio > 1.35 && ratio < 1.55 && lift > 1.05 ? 0 : 1;
+}
+
 /// <summary>A lightning flash in the game's sky reaches the fog and clouds on the same frame: the storm is drawn
 /// once, then again with the sky and light three times brighter, keeping the sky history between.</summary>
 int RenderFlash(const char* folder)
@@ -2278,6 +2355,13 @@ int main(int argc, char** argv)
         return RenderNightClouds(folder) ? 1 : 0;
     if (!std::strcmp(only, "wet"))
         return RenderWetGround(folder) ? 1 : 0;
+    if (!std::strcmp(only, "bright"))
+    {
+        int dark = 0;
+        for (const auto& setting : {StormHills(), Dusk(), JungleNoon()})
+            dark += RenderBrightness(setting, folder);
+        return dark + RenderLevels(folder) ? 1 : 0;
+    }
     int failures = 0;
     failures += OffshoreTaller();
     failures += FoamAtWaterline(folder);
@@ -2291,6 +2375,9 @@ int main(int argc, char** argv)
         failures += RenderPrecipitation(setting, folder);
     for (const auto& setting : {StormHills(), Dusk(), Desert(), DesertSandstorm(), JungleNoon()})
         failures += RenderLook(setting, folder);
+    for (const auto& setting : {StormHills(), Dusk(), JungleNoon()})
+        failures += RenderBrightness(setting, folder);
+    failures += RenderLevels(folder);
     failures += RenderFlash(folder);
     failures += Turn(RainOnBeach(), folder) + Turn(Sandstorm(), folder);
     failures += RenderPanau(folder);

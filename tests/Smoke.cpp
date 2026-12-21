@@ -1,5 +1,6 @@
 #include "../src/Plugin.cpp"
 #include "../src/Device.cpp"
+#include "../src/GpuTimer.cpp"
 #include "../src/Scene.cpp"
 #include "../src/World.cpp"
 #include "../src/Wake.cpp"

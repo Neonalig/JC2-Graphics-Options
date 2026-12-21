@@ -26,6 +26,8 @@ struct SceneFilters
     bool weatherGrade{}; // A colour grade that follows the weather and the ground in view.
     bool underwater{};   // The enhanced underwater view. Comes with the enhanced water.
     int distantGrass{};  // 0 off, then grass tufts to 200, 400 and 800 m.
+    bool levels{};       // Brightness and gamma, set at any time with SetLevels.
+    int cloudQuality{2}; // Volumetric cloud detail: 1 Low, 2 Medium, 3 High.
 
     bool Atmosphere() const
     {
@@ -147,6 +149,14 @@ float ViewDepth(const float (&projection)[16], float depth);
 /// the vtable slot could not be installed.
 /// </remarks>
 bool InstallSceneFilters(BYTE* image, const SceneFilters& filters, LogLine log);
+
+/// <summary>Sets the brightness and gamma of the 3D scene.</summary>
+/// <remarks>brightness multiplies linear light; gamma above 1 lifts mid tones. Both at 1 change nothing. Applies from
+/// the next frame when SceneFilters::levels is set.</remarks>
+void SetLevels(float brightness, float gamma);
+
+/// <summary>Sets a function the scene filters call once per 3D frame on the render thread, before drawing.</summary>
+void SetFrameCallback(void (*callback)());
 
 namespace scene
 {

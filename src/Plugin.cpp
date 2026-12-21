@@ -52,6 +52,23 @@ int Setting(const wchar_t* ini, const wchar_t* key, int fallback)
     return end != text && *end == L'\0' ? static_cast<int>(value) : fallback;
 }
 
+graphics::Options ReadOptions(const wchar_t* ini);
+
+jc2::LiveSettings liveSettings{"jc2.graphics-options"};
+wchar_t settingsPath[MAX_PATH]{};
+
+// Brightness and gamma follow the Mods menu without a restart.
+void ReadLevels()
+{
+    if (!liveSettings.Changed())
+        return;
+    const auto options = ReadOptions(settingsPath);
+    graphics::SetLevels(options.brightness / 100.0f, options.gamma / 100.0f);
+    char line[96];
+    sprintf_s(line, "Brightness %d%%, gamma %.2f.", options.brightness, options.gamma / 100.0f);
+    Log(line);
+}
+
 graphics::Options ReadOptions(const wchar_t* ini)
 {
     graphics::Options options;
@@ -77,6 +94,10 @@ graphics::Options ReadOptions(const wchar_t* ini)
     options.mipBias = Setting(ini, L"MipBias", options.mipBias);
     options.sharpening = Setting(ini, L"Sharpening", options.sharpening);
     options.antiAliasing = Setting(ini, L"AntiAliasing", options.antiAliasing);
+    options.brightness = Setting(ini, L"Brightness", options.brightness);
+    options.cloudQuality = Setting(ini, L"CloudQuality", options.cloudQuality);
+    options.msaa = Setting(ini, L"Msaa", options.msaa);
+    options.gamma = Setting(ini, L"Gamma", options.gamma);
     options.fog = Setting(ini, L"HeightFog", options.fog);
     options.sunShafts = Setting(ini, L"SunShafts", options.sunShafts);
     options.clouds = Setting(ini, L"VolumetricClouds", options.clouds);
@@ -127,28 +148,6 @@ bool InstallHook()
     // Another plugin may already wrap the import. Chain to whatever the slot holds.
     return jc2::HookImport(nullptr, "kernel32.dll", "GetCommandLineA", reinterpret_cast<void*>(&CommandLine),
         reinterpret_cast<void**>(&originalCommandLine));
-}
-
-// The shadow setup picks each cascade's size as (/shadowres ? 2048 : 1024) from an "and reg, 1024; add reg, 1024"
-// pair at two call sites. The atlas stacks three cascades, and D3D10 textures stop at 8192 texels.
-constexpr DWORD kShadowSizeSteps[] = {0x56FF93, 0x56FFD1};
-constexpr DWORD kVeryHighShadowSize = 2560;
-
-bool SetShadowSize(BYTE* image, DWORD size)
-{
-    for (const auto rva : kShadowSizeSteps)
-    {
-        auto* immediate = image + rva;
-        DWORD previous{};
-        if (!VirtualProtect(immediate, sizeof(DWORD), PAGE_EXECUTE_READWRITE, &previous))
-            return false;
-        const DWORD step = size - 1024;
-        std::memcpy(immediate, &step, sizeof(step));
-        DWORD unused{};
-        VirtualProtect(immediate, sizeof(DWORD), previous, &unused);
-        FlushInstructionCache(GetCurrentProcess(), immediate, sizeof(DWORD));
-    }
-    return true;
 }
 
 void DesktopSize(int& width, int& height)
@@ -247,13 +246,6 @@ extern "C" __declspec(dllexport) void __cdecl InitializeASI()
     display.log = &Log;
     if (!jc2::ConfigureDisplay(display))
         Log("Could not set the display output. Render Scale and HDR need Asset Composition 0.19.0 or later.");
-    if (options.shadowResolution == 2)
-    {
-        char line[96];
-        sprintf_s(line, SetShadowSize(image, kVeryHighShadowSize) ? "Shadow maps %lux%lu per cascade." :
-            "Could not set the shadow map size.", kVeryHighShadowSize, kVeryHighShadowSize);
-        Log(line);
-    }
     const int roadMips = Setting(ini.c_str(), L"RoadMips", 0);
     if (roadMips > 0)
         Log(roadMips == 1 ? "Texture Mips: Complete. Asset Composition publishes the rebuilt textures."
@@ -283,8 +275,9 @@ extern "C" __declspec(dllexport) void __cdecl InitializeASI()
         graphics::watermap::Start(root, &Log);
     const graphics::SceneFilters filters{options.antiAliasing, options.sharpening / 100.0f, options.fog, options.sunShafts,
         options.clouds, options.bounce, options.precipitation, options.cloudShadows > 0 && options.clouds > 0,
-        options.skyAmbient > 0, options.weatherGrade > 0, options.water > 0, options.distantGrass};
-    if (filters.antiAliasing > 0 || filters.sharpening > 0.0f || filters.Atmosphere())
+        options.skyAmbient > 0, options.weatherGrade > 0, options.water > 0, options.distantGrass, true, options.cloudQuality};
+    if (filters.antiAliasing > 0 || filters.sharpening > 0.0f || filters.Atmosphere() || options.brightness != 100 ||
+        options.gamma != 100)
     {
         char line[320];
         sprintf_s(line, "Scene filters: anti-aliasing %d, sharpening %d%%, height fog %d, sun shafts %d, clouds %d, bounce light %d, "
@@ -293,6 +286,8 @@ extern "C" __declspec(dllexport) void __cdecl InitializeASI()
             options.precipitation, filters.cloudShadows ? 1 : 0, options.skyAmbient, options.weatherGrade,
             filters.underwater ? 1 : 0, options.distantGrass);
         Log(line);
+        wcscpy_s(settingsPath, ini.c_str());
+        graphics::SetFrameCallback(&ReadLevels);
         if (!graphics::InstallSceneFilters(image, filters, &Log))
             Log("Could not hook the HUD pass. Scene filters are off.");
     }

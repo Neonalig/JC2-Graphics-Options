@@ -21,7 +21,7 @@ The mod passes the choices to JC2 as launch options at startup, the same way Ste
 | Ambient Occlusion | `/ssao` |
 | HBAO | `/hbao` |
 | Geometric Detail | `/lodfactor` |
-| Shadow Resolution | `/shadowres`. Very High also sets the cascade size to 2560 in game code |
+| Shadow Resolution | `/shadowres` |
 | Point Light Specular | `/plspec` |
 | Post Effects | `/posteffects` |
 | Soft Light Glow | None. Replaces the light glow shaders with ones that fade against the scene depth |
@@ -84,8 +84,8 @@ V-Sync, Film Grain, Screen Edge Fade, Ambient Occlusion, HBAO, Geometric Detail,
 36. HDR: HDR10 with Use HDR off in Windows. The log should say "Windows HDR is off for this display". Check the picture still shows and report how it looks.
 37. HDR with the Steam overlay and Asset Composition overlays such as startup toasts: check both stay readable.
 38. If DXVK is installed, check HDR in the same way. The log should list the DXGI path from the game folder.
-39. Shadow Resolution: Very High. Check the log has "Shadow maps 2560x2560 per cascade." Shadow edges on the ground, under cars and from palm leaves should be sharper and shimmer less than High. Report missing or offset shadows, a crash at load, or the frame rate.
-40. Shadow Distance 200% with Shadow Resolution Very High: distant shadows should reach further and keep their edges.
+39. Shadow Resolution: High. Shadow edges on the ground, under cars and from palm leaves should be sharper and shimmer less than Standard. A saved Very High from an older version shows as High.
+40. Shadow Distance 200% with Shadow Resolution High: distant shadows should reach further and keep their edges.
 41. Quality Preset: pick Recommended. Shadows, filtering, mips, anti-aliasing, fog, shafts and clouds rows should change. Change Height Fog and check the preset shows Custom. Pick Vanilla and check the game looks stock after restarting.
 42. With the Enhanced Edition road textures deployed and Texture Mips Fade Detail, check `AssetComposition.log` has "base_atlas_dif.dds mip chain rebuilt from a loose asset" and the roads keep the Enhanced Edition look up close.
 43. Soft Light Glow: Soft. Check the log has "Shader swaps installed: soft light glow fades over 50% of each glow's radius", "Found the linear depth shader.", "Replaced the soft light glow vertex shader." and "Replaced the soft light glow shader." and, once in the world, "Captured WxH scene depth" once at the render size, repeated only after a resolution change. Report any "draws at another size" line. Stand near red alarm lights and lamps on walls: the glow should keep the size and brightness it has with Off and fade out where it meets the wall and ledge instead of ending in a hard line. Try Softer: the fade should be wider, the brightness the same. Check glows in water reflections, through windows and at a distance still show, and report any glow that vanishes or flickers.
@@ -141,3 +141,10 @@ V-Sync, Film Grain, Screen Edge Fade, Ambient Occlusion, HBAO, Geometric Detail,
 55. With Panau Weather 0.3.6 or later, use Set Weather from clear to rain and back: the ground should turn wet and dry at once with the instant change, and over about 45 s and 3 minutes when the weather turns by itself.
 56. Wet ground under cover, in heavy rain: walk under an overpass or a bridge in Panau City, looking up at it on the way in. Its underside should show no puddles or mirrored buildings, and the road under it should stay dry, apart from a band near its edges. Ground under trees and roofs seen from below stays dry the same way. Cover is remembered for about a minute after it leaves the view.
 57. Wet ground at a distance: parachute over hills in rain. The wet sheen on far terrain should be smooth, without the terrain's triangles showing.
+58. Brightness against the vanilla game: with the Recommended preset, a sunny midday and a cloudy day should look about as bright as with Vanilla, both with and without HDR. Ground under a cloud shadow darkens by about half, not to near black. Under full overcast the cloud shadows fade, since the game already dims its sun.
+59. Brightness group: move Brightness and Gamma in the Mods menu while in game. The 3D scene should change within a second, without a restart, and the HUD stays as it was. The log shows "Brightness N%, gamma G." on each change. Calibrate at night first: raise Brightness until shadowed ground shows detail while the night sky stays dark. Then by day set Gamma so shade under trees reads clearly without black turning grey. HDR Paper White and HDR Peak Brightness are in the same group.
+60. GPU times: play for at least a minute and send the log. Every 30 s it has a line like "GPU ms over 1800 frames: frame 14.20, game scene 7.90, water 1.60, bounce 0.10, sky 0.05, shade 0.70, clouds 2.60, ...". Take one on foot at the coast, one looking up into broken cloud, and one in rain. The water line "The water draws into WxH at N samples" shows the MSAA in use.
+61. Cloud Quality: compare Low, Medium and High looking up into broken cloud. Low has softer cloud edges; the GPU line's clouds time should fall by about half from High to Medium and again to Low.
+62. MSAA: set 4x with FXAA High. Edges of buildings and wires should look as smooth as with the game's 8x, and the water log line should say 4 samples. Off with FXAA High should say 1 sample. Report a crash at load or a black screen with any MSAA choice.
+63. Rain stopping: after a shower ends and the ground dries, the log's "Drawing precipitation" lines should stop rather than report "rain 0.00 ... 1 rain drops" every 30 s.
+64. Enhanced water with reflections (Water 2) at the coast: reflections of cliffs and boats on calm water should look as before. Report reflections that now cut off closer to the camera.

@@ -1,4 +1,5 @@
 #include "Shaders.h"
+#include "GpuTimer.h"
 #include "Ocean.h"
 #include "Scene.h"
 #include "ShaderSources.h"
@@ -609,8 +610,9 @@ void LogWaterInputs(ID3D10Device* device)
     const auto reflection = ViewSize(views[1].Get()), scene = ViewSize(views[5].Get()), depth = ViewSize(views[7].Get()),
                distance = ViewSize(views[kWaterDistanceSlot].Get());
     char line[256];
-    std::snprintf(line, sizeof(line), "The water draws into %ux%u and reads the reflection at %ux%u, the scene copy at %ux%u, "
-        "the depth copy at %ux%u and the linear depth at %ux%u.", desc.Width, desc.Height, reflection.first,
+    std::snprintf(line, sizeof(line), "The water draws into %ux%u at %u samples, quality %u, and reads the reflection at "
+        "%ux%u, the scene copy at %ux%u, the depth copy at %ux%u and the linear depth at %ux%u.", desc.Width, desc.Height,
+        desc.SampleDesc.Count, desc.SampleDesc.Quality, reflection.first,
         reflection.second, scene.first, scene.second, depth.first, depth.second, distance.first, distance.second);
     Write(line);
 }
@@ -691,7 +693,9 @@ void STDMETHODCALLTYPE DrawIndexed(ID3D10Device* device, UINT count, UINT start,
         return drawIndexed(device, count, start, base);
     WaterSlots saved;
     BindWater(device, saved);
+    gpu::Begin(device, gpu::kWater);
     drawIndexed(device, count, start, base);
+    gpu::End(device, gpu::kWater);
     RestoreWater(device, saved);
 }
 
@@ -701,7 +705,9 @@ void STDMETHODCALLTYPE Draw(ID3D10Device* device, UINT count, UINT start)
         return draw(device, count, start);
     WaterSlots saved;
     BindWater(device, saved);
+    gpu::Begin(device, gpu::kWater);
     draw(device, count, start);
+    gpu::End(device, gpu::kWater);
     RestoreWater(device, saved);
 }
 

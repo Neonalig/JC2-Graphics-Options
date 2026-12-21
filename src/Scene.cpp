@@ -1,4 +1,5 @@
 #include "Scene.h"
+#include "GpuTimer.h"
 #include "JC2Display.h"
 #include "Shaders.h"
 #include "WaterMap.h"
@@ -86,6 +87,18 @@ Texture2D<float4> clouds : register(t5);
 Texture2D<float4> bounceLight : register(t6);
 Texture2D<float4> groundColor : register(t7);
 SamplerState linearClamp : register(s0);
+
+// Brightness and gamma. levels.x scales the gamma 2 image, the square root of the factor on linear light; levels.y is
+// one over the gamma.
+cbuffer Levels : register(b2)
+{
+    float4 levels;
+};
+
+float4 LevelsMain(float4 position : SV_Position) : SV_Target
+{
+    return float4(pow(saturate(image.Load(int3(position.xy, 0)).rgb * levels.x), levels.y), 1.0);
+}
 
 float4 SharpenMain(float4 position : SV_Position) : SV_Target
 {
@@ -460,20 +473,19 @@ float4 CloudMain(float4 position : SV_Position) : SV_Target
     float3 moonLight = lerp(sunColor.rgb, sky / max(max(sky.r, max(sky.g, sky.b)), 1e-4) *
         max(sunColor.r, max(sunColor.g, sunColor.b)), 0.75) * (1.0 - sunDirection.w) * saturate(-sunDirection.y * 4.0) * 0.12;
     float moonPhase = min(Phase(-cosine, 0.6) * 12.566371, 3.0);
-    float step = (end - start) / 32.0;
+    float step = (end - start) / CLOUD_STEPS;
     // Interleaved gradient noise spreads the start over the step; the composite's filter averages it out.
     float t = start + step * frac(52.9829189 * frac(dot(position.xy, float2(0.06711056, 0.00583715))));
     float3 color = 0.0;
     float transmittance = 1.0;
     [loop]
-    for (int i = 0; i < 32 && transmittance > 0.02; ++i)
+    for (int i = 0; i < CLOUD_STEPS && transmittance > 0.02; ++i)
     {
         float3 world = cameraOrigin.xyz + ray * t;
         float density = CloudDensity(world, true);
         if (density > 0.005)
         {
-            float shadow = CloudDensity(world + sunDirection.xyz * 250.0, false) +
-                CloudDensity(world + sunDirection.xyz * 700.0, false) * 0.6;
+            float shadow = CloudDensity(world + sunDirection.xyz * 400.0, false) * 1.6;
             float height = saturate((world.y - cloudTerms.x) / (cloudTerms.y - cloudTerms.x));
             // Beer's law with the powder term: thick cores darken on the side facing the sun.
             float beer = exp(-shadow * 2.2);
@@ -491,7 +503,7 @@ float4 CloudMain(float4 position : SV_Position) : SV_Target
     return float4(color, transmittance);
 }
 
-// Upsamples the half-size clouds with weights that drop across depth edges, so clouds behind a silhouette stay off it
+// Upsamples the reduced clouds with weights that drop across depth edges, so clouds behind a silhouette stay off it
 // and the sky beside it keeps its clouds. The 3x3 footprint also averages out the march noise.
 float4 CloudCompositeMain(float4 position : SV_Position) : SV_Target
 {
@@ -588,6 +600,8 @@ float CloudShadow(float3 world)
 
 // Light on the ground, drawn as a factor over the scene. Under a cloud only the sky lights the ground: the sun's share
 // goes and the rest takes the sky's colour. With sky ambient, dark tones, lit mostly by the sky, take its colour too.
+// Shadows fade as the sky closes over, where the game's own light already dims. The image is gamma 2, so the factor
+// drawn is the square root of the light's.
 float4 ShadeMain(float4 position : SV_Position) : SV_Target
 {
     float2 uv = position.xy / sizes.xy;
@@ -606,10 +620,11 @@ float4 ShadeMain(float4 position : SV_Position) : SV_Target
     }
     if (lookTerms.x > 0.0)
     {
-        float shadow = CloudShadow(world) * sunDirection.w * (1.0 - smoothstep(6000.0, 20000.0, distance));
+        float shadow = (distance < 20000.0 ? CloudShadow(world) : 0.0) * sunDirection.w * (1.0 - smoothstep(6000.0, 20000.0, distance)) *
+            (1.0 - 0.7 * smoothstep(0.6, 0.95, cloudTerms.z));
         factor *= lerp(1.0, 0.5 * lerp(1.0, tint, 0.6), shadow);
     }
-    return float4(factor, 1.0);
+    return float4(sqrt(factor), 1.0);
 }
 
 // Average colour of the ground in view, weighted towards the middle of the screen, like SkyMain.
@@ -1474,7 +1489,7 @@ struct Resources
     } grassTiming[4];
     unsigned grassTimingIndex{};
     ComPtr<ID3D10PixelShader> fxaa, sharpen, sky, history, fog, shaftMask, shaftBlur, shaftComposite, cloud,
-        cloudComposite, bounceGather, bounce, particle, sheet, wet, shade, groundGather, grade, underwater, coverPixel,
+        cloudComposite, bounceGather, bounce, particle, sheet, wet, shade, groundGather, grade, underwater, levels, coverPixel,
         coverSink, coverShift;
     ComPtr<ID3D10VertexShader> coverVertex;
     ComPtr<ID3D10BlendState> highest, sink;
@@ -1486,7 +1501,7 @@ struct Resources
     ComPtr<ID3D10RasterizerState> raster;
     ComPtr<ID3D10SamplerState> sampler;
     ComPtr<ID3D10BlendState> blend, add, over, multiply;
-    ComPtr<ID3D10Buffer> constants, precipitation;
+    ComPtr<ID3D10Buffer> constants, precipitation, levelConstants;
     ComPtr<ID3D10StateBlock> state;
     ComPtr<ID3D10Texture2D> copy;
     ComPtr<ID3D10ShaderResourceView> view;
@@ -1499,6 +1514,8 @@ struct Resources
 
 SceneFilters filters{};
 Resources* resources{};
+std::atomic<float> levelBrightness{1.0f}, levelGamma{1.0f};
+void (*frameCallback)(){};
 LogLine log{};
 BYTE* gameImage{};
 std::atomic<bool> failed{};
@@ -1641,8 +1658,10 @@ bool Initialize(Resources& next, ID3D10Device* device)
     std::snprintf(strength, sizeof(strength), "%.3f", filters.sharpening);
     char lastMip[8];
     std::snprintf(lastMip, sizeof(lastMip), "%u", kSkyLastMip);
+    // Cloud Quality 1 and 2 march 16 and 24 steps at quarter size, 3 marches 32 at half size.
+    const char* const cloudSteps = filters.cloudQuality >= 3 ? "32" : filters.cloudQuality == 2 ? "24" : "16";
     const D3D_SHADER_MACRO macros[] = {{"STRENGTH", strength}, {"FXAA_HIGH", filters.antiAliasing > 1 ? "1" : "0"},
-        {"SKY_LAST_MIP", lastMip}, {nullptr, nullptr}};
+        {"SKY_LAST_MIP", lastMip}, {"CLOUD_STEPS", cloudSteps}, {nullptr, nullptr}};
     ComPtr<ID3DBlob> vertexCode;
     D3D10_RASTERIZER_DESC raster{};
     raster.FillMode = D3D10_FILL_SOLID;
@@ -1662,12 +1681,15 @@ bool Initialize(Resources& next, ID3D10Device* device)
     const bool fog = filters.fog > 0 || filters.clouds > 0 || filters.precipitation > 0 || filters.cloudShadows ||
         filters.skyAmbient || filters.weatherGrade, shafts = filters.sunShafts > 0;
     ComPtr<ID3DBlob> particleCode;
-    D3D10_BUFFER_DESC particleConstants = constants;
+    D3D10_BUFFER_DESC particleConstants = constants, levelConstants = constants;
+    levelConstants.ByteWidth = 16;
     particleConstants.ByteWidth = sizeof(PrecipitationConstants);
     if (!Compile("VertexMain", "vs_4_0", macros, &vertexCode) ||
         FAILED(device->CreateVertexShader(vertexCode->GetBufferPointer(), vertexCode->GetBufferSize(), &next.vertex)) ||
         (filters.antiAliasing > 0 && !CreatePixel(device, "FxaaMain", macros, &next.fxaa)) ||
         (filters.sharpening > 0.0f && !CreatePixel(device, "SharpenMain", macros, &next.sharpen)) ||
+        (filters.levels && (!CreatePixel(device, "LevelsMain", macros, &next.levels) ||
+            FAILED(device->CreateBuffer(&levelConstants, nullptr, &next.levelConstants)))) ||
         (fog && (!CreatePixel(device, "SkyMain", macros, &next.sky) ||
                  !CreatePixel(device, "HistoryMain", macros, &next.history) ||
                  (filters.fog > 0 && !CreatePixel(device, "FogMain", macros, &next.fog)) ||
@@ -1723,6 +1745,12 @@ bool Initialize(Resources& next, ID3D10Device* device)
     return true;
 }
 
+/// <summary>The volumetric clouds' size against the screen: a half for Cloud Quality 3, a quarter below.</summary>
+UINT CloudDivisor()
+{
+    return filters.cloudQuality >= 3 ? 2u : 4u;
+}
+
 bool PrepareCopy(Resources& current, const D3D10_TEXTURE2D_DESC& back)
 {
     auto& desc = current.copyDesc;
@@ -1753,7 +1781,8 @@ bool PrepareCopy(Resources& current, const D3D10_TEXTURE2D_DESC& back)
                                    current.shafts[0]) ||
                                !CreateTarget(current.device.Get(), halfWidth, halfHeight, DXGI_FORMAT_R16_FLOAT, false,
                                    current.shafts[1]))) ||
-        (current.cloud && !CreateTarget(current.device.Get(), std::max(back.Width / 2, 1u), std::max(back.Height / 2, 1u),
+        (current.cloud && !CreateTarget(current.device.Get(), std::max(back.Width / CloudDivisor(), 1u),
+                              std::max(back.Height / CloudDivisor(), 1u),
                               DXGI_FORMAT_R16G16B16A16_FLOAT, false, current.clouds)) ||
         (current.bounce && !CreateTarget(current.device.Get(), std::max(back.Width / 4, 1u), std::max(back.Height / 4, 1u),
                                DXGI_FORMAT_R16G16B16A16_FLOAT, true, current.bounceLight)))
@@ -1995,7 +2024,8 @@ void DrawPrecipitation(Resources& current, const View& view, ID3D10RenderTargetV
 {
     auto& state = precipitationState;
     const auto weather = CurrentWeather(gameImage);
-    const float total = std::clamp(weather.precipitation, 0.0f, 1.0f);
+    // The blended weather eases towards dry without reaching it.
+    const float total = weather.precipitation < 0.002f ? 0.0f : std::min(weather.precipitation, 1.0f);
     const float snow = total * weather.snowShare, dust = total * weather.dustShare;
     const float rain = std::max(total - snow - dust, 0.0f);
     const float intensity[] = {rain, snow, dust, dust, rain};
@@ -2273,8 +2303,10 @@ void DrawAtmosphere(Resources& current, const View& view, ID3D10RenderTargetView
     if (current.grassVertex && view.origin[1] > kSeaLevel)
     {
         SetConstants(current, constants);
+        gpu::Begin(device, gpu::kGrass);
         DrawGrass(current, view, back);
         CopyBack(current, backTexture, backDesc);
+        gpu::End(device, gpu::kGrass);
     }
     if (current.bounce)
     {
@@ -2287,11 +2319,13 @@ void DrawAtmosphere(Resources& current, const View& view, ID3D10RenderTargetView
         constants.pass[2] = static_cast<float>(bounceDesc.Width);
         constants.pass[3] = static_cast<float>(bounceDesc.Height);
         SetConstants(current, constants);
+        gpu::Begin(device, gpu::kBounce);
         Pass(device, current.bounceGather.Get(), current.bounceLight.target.Get(), bounceDesc.Width, bounceDesc.Height,
             nullptr, {image, view.depth});
         device->GenerateMips(current.bounceLight.view.Get());
         Pass(device, current.bounce.Get(), back, backDesc.Width, backDesc.Height, current.add.Get(),
             {image, view.depth, nullptr, nullptr, nullptr, nullptr, current.bounceLight.view.Get()});
+        gpu::End(device, gpu::kBounce);
     }
     if (current.sky && view.origin[1] > kSeaLevel)
     {
@@ -2299,6 +2333,7 @@ void DrawAtmosphere(Resources& current, const View& view, ID3D10RenderTargetView
         constants.pass[2] = static_cast<float>(kSkyWidth);
         constants.pass[3] = static_cast<float>(kSkyHeight);
         SetConstants(current, constants);
+        gpu::Begin(device, gpu::kSky);
         Pass(device, current.sky.Get(), current.skyAverage.target.Get(), kSkyWidth, kSkyHeight, nullptr,
             {image, view.depth});
         device->GenerateMips(current.skyAverage.view.Get());
@@ -2317,12 +2352,19 @@ void DrawAtmosphere(Resources& current, const View& view, ID3D10RenderTargetView
             Pass(device, current.history.Get(), current.ground[current.groundIndex].target.Get(), 1, 1, nullptr,
                 {nullptr, nullptr, before.view.Get(), current.groundAverage.view.Get()});
         }
+        gpu::End(device, gpu::kSky);
         if (current.shade)
+        {
+            gpu::Begin(device, gpu::kShade);
             Pass(device, current.shade.Get(), back, backDesc.Width, backDesc.Height, current.multiply.Get(),
                 {image, view.depth, next.view.Get()});
+            gpu::End(device, gpu::kShade);
+        }
         if (current.cloud)
         {
-            const UINT cloudWidth = std::max(backDesc.Width / 2, 1u), cloudHeight = std::max(backDesc.Height / 2, 1u);
+            gpu::Begin(device, gpu::kClouds);
+            const UINT cloudWidth = std::max(backDesc.Width / CloudDivisor(), 1u),
+                cloudHeight = std::max(backDesc.Height / CloudDivisor(), 1u);
             constants.pass[2] = static_cast<float>(cloudWidth);
             constants.pass[3] = static_cast<float>(cloudHeight);
             SetConstants(current, constants);
@@ -2330,14 +2372,20 @@ void DrawAtmosphere(Resources& current, const View& view, ID3D10RenderTargetView
                 {nullptr, view.depth, next.view.Get()});
             Pass(device, current.cloudComposite.Get(), back, backDesc.Width, backDesc.Height, current.over.Get(),
                 {nullptr, view.depth, nullptr, nullptr, nullptr, current.clouds.view.Get()});
+            gpu::End(device, gpu::kClouds);
         }
         if (current.fog)
+        {
+            gpu::Begin(device, gpu::kFog);
             Pass(device, current.fog.Get(), back, backDesc.Width, backDesc.Height, current.blend.Get(),
                 {nullptr, view.depth, next.view.Get()});
+            gpu::End(device, gpu::kFog);
+        }
     }
     if (current.shaftMask && view.hasSun && view.origin[1] > kSeaLevel && constants.sun[3] > 0.0f &&
         constants.sunScreen[2] > 0.0f)
     {
+        gpu::Begin(device, gpu::kShafts);
         // Clouds drawn above block the sun like the game's own clouds.
         if (current.cloud && view.origin[1] > kSeaLevel)
             CopyBack(current, backTexture, backDesc);
@@ -2359,6 +2407,7 @@ void DrawAtmosphere(Resources& current, const View& view, ID3D10RenderTargetView
             {nullptr, nullptr, nullptr, nullptr, current.shafts[1].view.Get()});
         Pass(device, current.shaftComposite.Get(), back, backDesc.Width, backDesc.Height, current.add.Get(),
             {nullptr, nullptr, nullptr, nullptr, current.shafts[0].view.Get()});
+        gpu::End(device, gpu::kShafts);
     }
     if ((current.shade || current.grade) && view.origin[1] > kSeaLevel && now >= nextLookLog)
     {
@@ -2372,23 +2421,31 @@ void DrawAtmosphere(Resources& current, const View& view, ID3D10RenderTargetView
     }
     if (current.grade && view.origin[1] > kSeaLevel)
     {
+        gpu::Begin(device, gpu::kGrade);
         CopyBack(current, backTexture, backDesc);
         Pass(device, current.grade.Get(), back, backDesc.Width, backDesc.Height, nullptr,
             {image, view.depth, nullptr, nullptr, nullptr, nullptr, nullptr,
                 current.ground[current.groundIndex].view.Get()});
+        gpu::End(device, gpu::kGrade);
     }
     if (current.particle && view.origin[1] > kSeaLevel)
+    {
+        gpu::Begin(device, gpu::kPrecipitation);
         DrawPrecipitation(current, view, back, backTexture, backDesc,
             current.horizon[current.historyIndex].view.Get());
+        gpu::End(device, gpu::kPrecipitation);
+    }
     const bool submerged = current.underwater && view.origin[1] < kSeaLevel;
     if (submerged)
     {
+        gpu::Begin(device, gpu::kUnderwater);
         CopyBack(current, backTexture, backDesc);
         constants.pass[0] = view.depthCurrent ? 1.0f : 0.0f;
         SetConstants(current, constants);
         watermap::Bind(device);
         Pass(device, current.underwater.Get(), back, backDesc.Width, backDesc.Height, nullptr,
             {image, view.depth, current.horizon[current.historyIndex].view.Get()});
+        gpu::End(device, gpu::kUnderwater);
     }
     if (submerged != wasSubmerged)
     {
@@ -2408,6 +2465,17 @@ void DrawAtmosphere(Resources& current, const View& view, ID3D10RenderTargetView
 float ViewDepth(const float (&projection)[16], float depth)
 {
     return (projection[14] - depth * projection[15]) / (depth * projection[11] - projection[10]);
+}
+
+void SetLevels(float brightness, float gamma)
+{
+    scene::levelBrightness.store(brightness, std::memory_order_relaxed);
+    scene::levelGamma.store(gamma, std::memory_order_relaxed);
+}
+
+void SetFrameCallback(void (*callback)())
+{
+    scene::frameCallback = callback;
 }
 
 void SetCloudClock(float seconds)
@@ -2661,11 +2729,13 @@ bool scene::Draw(ID3D10Device* device, ID3D10Texture2D* back, const View* view)
     }
     auto& current = *resources;
 
-    ComPtr<ID3D10RenderTargetView> target;
+    if (frameCallback)
+        frameCallback();
     D3D10_TEXTURE2D_DESC backDesc{};
     back->GetDesc(&backDesc);
     if (!PrepareCopy(current, backDesc))
         return Fail("Could not copy the back buffer. Scene filters are off.");
+    ComPtr<ID3D10RenderTargetView> target;
     if (FAILED(device->CreateRenderTargetView(back, nullptr, &target)) || FAILED(current.state->Capture()))
         return Fail("Could not draw to the back buffer. Scene filters are off.");
 
@@ -2691,10 +2761,35 @@ bool scene::Draw(ID3D10Device* device, ID3D10Texture2D* back, const View* view)
         CopyBack(current, back, backDesc);
         DrawAtmosphere(current, *view, rtv, back, backDesc);
     }
+    const float brightness = levelBrightness.load(std::memory_order_relaxed), gamma = levelGamma.load(std::memory_order_relaxed);
+    if (current.levels && (brightness != 1.0f || gamma != 1.0f))
+    {
+        const float terms[4]{std::sqrt(brightness), 1.0f / gamma, 0.0f, 0.0f};
+        void* data{};
+        if (SUCCEEDED(current.levelConstants->Map(D3D10_MAP_WRITE_DISCARD, 0, &data)))
+        {
+            std::memcpy(data, terms, sizeof(terms));
+            current.levelConstants->Unmap();
+        }
+        ID3D10Buffer* const buffer = current.levelConstants.Get();
+        device->PSSetConstantBuffers(2, 1, &buffer);
+        gpu::Begin(device, gpu::kLevels);
+        Apply(current, current.levels.Get(), back, backDesc);
+        gpu::End(device, gpu::kLevels);
+    }
     if (current.fxaa)
+    {
+        gpu::Begin(device, gpu::kAntiAliasing);
         Apply(current, current.fxaa.Get(), back, backDesc);
+        gpu::End(device, gpu::kAntiAliasing);
+    }
     if (current.sharpen)
+    {
+        gpu::Begin(device, gpu::kSharpen);
         Apply(current, current.sharpen.Get(), back, backDesc);
+        gpu::End(device, gpu::kSharpen);
+    }
+    gpu::Frame(device, log);
     const auto restored = current.state->Apply();
     current.state->ReleaseAllDeviceObjects();
     if (FAILED(restored))
@@ -2708,7 +2803,12 @@ namespace scene
 {
 void __fastcall ScenePasses(void* renderEngine, void*)
 {
+    auto* device = resources ? resources->device.Get() : nullptr;
+    if (device)
+        gpu::Begin(device, gpu::kScene);
     scenePasses(renderEngine);
+    if (device)
+        gpu::End(device, gpu::kScene);
     sceneRendered.store(true, std::memory_order_relaxed);
 }
 

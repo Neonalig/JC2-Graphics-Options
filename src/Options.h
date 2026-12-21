@@ -70,6 +70,10 @@ struct Options
     int hdrSaturation{110};
     int hdrHighlights{100};
     int hdrPeak{};
+    int cloudQuality{2}; // 1 Low, 2 Medium, 3 High.
+    int msaa{kGameSetting}; // The game's MSAA sample count: 1 for off, 2, 4 or 8.
+    int brightness{100}; // Percent of the 3D scene's linear light.
+    int gamma{100};      // Gamma in hundredths; above 100 lifts mid tones.
 };
 
 /// <summary>Clamps a setting to a range, returning the fallback outside it.</summary>
@@ -97,13 +101,19 @@ inline Options Sanitized(Options options)
     options.adapter = Within(options.adapter, kGameSetting, 7, kGameSetting);
     options.anisotropy = Within(options.anisotropy, kGameSetting, 6, kGameSetting);
     options.ambientOcclusion = Within(options.ambientOcclusion, kGameSetting, 1, kGameSetting);
-    options.shadowResolution = Within(options.shadowResolution, kGameSetting, 2, kGameSetting);
+    // A saved Very High (2) reads as High.
+    options.shadowResolution = options.shadowResolution == 2 ? 1 : Within(options.shadowResolution, kGameSetting, 1, kGameSetting);
     options.pointLightSpecular = Within(options.pointLightSpecular, kGameSetting, 1, kGameSetting);
     options.postEffects = Within(options.postEffects, kGameSetting, 1, kGameSetting);
     options.swapChainBuffers = Within(options.swapChainBuffers, 0, 3, 0);
     options.mipBias = Within(options.mipBias, 0, 200, 0);
     options.sharpening = Within(options.sharpening, 0, 100, 0);
     options.antiAliasing = Within(options.antiAliasing, 0, 2, 0);
+    options.cloudQuality = Within(options.cloudQuality, 1, 3, 2);
+    options.msaa = options.msaa == 1 || options.msaa == 2 || options.msaa == 4 || options.msaa == 8 ? options.msaa :
+        kGameSetting;
+    options.brightness = Within(options.brightness, 50, 200, 100);
+    options.gamma = Within(options.gamma, 70, 130, 100);
     options.fog = Within(options.fog, 0, 3, 0);
     options.sunShafts = Within(options.sunShafts, 0, 3, 0);
     options.clouds = Within(options.clouds, 0, 3, 0);
@@ -217,6 +227,8 @@ inline std::string LaunchOptions(const Options& options, std::string_view comman
         add("aniso", number(options.anisotropy));
     if (options.ambientOcclusion != kGameSetting)
         add("ssao", number(options.ambientOcclusion));
+    if (options.msaa != kGameSetting)
+        add("msaa", number(options.msaa));
     if (options.shadowResolution != kGameSetting)
         add("shadowres", number((std::min)(options.shadowResolution, 1)));
     if (options.pointLightSpecular != kGameSetting)

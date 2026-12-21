@@ -36,7 +36,9 @@
             "Precipitation": "0",
             "CloudShadows": "0",
             "SkyAmbient": "0",
-            "WeatherGrade": "0"
+            "WeatherGrade": "0",
+            "CloudQuality": "2",
+            "Msaa": "-1"
           }
         },
         {
@@ -46,7 +48,7 @@
           "description": "Sharper shadows and textures, FXAA, soft light glow, enhanced water and sky, fog, sun shafts, clouds with shadows, sky ambient and a weather grade.",
           "sets": {
             "ShadowDistance": "100",
-            "ShadowResolution": "2",
+            "ShadowResolution": "1",
             "Anisotropy": "6",
             "MipBias": "50",
             "Sharpening": "50",
@@ -61,7 +63,9 @@
             "Precipitation": "1",
             "CloudShadows": "1",
             "SkyAmbient": "1",
-            "WeatherGrade": "1"
+            "WeatherGrade": "1",
+            "CloudQuality": "2",
+            "Msaa": "4"
           }
         },
         {
@@ -70,7 +74,7 @@
           "description": "Recommended with double shadow distance, water reflections and heavier sun shafts and clouds.",
           "sets": {
             "ShadowDistance": "200",
-            "ShadowResolution": "2",
+            "ShadowResolution": "1",
             "Anisotropy": "6",
             "MipBias": "50",
             "Sharpening": "50",
@@ -85,7 +89,9 @@
             "Precipitation": "1",
             "CloudShadows": "1",
             "SkyAmbient": "1",
-            "WeatherGrade": "1"
+            "WeatherGrade": "1",
+            "CloudQuality": "3",
+            "Msaa": "8"
           }
         },
         {
@@ -313,10 +319,34 @@
       ]
     },
     {
+      "key": "Brightness",
+      "label": "Brightness",
+      "default": "100",
+      "group": "Brightness",
+      "description": "Light of the 3D scene in percent, under the HUD. Calibrate at night: raise until shadowed ground shows detail while the sky stays dark.",
+      "control": "slider",
+      "min": 50,
+      "max": 200,
+      "step": 5,
+      "apply": "immediate"
+    },
+    {
+      "key": "Gamma",
+      "label": "Gamma",
+      "default": "100",
+      "group": "Brightness",
+      "description": "Mid tones of the 3D scene, in hundredths. Calibrate by day: shade under trees should read clearly without lifting black to grey.",
+      "control": "slider",
+      "min": 70,
+      "max": 130,
+      "step": 5,
+      "apply": "immediate"
+    },
+    {
       "key": "HdrPaperWhite",
       "label": "HDR Paper White",
       "default": "0",
-      "group": "Display",
+      "group": "Brightness",
       "apply": "restart",
       "description": "The brightness of white HUD text and mid-scene detail in HDR.",
       "choices": [
@@ -355,46 +385,10 @@
       ]
     },
     {
-      "key": "HdrContrast",
-      "label": "HDR Contrast",
-      "default": "115",
-      "group": "Display",
-      "description": "Contrast of the HDR image in percent. Above 100 deepens shadows and lifts highlights.",
-      "control": "slider",
-      "min": 50,
-      "max": 200,
-      "step": 5,
-      "apply": "restart"
-    },
-    {
-      "key": "HdrSaturation",
-      "label": "HDR Saturation",
-      "default": "110",
-      "group": "Display",
-      "description": "Colour saturation of the HDR image in percent. 0 is greyscale.",
-      "control": "slider",
-      "min": 0,
-      "max": 200,
-      "step": 5,
-      "apply": "restart"
-    },
-    {
-      "key": "HdrHighlights",
-      "label": "HDR Highlights",
-      "default": "100",
-      "group": "Display",
-      "description": "How far sky, sun, lights and explosions reach towards the peak brightness, in percent.",
-      "control": "slider",
-      "min": 0,
-      "max": 200,
-      "step": 5,
-      "apply": "restart"
-    },
-    {
       "key": "HdrPeak",
       "label": "HDR Peak Brightness",
       "default": "0",
-      "group": "Display",
+      "group": "Brightness",
       "apply": "restart",
       "description": "The brightest highlight in HDR.",
       "choices": [
@@ -440,6 +434,42 @@
           "description": "Highlights peak at 4000 nits."
         }
       ]
+    },
+    {
+      "key": "HdrContrast",
+      "label": "HDR Contrast",
+      "default": "115",
+      "group": "Display",
+      "description": "Contrast of the HDR image in percent. Above 100 deepens shadows and lifts highlights.",
+      "control": "slider",
+      "min": 50,
+      "max": 200,
+      "step": 5,
+      "apply": "restart"
+    },
+    {
+      "key": "HdrSaturation",
+      "label": "HDR Saturation",
+      "default": "110",
+      "group": "Display",
+      "description": "Colour saturation of the HDR image in percent. 0 is greyscale.",
+      "control": "slider",
+      "min": 0,
+      "max": 200,
+      "step": 5,
+      "apply": "restart"
+    },
+    {
+      "key": "HdrHighlights",
+      "label": "HDR Highlights",
+      "default": "100",
+      "group": "Display",
+      "description": "How far sky, sun, lights and explosions reach towards the peak brightness, in percent.",
+      "control": "slider",
+      "min": 0,
+      "max": 200,
+      "step": 5,
+      "apply": "restart"
     },
     {
       "key": "FieldOfView",
@@ -639,13 +669,8 @@
         {
           "value": "1",
           "label": "High",
-          "description": "2048x2048 per cascade."
-        },
-        {
-          "value": "2",
-          "label": "Very High",
-          "chip": "Recommended",
-          "description": "2560x2560 per cascade, the largest D3D10 allows. About 40 MB of GPU memory."
+          "description": "2048x2048 per cascade.",
+          "chip": "Recommended"
         }
       ]
     },
@@ -863,7 +888,7 @@
       "default": "0",
       "group": "Textures",
       "apply": "restart",
-      "description": "FXAA over the 3D scene, drawn before the HUD so text stays crisp. Smooths edges the game's own Anti-aliasing misses, such as foliage and fences.",
+      "description": "FXAA over the 3D scene, drawn before the HUD so text stays crisp. Smooths the edges MSAA misses, such as foliage and fences.",
       "choices": [
         {
           "value": "0",
@@ -881,6 +906,42 @@
           "label": "FXAA High",
           "chip": "Recommended",
           "description": "Longer edge search and more subpixel smoothing. Smoother edges, slightly softer textures."
+        }
+      ]
+    },
+    {
+      "key": "Msaa",
+      "label": "MSAA",
+      "default": "-1",
+      "group": "Textures",
+      "apply": "restart",
+      "description": "The game's multisample anti-aliasing, set here in place of the game's own Anti-aliasing menu option. With FXAA on, 4x looks the same as 8x for much less GPU time.",
+      "choices": [
+        {
+          "value": "-1",
+          "label": "Game Setting",
+          "chip": "Vanilla",
+          "description": "Use the value saved in the game's own settings."
+        },
+        {
+          "value": "1",
+          "label": "Off",
+          "description": "No MSAA. Use with FXAA for the lowest cost."
+        },
+        {
+          "value": "2",
+          "label": "2x"
+        },
+        {
+          "value": "4",
+          "label": "4x",
+          "chip": "Recommended",
+          "description": "With FXAA, edges as smooth as 8x."
+        },
+        {
+          "value": "8",
+          "label": "8x",
+          "description": "The game's highest setting."
         }
       ]
     },
@@ -983,7 +1044,10 @@
       "apply": "immediate",
       "description": "The textures of the enhanced water. A newly installed pack is selected automatically.",
       "choices": "runtime",
-      "packs": {"folder": "AssetComposition\\GraphicsOptions\\WaterTextures", "fallback": true},
+      "packs": {
+        "folder": "AssetComposition\\GraphicsOptions\\WaterTextures",
+        "fallback": true
+      },
       "staticChoices": [
         {
           "value": "Base",
@@ -1070,6 +1134,32 @@
           "value": "3",
           "label": "More",
           "description": "Heavier coverage than the weather calls for."
+        }
+      ]
+    },
+    {
+      "key": "CloudQuality",
+      "label": "Cloud Quality",
+      "default": "2",
+      "group": "Atmosphere",
+      "apply": "restart",
+      "description": "Detail of the volumetric clouds against their GPU cost.",
+      "choices": [
+        {
+          "value": "1",
+          "label": "Low",
+          "description": "Quarter resolution, 16 steps. Softer cloud edges, the lowest cost."
+        },
+        {
+          "value": "2",
+          "label": "Medium",
+          "chip": "Recommended",
+          "description": "Quarter resolution, 24 steps."
+        },
+        {
+          "value": "3",
+          "label": "High",
+          "description": "Half resolution, 32 steps. Sharpest edges, about four times the cost of Low."
         }
       ]
     },

@@ -543,10 +543,10 @@ float4 TraceReflection(float2 screen, float2 pixel, float waterDepth, float3 nor
     float jitter = frac(52.9829189 * frac(dot(pixel, float2(0.06711056, 0.00583715))));
     float stride = 0.3, travel = stride * jitter, previous = 0.0;
     [loop]
-    for (int i = 0; i < 40; ++i)
+    for (int i = 0; i < 24; ++i)
     {
         previous = travel;
-        stride *= 1.15;
+        stride *= 1.28;
         travel += stride;
         float4 clip = mul(float4(origin + ray * travel, 1.0), toScreen);
         if (clip.w <= 0.0)
@@ -577,7 +577,7 @@ float4 TraceReflection(float2 screen, float2 pixel, float waterDepth, float3 nor
         float4 hit = mul(float4(origin + ray * high, 1.0), toScreen);
         float2 hitUv = float2(hit.x / hit.w * 0.5 + 0.5, 0.5 - hit.y / hit.w * 0.5);
         float2 border = saturate(min(hitUv, 1.0 - hitUv) * 10.0);
-        float fade = border.x * border.y * (1.0 - smoothstep(0.6, 1.0, i / 40.0)) * saturate(ray.y * 8.0) *
+        float fade = border.x * border.y * (1.0 - smoothstep(0.6, 1.0, i / 24.0)) * saturate(ray.y * 8.0) *
             saturate(1.0 - 4.0 * dot(ray, -view));
         return float4(scene.SampleLevel(sceneSampler, hitUv, 0).rgb, fade);
     }
@@ -711,8 +711,13 @@ Output main(Surface input)
     float4 sky = reflection.SampleBias(reflectionSampler, reflectUv, roughness * 6.0);
     sky.rgb *= 0.9;
 #if WATER >= 2
-    float4 traced = TraceReflection(screen, input.position.xy, input.halfway.w, normal.xzy);
-    sky.rgb = lerp(sky.rgb, traced.rgb * 0.85, traced.a);
+    // Traced only where the reflection shows: Schlick's term over the game's reflection.
+    float shows = (1.0 - roughness) * pow(1.0 - saturate(dot(normal, eye)), 5.0) * (1.0 - sky.w);
+    if (shows > 0.02)
+    {
+        float4 traced = TraceReflection(screen, input.position.xy, input.halfway.w, normal.xzy);
+        sky.rgb = lerp(sky.rgb, traced.rgb * 0.85, traced.a);
+    }
 #endif
     float clear = 1.0 - sky.w;
     // Fresnel takes the waves the pixel resolves: far off, a slope tipped towards the eye would show the dark deep body

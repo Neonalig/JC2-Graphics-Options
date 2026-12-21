@@ -2,7 +2,7 @@
 
 ![Graphics Options](artwork/cover.png)
 
-Borderless window, render scale, HDR, frame rate limit, field of view, anisotropic filtering, texture shimmer reduction, sharpening, FXAA before the HUD, height fog, sun shafts, volumetric clouds, enhanced water and sky, distant grass, soft light glow, texture mips, quality presets, larger shadow maps, input smoothing, ambient occlusion and other display options from JC2's launch options, set in the in-game Mods menu.
+Borderless window, render scale, HDR, frame rate limit, field of view, anisotropic filtering, texture shimmer reduction, sharpening, FXAA before the HUD, the game's MSAA sample count, brightness and gamma, height fog, sun shafts, volumetric clouds, enhanced water and sky, distant grass, soft light glow, texture mips, quality presets, input smoothing, ambient occlusion and other display options from JC2's launch options, set in the in-game Mods menu.
 
 [Installation and testing](INSTALL.md)
 
@@ -28,7 +28,7 @@ if (set)
 | --- | --- | --- |
 | `fogDensity` | Multiplies the Height Fog density, 0 to 50. | 1 |
 | `fogHeight` | V2 only. Multiplies the Height Fog scale height, 0.05 to 10. Below 1 the fog settles low over the sea and valleys. | 1 |
-| `fogColor`, `fogColorWeight` | Haze colour, linear RGB 0 to 1, and how much of it to use, 0 to 1. At weight 1 the Height Fog and its horizon blend use `fogColor` instead of the sky's horizon colour, the enhanced sky dome takes its hue at the dome's own brightness (fully at the horizon, 80% overhead), and the volumetric cloud ambient takes a quarter of the weight. Lower weights blend towards the stock colours. | weight 0 |
+| `fogColor`, `fogColorWeight` | Haze colour, linear RGB 0 to 1, and how much of it to use, 0 to 1. At weight 1 the Height Fog and its horizon blend use `fogColor`, no brighter than 1.2 times the horizon, instead of the sky's horizon colour, the enhanced sky dome takes its hue at the dome's own brightness (fully at the horizon, 80% overhead), and the volumetric cloud ambient takes 15% of the weight. Lower weights blend towards the stock colours. | weight 0 |
 | `cloudCoverage` | Volumetric cloud base coverage, 0 to 1, before the Volumetric Clouds setting scales it. 0 is a clear sky and 0.5 covers about half of it at Default. Negative follows the game's rain. | -1 |
 | `haze` | Multiplies the haze of the Enhanced and Physical Sky, 0 to 10. | 1 |
 | `precipitation` | V3 only. Rain, snow or dust intensity, 0 to 1. Roughens the Enhanced water and draws rain rings. Negative follows the game. | -1 |
