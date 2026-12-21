@@ -1167,6 +1167,7 @@ HANDLE queuedDone{};
 
 bool CompileJob()
 {
+    jc2::SetLoadingProgress(-1, "Compiling Shader Swaps");
     const ULONGLONG started = GetTickCount64();
     queuedResult = Compile(queuedOptions);
     char line[96];

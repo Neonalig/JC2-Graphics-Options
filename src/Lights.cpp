@@ -401,6 +401,7 @@ std::atomic<const Set*> published{};
 
 void Load()
 {
+    jc2::SetLoadingProgress(-1, "Baking Distant Lights");
     Set set;
     std::string error;
     if (!Bake(gamePath, set, error))

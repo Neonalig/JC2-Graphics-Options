@@ -296,6 +296,7 @@ ID3D10Device* viewDevice{};
 /// <summary>Bakes the map and hands it to the render thread.</summary>
 void Load()
 {
+    jc2::SetLoadingProgress(-1, "Baking Water Map");
     Map map;
     std::string error;
     if (!Bake(gamePath, map, error))

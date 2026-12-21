@@ -1,11 +1,12 @@
 {
   "requires": {
-    "Asset Composition": ">=0.27.8"
+    "Asset Composition": ">=0.27.9"
   },
   "category": "Visuals and Graphics",
   "description": "Borderless window, render scale, HDR, frame rate limit, field of view, anisotropic filtering, texture shimmer reduction, sharpening, FXAA, SMAA, TAA, MSAA, brightness and gamma, height fog, sun shafts, volumetric clouds, enhanced water and sky, distant grass, soft light glow, texture mips, quality presets, input smoothing, ambient occlusion and other display options from the in-game Mods menu.",
   "build": {
-    "kind": "cmake"
+    "kind": "cmake",
+    "configure": ["-DJC2_GAME_PATH={game}"]
   },
   "cover": {
     "source": "https://shared.akamai.steamstatic.com/store_item_assets/steam/apps/8190/ss_99b24792c4e2da969651e1c18563b11f3ebc603c.1920x1080.jpg?t=1796387795",

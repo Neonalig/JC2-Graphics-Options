@@ -3688,6 +3688,7 @@ namespace scene
 /// <summary>Compiles the filter shaders for the chosen settings by building them once on a WARP device.</summary>
 bool CompileFilters()
 {
+    jc2::SetLoadingProgress(-1, "Compiling Scene Filters");
     const ULONGLONG started = GetTickCount64();
     ComPtr<ID3D10Device> device;
     bool compiled = SUCCEEDED(D3D10CreateDevice(nullptr, D3D10_DRIVER_TYPE_WARP, nullptr, 0, D3D10_SDK_VERSION, &device));

@@ -5,6 +5,7 @@ completes it. The road atlases can also fade their distant levels towards each t
 """
 
 import argparse
+import os
 from hashlib import sha256
 from io import BytesIO
 from pathlib import Path
@@ -27,6 +28,8 @@ FOURCCS = (b"DXT1", b"DXT3", b"DXT5")
 
 def find_game():
     """Returns the Just Cause 2 folder from the Steam libraries."""
+    if os.environ.get("JC2_GAME_PATH"):
+        return Path(os.environ["JC2_GAME_PATH"])
     import re
     import winreg
     with winreg.OpenKey(winreg.HKEY_CURRENT_USER, r"Software\Valve\Steam") as key:

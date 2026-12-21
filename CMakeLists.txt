@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.22)
-project(GraphicsOptions VERSION 0.14.35 LANGUAGES C CXX)
+project(GraphicsOptions VERSION 0.14.36 LANGUAGES C CXX)
 if(NOT MSVC OR NOT CMAKE_SIZEOF_VOID_P EQUAL 4)
     message(FATAL_ERROR "Build with MSVC for Win32.")
 endif()
@@ -79,6 +79,7 @@ if(BUILD_TESTING)
     # Every game offset GO reads, calls or patches holds what GameSites.h says it does.
     add_test(NAME GameSites COMMAND Python3::Interpreter -B "${CMAKE_CURRENT_SOURCE_DIR}/tools/Inspect-Executable.py"
         "${CMAKE_CURRENT_SOURCE_DIR}/tools/Check-Sites.py")
+    set_tests_properties(GameSites PROPERTIES ENVIRONMENT "JC2_GAME_PATH=${parity_game}")
     add_test(NAME TextureMips COMMAND Python3::Interpreter -B "${CMAKE_CURRENT_SOURCE_DIR}/tools/Build-TextureMips.py" --self-test)
     add_executable(Parity tests/Parity.cpp)
     add_dependencies(Parity WaterTexturesBase)
