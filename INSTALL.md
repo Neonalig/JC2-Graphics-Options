@@ -28,7 +28,7 @@ The mod passes the choices to JC2 as launch options at startup, the same way Ste
 | Anisotropic Filter | `/aniso` |
 | Texture Shimmer Reduction | None. Adds a mip bias to every mipmapped texture sampler |
 | Sharpening | None. Draws a CAS pass over the 3D scene before the HUD |
-| Post Anti-Aliasing | None. Draws FXAA or SMAA 1x over the 3D scene before the HUD |
+| Post Anti-Aliasing | None. Draws FXAA, SMAA 1x or TAA over the 3D scene before the HUD |
 | Height Fog | None. Draws height fog over the 3D scene before the HUD |
 | Sun Shafts | None. Draws sun rays over the 3D scene before the HUD |
 | Volumetric Clouds | None. Draws a cloud layer over the 3D scene before the HUD and hides the flat cloud layers |
@@ -150,3 +150,4 @@ V-Sync, Film Grain, Screen Edge Fade, Ambient Occlusion, HBAO, Geometric Detail,
 64. Enhanced water with reflections (Water 2) at the coast: reflections of cliffs and boats on calm water should look as before. Report reflections that now cut off closer to the camera.
 65. Post Anti-Aliasing: SMAA. Check "Scene filter shaders ready" in the log and no "Scene filters are off". Compare power lines, roof edges, fences and palm leaves with FXAA High: edges as smooth or smoother, ground and road textures sharper. Try it with MSAA Off and 4x. The GPU line's anti-aliasing time is the cost.
 66. Height Fog on a clear midday: look out to sea from the city waterfront and a coastal hill. Far water should stay turquoise and blue to the horizon with only a light blue haze on far islands, no grey ring. Then check a storm and a foggy dawn still fog the distance as before.
+67. Post Anti-Aliasing: TAA. The log should have "Hooked the camera projection for TAA jitter." and, in the world, "TAA reads a jittered camera". Standing still, fences, wires and palm leaves should stop crawling. Turn the camera slowly and quickly: edges should stay smooth without trails. Drive past cars and run past people and report ghost trails behind moving things, and blur that stays after stopping. Report a missing jitter line.

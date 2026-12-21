@@ -24,6 +24,7 @@ struct View
     float sunColor[3]{};
     float precipitation{}, precipitationMix{};
     float fieldOfView{};
+    float jitter[2]{}; // The NDC offset of the game's projection this frame, from TAA.
     ID3D10ShaderResourceView* depth{};
     bool hasSun{};
     bool depthCurrent{true}; // False when the game skipped its depth pass this frame and depth holds an older frame.

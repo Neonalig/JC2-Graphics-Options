@@ -12,6 +12,7 @@ constexpr DWORD kCameraWorld = 0xD919F4;
 constexpr DWORD kCameraOverride = 0xC;
 constexpr DWORD kCamera = 0x10;
 constexpr DWORD kCameraTransform = 0x24;   // Camera world matrix, 16 floats.
+constexpr DWORD kCameraProjection = 0x2A4;  // Row-vector projection, built by 0x4D0870.
 constexpr DWORD kCameraFieldOfView = 0x618; // Vertical field of view in radians, set by 0x92C620.
 // The scene's depth range, from the linear depth pass constants: 1 / (raw * 1.99998 + 0.00002) runs from 0.5 m at the
 // near plane to 50 km at the far plane.
@@ -77,6 +78,9 @@ ViewStatus ReadGuarded(const BYTE* image, float aspect, View& view)
         view.projection[10] = kFarPlane / (kNearPlane - kFarPlane);
         view.projection[11] = -1.0f;
         view.projection[14] = kNearPlane * kFarPlane / (kNearPlane - kFarPlane);
+        // The camera's own projection at +0x2A4 holds the TAA jitter in P[8] and P[9].
+        view.jitter[0] = -At<float>(camera, kCameraProjection + 0x20);
+        view.jitter[1] = -At<float>(camera, kCameraProjection + 0x24);
 
         const auto* world = At<const BYTE*>(image, kGameWorld);
         const auto* environment = world ? At<const BYTE*>(world, kEnvironment) : nullptr;

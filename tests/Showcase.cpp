@@ -1669,6 +1669,68 @@ int RenderClearDistance(const Shot& setting, const char* folder)
     return kept > 0.7 ? 0 : 1;
 }
 
+/// <summary>Mean absolute luma difference between two images.</summary>
+double LumaDifference(const std::vector<float>& a, const std::vector<float>& b)
+{
+    double sum = 0;
+    for (size_t i = 0; i < a.size(); i += 4)
+        sum += std::fabs(Luma(&a[i]) - Luma(&b[i]));
+    return sum / (a.size() / 4);
+}
+
+/// <summary>TAA reprojects the history with the camera: held still it returns the frame unchanged, and turning 0.5
+/// degrees a frame for 8 frames it stays within 0.03 of the plain final frame, with no smear. A frame 6% brighter than
+/// the one before keeps over a third of the history's difference, so the history is used. Writes the plain and TAA final
+/// frames side by side.</summary>
+int RenderTemporal(const char* folder)
+{
+    auto setting = JungleNoon();
+    const auto frameAt = [&](int step, int antiAliasing, bool keep) {
+        const float yaw = 0.0087f * step;
+        setting.forward = {std::sin(yaw), -0.45f, std::cos(yaw)};
+        graphics::SceneFilters chosen{};
+        chosen.antiAliasing = antiAliasing;
+        // The plain frame takes the light sharpening TAA adds.
+        chosen.sharpening = 0.35f;
+        auto frame = Prepare(setting);
+        DrawWater(setting, frame, false);
+        return DrawScene(setting, frame, chosen, keep);
+    };
+    std::vector<float> still;
+    for (int i = 0; i < 6; ++i)
+        still = frameAt(0, 4, true);
+    // A frame drawn without keep starts the filters afresh, ending the TAA history.
+    const auto plainStill = frameAt(0, 0, false);
+    std::vector<float> turned;
+    for (int i = 0; i < 8; ++i)
+        turned = frameAt(i, 4, true);
+    const auto plainTurned = frameAt(7, 0, false);
+    if (still.size() != plainStill.size() || turned.size() != plainTurned.size() || still.empty())
+        return 1;
+    const double held = LumaDifference(still, plainStill), turning = LumaDifference(turned, plainTurned);
+    std::printf("  TAA differs from the plain frame by %.4f held still and %.4f turning.\n", held, turning);
+    const auto plainDim = frameAt(7, 0, false);
+    setting.sunColor = setting.sunColor * 1.06f;
+    const auto plainBright = frameAt(7, 0, false);
+    setting.sunColor = setting.sunColor * (1.0f / 1.06f);
+    frameAt(7, 4, true);
+    setting.sunColor = setting.sunColor * 1.06f;
+    const auto blended = frameAt(7, 4, true);
+    const double change = LumaDifference(plainDim, plainBright), kept = LumaDifference(blended, plainBright);
+    std::printf("  TAA keeps %.0f%% of a 6%% brightening's difference from the history.\n", change > 0 ? kept / change * 100.0 : 0.0);
+    if (folder)
+    {
+        std::vector<float> both(turned.size() * 2);
+        for (UINT y = 0; y < kHeight; ++y)
+        {
+            std::copy_n(&plainTurned[y * kWidth * 4], kWidth * 4, &both[y * kWidth * 8]);
+            std::copy_n(&turned[y * kWidth * 4], kWidth * 4, &both[y * kWidth * 8 + kWidth * 4]);
+        }
+        WriteImage(std::string(folder) + "/temporal-turn.bmp", both, kWidth * 2);
+    }
+    return held < 0.01 && turning < 0.03 && kept > change / 3 ? 0 : 1;
+}
+
 /// <summary>Counts hard luma steps between neighbouring pixels, the stair steps anti-aliasing smooths.</summary>
 size_t HardSteps(const std::vector<float>& image)
 {
@@ -2474,7 +2536,7 @@ int main(int argc, char** argv)
     if (!std::strcmp(only, "wet"))
         return RenderWetGround(folder) ? 1 : 0;
     if (!std::strcmp(only, "aa"))
-        return RenderAntiAliasing(folder) ? 1 : 0;
+        return RenderAntiAliasing(folder) + RenderTemporal(folder) ? 1 : 0;
     if (!std::strcmp(only, "clear"))
         return RenderClearDistance(ClearCoast(), folder) + RenderClearDistance(Waterfront(), folder) ? 1 : 0;
     if (!std::strcmp(only, "bright"))
@@ -2501,6 +2563,7 @@ int main(int argc, char** argv)
         failures += RenderBrightness(setting, folder);
     failures += RenderLevels(folder);
     failures += RenderAntiAliasing(folder);
+    failures += RenderTemporal(folder);
     failures += RenderClearDistance(ClearCoast(), folder) + RenderClearDistance(Waterfront(), folder);
     failures += RenderFlash(folder);
     failures += Turn(RainOnBeach(), folder) + Turn(Sandstorm(), folder);

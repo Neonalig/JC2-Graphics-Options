@@ -911,6 +911,11 @@
           "value": "3",
           "label": "SMAA",
           "description": "Finds edge shapes and blends along them. Sharper textures than FXAA, slightly higher cost."
+        },
+        {
+          "value": "4",
+          "label": "TAA",
+          "description": "Jitters the camera and blends recent frames. Smoothest edges and least shimmer, softer in motion. Adds light sharpening."
         }
       ]
     },

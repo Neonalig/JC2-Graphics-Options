@@ -40,6 +40,12 @@ constexpr float kGrassFadeIn[2] = {30.0f, 45.0f};
 constexpr int kGrassBands[] = {0, 3, 4, 5};
 constexpr ULONGLONG kGrassLogInterval = 30000;
 
+/// <summary>Constants for the TAA resolve, laid out as the Temporal constant buffer.</summary>
+struct alignas(16) TemporalConstants
+{
+    float right[4], up[4], back[4], move[4], lens[4], jitter[4];
+};
+
 /// <summary>Constants for one precipitation draw, laid out as the Precipitation constant buffer.</summary>
 struct alignas(16) PrecipitationConstants
 {
@@ -1477,6 +1483,87 @@ float4 GrassPixel(GrassFragment input) : SV_Target
     float3 color = input.color.rgb * tint * lerp(0.78, 1.2, rise);
     return float4(color, cover * visible * input.color.a);
 }
+
+// Temporal anti-aliasing: the game's projection jitters by a Halton (2, 3) offset each frame. Each pixel reprojects the
+// nearest surface in its 3x3 neighbourhood into the last frame with the camera's move, clips the history to the
+// neighbourhood's colour spread in YCoCg (Salvi, "An Excursion in Temporal Supersampling", GDC 2016) and blends it in.
+cbuffer Temporal : register(b4)
+{
+    float4 previousRight, previousUp, previousBack;
+    float4 previousMove; // xyz: the camera's move since the last frame, w: 1 with history.
+    float4 previousLens; // P[0] and P[5] of the last frame's projection.
+    float4 jitter;       // xy: this frame's jitter in texture coordinates.
+};
+
+Texture2D<float4> temporalHistory : register(t12);
+
+float3 ToYCoCg(float3 c)
+{
+    return float3(dot(c, float3(0.25, 0.5, 0.25)), dot(c, float3(0.5, 0.0, -0.5)), dot(c, float3(-0.25, 0.5, -0.25)));
+}
+
+float3 FromYCoCg(float3 c)
+{
+    return float3(c.x + c.y - c.z, c.x + c.z, c.x - c.y - c.z);
+}
+
+float4 TemporalMain(float4 position : SV_Position) : SV_Target
+{
+    int2 p = int2(position.xy);
+    int2 last = int2(sizes.xy) - 1;
+    float3 mean = 0, square = 0, current = 0;
+    float nearest = 1e30;
+    float2 nearestUv = position.xy / sizes.xy;
+    [unroll]
+    for (int y = -1; y <= 1; ++y)
+    {
+        [unroll]
+        for (int x = -1; x <= 1; ++x)
+        {
+            int2 q = clamp(p + int2(x, y), 0, last);
+            float3 c = ToYCoCg(image.Load(int3(q, 0)).rgb);
+            if (x == 0 && y == 0)
+                current = c;
+            mean += c;
+            square += c * c;
+            float2 uv = (q + 0.5) / sizes.xy;
+            float d = DepthAt(uv);
+            if (d < nearest)
+            {
+                nearest = d;
+                nearestUv = uv;
+            }
+        }
+    }
+    mean /= 9.0;
+    float3 spread = sqrt(max(square / 9.0 - mean * mean, 0.0));
+    float2 uv = nearestUv - jitter.xy;
+    float3 offset = IsSky(nearest) ? ViewRay(uv) * cameraOrigin.w : ViewOffset(uv, nearest);
+    float3 moved = offset + previousMove.xyz;
+    float w = -dot(moved, previousBack.xyz);
+    float2 ndc = float2(dot(moved, previousRight.xyz) * previousLens.x, dot(moved, previousUp.xyz) * previousLens.y) /
+        max(w, 1e-4);
+    float2 motion = float2(ndc.x * 0.5 + 0.5, 0.5 - ndc.y * 0.5) - uv;
+    float2 previousUv = position.xy / sizes.xy + motion;
+    if (previousMove.w < 0.5 || w <= 0.0 || any(previousUv != saturate(previousUv)))
+        return float4(FromYCoCg(current), 1.0);
+    float3 past = ToYCoCg(temporalHistory.SampleLevel(linearClamp, previousUv, 0).rgb);
+    float3 extent = spread + 1e-4;
+    float3 away = (past - mean) / extent;
+    float most = max(abs(away.x), max(abs(away.y), abs(away.z)));
+    if (most > 1.0)
+        past = mean + (past - mean) / most;
+    // More of the current frame where the image moves fast, so motion stays sharp. Luma weights keep bright specks
+    // from flickering.
+    float alpha = lerp(0.08, 0.25, saturate(length(motion * sizes.xy) / 8.0));
+    float a = alpha / (1.0 + current.x), b = (1.0 - alpha) / (1.0 + past.x);
+    return float4(FromYCoCg((current * a + past * b) / (a + b)), 1.0);
+}
+
+float4 TemporalCopyMain(float4 position : SV_Position) : SV_Target
+{
+    return temporalHistory.Load(int3(position.xy, 0));
+}
 )";
 
 // SMAA 1x after Jimenez et al., "SMAA: Enhanced Subpixel Morphological Antialiasing" (Eurographics 2012), MIT, vendored
@@ -1613,6 +1700,14 @@ struct Resources
     ComPtr<ID3D10SamplerState> pointSampler;
     ComPtr<ID3D10Buffer> smaaMetrics;
     Target smaaEdges, smaaWeights;
+    // TAA: the resolve and copy passes, the history pair with the current one at temporalIndex, the constants and the
+    // last frame's camera.
+    ComPtr<ID3D10PixelShader> temporal, temporalCopy;
+    ComPtr<ID3D10Buffer> temporalConstants, temporalAtmosphere;
+    Target temporalHistory[2];
+    unsigned temporalIndex{};
+    bool temporalValid{};
+    View previousView{};
     ComPtr<ID3D10RasterizerState> raster;
     ComPtr<ID3D10SamplerState> sampler;
     ComPtr<ID3D10BlendState> blend, add, over, multiply;
@@ -1641,6 +1736,9 @@ bool loggedDepth{};
 // Reasons the atmosphere skipped a frame, each logged once: bit 0 to 5 for ViewStatus values, bit 6 for no scene depth.
 unsigned loggedWaits{};
 bool loggedView{};
+bool loggedJitter{};
+// The 3D image size, for the TAA jitter.
+std::atomic<UINT> renderWidth{}, renderHeight{};
 bool wasSubmerged{};
 // The game's depth pass count at the last 3D frame, and whether that frame had fresh depth.
 unsigned lastDepthDraws{};
@@ -1827,10 +1925,16 @@ bool CreateGrass(Resources& next, ID3D10Device* device, const D3D_SHADER_MACRO* 
     return true;
 }
 
+/// <summary>The CAS strength to draw: the Sharpening setting, at least 0.35 under TAA to restore its softness.</summary>
+float Sharpening()
+{
+    return filters.antiAliasing == 4 ? std::max(filters.sharpening, 0.35f) : filters.sharpening;
+}
+
 bool Initialize(Resources& next, ID3D10Device* device)
 {
     char strength[16];
-    std::snprintf(strength, sizeof(strength), "%.3f", filters.sharpening);
+    std::snprintf(strength, sizeof(strength), "%.3f", Sharpening());
     char lastMip[8];
     std::snprintf(lastMip, sizeof(lastMip), "%u", kSkyLastMip);
     // Cloud Quality 1 and 2 march 16 and 24 steps at quarter size, 3 marches 32 at half size.
@@ -1856,14 +1960,19 @@ bool Initialize(Resources& next, ID3D10Device* device)
     const bool fog = filters.fog > 0 || filters.clouds > 0 || filters.precipitation > 0 || filters.cloudShadows ||
         filters.skyAmbient || filters.weatherGrade, shafts = filters.sunShafts > 0;
     ComPtr<ID3DBlob> particleCode;
-    D3D10_BUFFER_DESC particleConstants = constants, levelConstants = constants;
+    D3D10_BUFFER_DESC particleConstants = constants, levelConstants = constants, temporalConstants = constants;
+    temporalConstants.ByteWidth = sizeof(TemporalConstants);
     levelConstants.ByteWidth = 16;
     particleConstants.ByteWidth = sizeof(PrecipitationConstants);
     if (!Compile("VertexMain", "vs_4_0", macros, &vertexCode) ||
         FAILED(device->CreateVertexShader(vertexCode->GetBufferPointer(), vertexCode->GetBufferSize(), &next.vertex)) ||
         ((filters.antiAliasing == 1 || filters.antiAliasing == 2) && !CreatePixel(device, "FxaaMain", macros, &next.fxaa)) ||
         (filters.antiAliasing == 3 && !CreateSmaa(next, device)) ||
-        (filters.sharpening > 0.0f && !CreatePixel(device, "SharpenMain", macros, &next.sharpen)) ||
+        (Sharpening() > 0.0f && !CreatePixel(device, "SharpenMain", macros, &next.sharpen)) ||
+        (filters.antiAliasing == 4 && (!CreatePixel(device, "TemporalMain", macros, &next.temporal) ||
+            !CreatePixel(device, "TemporalCopyMain", macros, &next.temporalCopy) ||
+            FAILED(device->CreateBuffer(&temporalConstants, nullptr, &next.temporalConstants)) ||
+            FAILED(device->CreateBuffer(&constants, nullptr, &next.temporalAtmosphere)))) ||
         (filters.levels && (!CreatePixel(device, "LevelsMain", macros, &next.levels) ||
             FAILED(device->CreateBuffer(&levelConstants, nullptr, &next.levelConstants)))) ||
         (fog && (!CreatePixel(device, "SkyMain", macros, &next.sky) ||
@@ -1939,6 +2048,8 @@ bool PrepareCopy(Resources& current, const D3D10_TEXTURE2D_DESC& back)
     current.clouds = {};
     current.bounceLight = {};
     current.smaaEdges = current.smaaWeights = {};
+    current.temporalHistory[0] = current.temporalHistory[1] = {};
+    current.temporalValid = false;
     desc = {};
     desc.Width = back.Width;
     desc.Height = back.Height;
@@ -1963,6 +2074,10 @@ bool PrepareCopy(Resources& current, const D3D10_TEXTURE2D_DESC& back)
                               DXGI_FORMAT_R16G16B16A16_FLOAT, false, current.clouds)) ||
         (current.bounce && !CreateTarget(current.device.Get(), std::max(back.Width / 4, 1u), std::max(back.Height / 4, 1u),
                                DXGI_FORMAT_R16G16B16A16_FLOAT, true, current.bounceLight)) ||
+        (current.temporal && (!CreateTarget(current.device.Get(), back.Width, back.Height, DXGI_FORMAT_R16G16B16A16_FLOAT,
+                                  false, current.temporalHistory[0]) ||
+                              !CreateTarget(current.device.Get(), back.Width, back.Height, DXGI_FORMAT_R16G16B16A16_FLOAT,
+                                  false, current.temporalHistory[1]))) ||
         (current.smaaEdge && (!CreateTarget(current.device.Get(), back.Width, back.Height, DXGI_FORMAT_R8G8_UNORM, false,
                                   current.smaaEdges) ||
                               !CreateTarget(current.device.Get(), back.Width, back.Height, DXGI_FORMAT_R8G8B8A8_UNORM, false,
@@ -2894,6 +3009,72 @@ AtmosphereConstants MakeAtmosphere(const View& view, const SceneFilters& filters
 
 namespace scene
 {
+/// <summary>Draws TAA over the back buffer: resolves this frame against the history into the next history target,
+/// then copies that into target.</summary>
+/// <remarks>The history restarts after a frame without a view, a new back buffer size or a camera jump of over 100 m.
+/// </remarks>
+void DrawTemporal(Resources& current, const View& view, ID3D10RenderTargetView* target, ID3D10Texture2D* back,
+                  const D3D10_TEXTURE2D_DESC& backDesc)
+{
+    auto* device = current.device.Get();
+    ComPtr<ID3D10Resource> depthResource;
+    ComPtr<ID3D10Texture2D> depthTexture;
+    view.depth->GetResource(&depthResource);
+    D3D10_TEXTURE2D_DESC depthDesc{};
+    if (depthResource && SUCCEEDED(depthResource.As(&depthTexture)))
+        depthTexture->GetDesc(&depthDesc);
+    const float width = static_cast<float>(backDesc.Width), height = static_cast<float>(backDesc.Height);
+    const auto atmosphere = MakeAtmosphere(view, filters, width, height, static_cast<float>(depthDesc.Width),
+        static_cast<float>(depthDesc.Height));
+    const auto& before = current.previousView;
+    TemporalConstants constants{};
+    float move = 0.0f;
+    for (int i = 0; i < 3; ++i)
+    {
+        constants.right[i] = before.right[i];
+        constants.up[i] = before.up[i];
+        constants.back[i] = before.back[i];
+        constants.move[i] = view.origin[i] - before.origin[i];
+        move += constants.move[i] * constants.move[i];
+    }
+    constants.move[3] = current.temporalValid && move < 100.0f * 100.0f ? 1.0f : 0.0f;
+    constants.lens[0] = before.projection[0];
+    constants.lens[1] = before.projection[5];
+    constants.jitter[0] = view.jitter[0] * 0.5f;
+    constants.jitter[1] = -view.jitter[1] * 0.5f;
+    const auto upload = [](ID3D10Buffer* buffer, const void* data, size_t size) {
+        void* mapped{};
+        if (SUCCEEDED(buffer->Map(D3D10_MAP_WRITE_DISCARD, 0, &mapped)))
+        {
+            std::memcpy(mapped, data, size);
+            buffer->Unmap();
+        }
+    };
+    upload(current.temporalAtmosphere.Get(), &atmosphere, sizeof(atmosphere));
+    upload(current.temporalConstants.Get(), &constants, sizeof(constants));
+    ID3D10Buffer* const atmosphereBuffer = current.temporalAtmosphere.Get();
+    ID3D10Buffer* const temporalBuffer = current.temporalConstants.Get();
+    device->PSSetConstantBuffers(0, 1, &atmosphereBuffer);
+    device->PSSetConstantBuffers(4, 1, &temporalBuffer);
+    CopyBack(current, back, backDesc);
+    const auto& past = current.temporalHistory[current.temporalIndex];
+    const auto& next = current.temporalHistory[current.temporalIndex ^ 1];
+    ID3D10ShaderResourceView* const pastView = past.view.Get();
+    device->PSSetShaderResources(12, 1, &pastView);
+    Pass(device, current.temporal.Get(), next.target.Get(), backDesc.Width, backDesc.Height, nullptr,
+        {current.view.Get(), view.depth});
+    // The next history leaves the output before it is read.
+    device->OMSetRenderTargets(1, &target, nullptr);
+    ID3D10ShaderResourceView* const nextView = next.view.Get();
+    device->PSSetShaderResources(12, 1, &nextView);
+    Pass(device, current.temporalCopy.Get(), target, backDesc.Width, backDesc.Height, nullptr, {});
+    ID3D10ShaderResourceView* const none{};
+    device->PSSetShaderResources(12, 1, &none);
+    current.temporalIndex ^= 1;
+    current.temporalValid = true;
+    current.previousView = view;
+}
+
 /// <summary>Draws SMAA 1x over the back buffer: edges and blending weights into their targets, then the blend into
 /// target.</summary>
 void DrawSmaa(Resources& current, ID3D10RenderTargetView* target, ID3D10Texture2D* back, const D3D10_TEXTURE2D_DESC& backDesc)
@@ -2978,6 +3159,15 @@ bool scene::Draw(ID3D10Device* device, ID3D10Texture2D* back, const View* view)
         CopyBack(current, back, backDesc);
         DrawAtmosphere(current, *view, rtv, back, backDesc);
     }
+    if (current.temporal)
+    {
+        gpu::Begin(device, gpu::kAntiAliasing);
+        if (view && view->depth)
+            DrawTemporal(current, *view, rtv, back, backDesc);
+        else
+            current.temporalValid = false;
+        gpu::End(device, gpu::kAntiAliasing);
+    }
     const float brightness = levelBrightness.load(std::memory_order_relaxed), gamma = levelGamma.load(std::memory_order_relaxed);
     if (current.levels && (brightness != 1.0f || gamma != 1.0f))
     {
@@ -3041,7 +3231,7 @@ void __cdecl BeforeHud(ID3D10Device* device, ID3D10Texture2D* sceneImage)
         return;
     View view;
     bool hasView = false;
-    if (filters.Atmosphere())
+    if (filters.Atmosphere() || filters.antiAliasing == 4)
     {
         D3D10_TEXTURE2D_DESC desc{};
         sceneImage->GetDesc(&desc);
@@ -3079,7 +3269,68 @@ void __cdecl BeforeHud(ID3D10Device* device, ID3D10Texture2D* sceneImage)
             Write(line);
         }
     }
+    if (filters.antiAliasing == 4)
+    {
+        D3D10_TEXTURE2D_DESC desc{};
+        sceneImage->GetDesc(&desc);
+        renderWidth.store(desc.Width, std::memory_order_relaxed);
+        renderHeight.store(desc.Height, std::memory_order_relaxed);
+        if (hasView && !loggedJitter && (view.jitter[0] != 0.0f || view.jitter[1] != 0.0f))
+        {
+            loggedJitter = true;
+            char line[128];
+            std::snprintf(line, sizeof(line), "TAA reads a jittered camera: %.6f, %.6f in NDC.", view.jitter[0], view.jitter[1]);
+            Write(line);
+        }
+    }
     Draw(device, sceneImage, hasView ? &view : nullptr);
+}
+
+// The camera update's call to the perspective projection builder (0x4D0870, thiscall: field of view, aspect, near,
+// far; ret 0x10), which writes the camera's row-vector projection at camera+0x2A4.
+constexpr DWORD kProjectionCall = 0x5678E4, kProjectionBuilder = 0xD0870;
+using ProjectionFn = void(__thiscall*)(float* matrix, float fieldOfView, float aspect, float nearPlane, float farPlane);
+ProjectionFn buildProjection{};
+unsigned jitterIndex{};
+
+float Halton(unsigned index, unsigned base)
+{
+    float result = 0.0f, fraction = 1.0f;
+    for (; index; index /= base)
+    {
+        fraction /= static_cast<float>(base);
+        result += fraction * static_cast<float>(index % base);
+    }
+    return result;
+}
+
+// Builds the projection, then offsets it by up to half a pixel in a Halton (2, 3) cycle of 8.
+void __fastcall JitteredProjection(float* matrix, void*, float fieldOfView, float aspect, float nearPlane, float farPlane)
+{
+    buildProjection(matrix, fieldOfView, aspect, nearPlane, farPlane);
+    const UINT width = renderWidth.load(std::memory_order_relaxed), height = renderHeight.load(std::memory_order_relaxed);
+    if (!width || !height)
+        return;
+    const unsigned index = jitterIndex++ % 8 + 1;
+    // Row-vector clip x gains z * P[8] over w = -z, so the image moves by -P[8] in NDC; NDC y runs up.
+    matrix[8] = -2.0f * (Halton(index, 2) - 0.5f) / static_cast<float>(width);
+    matrix[9] = 2.0f * (Halton(index, 3) - 0.5f) / static_cast<float>(height);
+}
+
+bool HookProjection()
+{
+    auto* call = gameImage + kProjectionCall;
+    buildProjection = reinterpret_cast<ProjectionFn>(gameImage + kProjectionBuilder);
+    DWORD previous{};
+    if (!VirtualProtect(call, 5, PAGE_EXECUTE_READWRITE, &previous))
+        return false;
+    const auto relative = static_cast<LONG>(reinterpret_cast<BYTE*>(&JitteredProjection) - (call + 5));
+    std::memcpy(call + 1, &relative, sizeof(relative));
+    DWORD unused{};
+    VirtualProtect(call, 5, previous, &unused);
+    FlushInstructionCache(GetCurrentProcess(), call, 5);
+    Write("Hooked the camera projection for TAA jitter.");
+    return true;
 }
 
 template<class Function>
@@ -3109,6 +3360,8 @@ bool InstallSceneFilters(BYTE* image, const SceneFilters& options, LogLine logLi
     if (!jc2::SubscribeBeforeHud("GraphicsOptions::SceneFilters", &scene::BeforeHud))
         return false;
     scene::Write("Subscribed to the HUD pass.");
+    if (options.antiAliasing == 4 && !scene::HookProjection())
+        return false;
     return scene::HookSlot(scene::kEngineScenePasses, reinterpret_cast<void*>(&scene::ScenePasses), scene::scenePasses,
         "the scene passes");
 }
