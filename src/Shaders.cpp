@@ -49,6 +49,9 @@ Checksum glowVertexShader{
 // Writes linear view depth from sample 0 of the MSAA depth buffer into an R32_FLOAT target.
 Checksum linearDepthShader{
     {0x90, 0x8b, 0x5a, 0xbc, 0x99, 0xc4, 0x82, 0x28, 0xd3, 0x12, 0x8c, 0x37, 0xcd, 0xd7, 0xb4, 0x90}};
+// Near terrain, fastterrainshader.
+Checksum terrainShader{{0x98, 0x43, 0xee, 0x84, 0xb4, 0x60, 0xc7, 0xea, 0xda, 0x04, 0xc9, 0xf9, 0x46, 0x2d, 0xbc, 0x34}};
+Checksum terrainVertexShader{{0x38, 0x7c, 0xcb, 0x38, 0xf5, 0xca, 0xdb, 0x7c, 0x20, 0xc4, 0x37, 0x0b, 0x24, 0x44, 0x0e, 0x88}};
 // NVIDIA water surface, nvwatershader_lod0.
 Checksum waterShader{{0xd0, 0xd4, 0xa9, 0x89, 0x12, 0x22, 0x69, 0xd0, 0xfa, 0xc1, 0x1f, 0x5c, 0xf8, 0x03, 0xd3, 0xc6}};
 // Sky dome gradient, skygradientshader.
@@ -108,6 +111,7 @@ ID3D10VertexShader* skyVs{};
 // any of them.
 std::vector<ID3D10PixelShader*> waterPs;
 std::vector<ID3D10VertexShader*> waterVs;
+std::vector<ID3D10PixelShader*> terrainPs;
 bool loggedWaterDraw{};
 ComPtr<ID3D10Buffer> oceanConstants;
 ocean::Sea sea;
@@ -689,6 +693,12 @@ bool DrawsWater()
 
 void STDMETHODCALLTYPE DrawIndexed(ID3D10Device* device, UINT count, UINT start, INT base)
 {
+    if (Position(terrainPs, currentPs))
+    {
+        gpu::Begin(device, gpu::kTerrain);
+        drawIndexed(device, count, start, base);
+        return gpu::End(device, gpu::kTerrain);
+    }
     if (!DrawsWater())
         return drawIndexed(device, count, start, base);
     WaterSlots saved;
@@ -826,6 +836,8 @@ void Replaced(const Swap& swap, void* shader)
         waterPs.push_back(static_cast<ID3D10PixelShader*>(shader));
     else if (swap.stock == &waterVertexShader)
         waterVs.push_back(static_cast<ID3D10VertexShader*>(shader));
+    else if (swap.stock == &terrainShader)
+        terrainPs.push_back(static_cast<ID3D10PixelShader*>(shader));
     else if (swap.stock == &occlusionShader)
         occlusionPs = static_cast<ID3D10PixelShader*>(shader);
     char line[96];
@@ -994,6 +1006,9 @@ bool Compile(const ShaderOptions& options)
     if (options.precipitation > 0)
         compiled &= Add("precipitation vertex", precipitationShader, true, sources::kPrecipitation, "VertexMain",
             {{"PRECIPITATION", "1"}});
+    if (options.terrain > 0)
+        compiled &= Add("terrain", terrainShader, false, sources::kTerrain, "main", {{"TERRAIN", "1"}}) &&
+            Add("terrain vertex", terrainVertexShader, true, sources::kTerrain, "VertexMain", {{"TERRAIN", "1"}, {"VERTEX", "1"}});
     if (options.fadeOcclusion)
         compiled &= Add("ambient occlusion", occlusionShader, false, sources::kAmbientOcclusion, "main", {{"AO", "1"}});
     if (options.hideClouds)
@@ -1035,9 +1050,9 @@ bool Install(ID3D10Device* device, const ShaderOptions& options, const BYTE* ima
     char line[224];
     std::snprintf(line, sizeof(line),
         "Shader swaps installed: soft light glow fades over %.0f%% of each glow's radius, water %d, sky %d, flat cloud "
-        "layers %s, scene depth %s, precipitation %d.",
+        "layers %s, scene depth %s, precipitation %d, terrain %d.",
         options.glowEdge * 100.0f, options.water, options.sky, options.hideClouds ? "hidden" : "kept",
-        options.sceneDepth ? "kept" : "unused", options.precipitation);
+        options.sceneDepth ? "kept" : "unused", options.precipitation, options.terrain);
     Write(line);
     return true;
 }

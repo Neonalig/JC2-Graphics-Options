@@ -1136,5 +1136,261 @@ float4 main(float4 position : SV_Position) : SV_Target
     return 0;
 }
 )";
+
+// Near terrain, the stock "fastterrainshader" pair. The pixel shader picks two material variants per zone from the
+// tiling displacement atlas and blends a flat far colour, a 21.3 m mid atlas tier and a 3.05 m near atlas tier with
+// detail normals, then lights them with the sun, the sky, baked occlusion and up to four point lights. TERRAIN 1 hides
+// the atlas repetition with two noise-chosen tile offsets per tier, adds world-space macro colour variation and fades
+// the tiers by radial instead of square distance. Without TERRAIN the stock pair compiles.
+constexpr char kTerrain[] = R"(
+#ifndef TERRAIN
+#define TERRAIN 0
+#endif
+#ifdef VERTEX
+cbuffer Globals : register(b0) { float4 vc0[28]; };
+cbuffer Camera : register(b1) { float4 vc1[5]; };
+cbuffer Patch : register(b2) { float4 vc2[3]; };
+
+struct TerrainPoint
+{
+    float4 position : SV_Position;
+    float4 v1 : TEXCOORD0;
+    float4 v2 : TEXCOORD1;
+    float4 v3 : TEXCOORD2;
+    float3 v4 : TEXCOORD4;
+    float3 v5 : TEXCOORD5;
+    float3 v6 : TEXCOORD6;
+};
+
+TerrainPoint VertexMain(float4 v0 : POSITION)
+{
+    TerrainPoint o;
+    float4 grid = v0 * vc2[0].xyxy + vc2[1];
+    // Geomorph to the coarser LOD's height by square rings, matching the LOD grid.
+    float morph = saturate(max(abs(grid.z), abs(grid.x)) * vc2[0].z + vc2[0].w);
+    float3 local = float3(grid.x, morph * (grid.w - grid.y) + grid.y - vc0[4].y, grid.z);
+    float4 clip = local.y * vc1[1];
+    clip = local.x * vc1[0] + clip;
+    clip = local.z * vc1[2] + clip;
+    clip += vc1[3];
+    o.position = clip;
+    float depth = clip.w - clip.z;
+    o.v1.xy = v0.xz * vc2[2].zz + vc2[2].xy;
+    float3 world = local + vc0[4].xyz;
+#if TERRAIN
+    float reach = length(local);
+#else
+    float reach = max(max(abs(local.z), abs(local.y)), abs(local.x));
+#endif
+    o.v3.zw = 1.0 - saturate((reach - vc1[4].xz) * vc1[4].yw);
+    o.v1.zw = world.xz * asfloat(0x38000000) + 0.5;
+    float fog = saturate(depth * vc0[13].w);
+    float lift = 1.0 - min(world.y * vc0[13].z - vc0[13].x, vc0[13].y);
+    o.v2.w = depth * vc0[12].z + (fog * lift - vc0[12].x);
+    o.v2.xyz = world;
+    o.v3.y = depth * asfloat(0x3a83126f) + asfloat(0x43484ccd) - world.y;
+    float under = max(1.0 - exp2(-(depth * vc0[15].w)), 0.0);
+    o.v3.x = vc0[4].y < 200.0 ? under : 0.0;
+    o.v4 = vc0[18].xyz * world.z + (vc0[17].xyz * world.y + (vc0[16].xyz * world.x + vc0[19].xyz));
+    o.v5 = vc0[22].xyz * world.z + (vc0[21].xyz * world.y + (vc0[20].xyz * world.x + vc0[23].xyz));
+    o.v6 = vc0[26].xyz * world.z + (vc0[25].xyz * world.y + (vc0[24].xyz * world.x + vc0[27].xyz));
+    return o;
+}
+#else
+cbuffer Globals : register(b0) { float4 cb0[145]; };
+Texture2D t1 : register(t1);
+Texture2D t2 : register(t2);
+Texture2D t6 : register(t6);
+Texture2D t7 : register(t7);
+Texture2D t8 : register(t8);
+Texture2D t9 : register(t9);
+Texture2D<uint4> t10 : register(t10);
+Texture2D t11 : register(t11);
+SamplerState s1 : register(s1);
+SamplerState s2 : register(s2);
+SamplerState s6 : register(s6);
+SamplerState s7 : register(s7);
+SamplerState s8 : register(s8);
+SamplerState s9 : register(s9);
+SamplerState s11 : register(s11);
+
+#if TERRAIN
+float TerrainHash(float2 p)
+{
+    p = frac(p * float2(0.1031, 0.1030));
+    p += dot(p, p.yx + 33.33);
+    return frac((p.x + p.y) * p.x);
+}
+
+// Smooth value noise from 0 to 1.
+float TerrainNoise(float2 p)
+{
+    float2 i = floor(p), f = frac(p);
+    float2 u = f * f * (3.0 - 2.0 * f);
+    return lerp(lerp(TerrainHash(i), TerrainHash(i + float2(1, 0)), u.x),
+                lerp(TerrainHash(i + float2(0, 1)), TerrainHash(i + float2(1, 1)), u.x), u.y);
+}
+
+float2 TileShift(float index)
+{
+    return float2(TerrainHash(float2(index, 7.13)), TerrainHash(float2(19.7, index)));
+}
+
+// Two tile offsets chosen by a smooth noise index and their blend weight, after Quilez's texture repetition: the offset
+// changes only where its weight is zero, so the tiles show no seams.
+void TileOffsets(float2 world, float scale, out float2 first, out float2 second, out float blend)
+{
+    float index = TerrainNoise(world / scale) * 8.0;
+    float i = floor(index);
+    first = TileShift(i);
+    second = TileShift(i + 1.0);
+    blend = smoothstep(0.2, 0.8, frac(index));
+}
+
+// Brightness and hue that change over 37 m, 290 m and 2.1 km.
+float3 MacroTint(float2 world)
+{
+    float a = TerrainNoise(world / 37.0), b = TerrainNoise(world / 290.0 + 17.3), c = TerrainNoise(world / 2100.0 + 41.7);
+    float n = (a - 0.5) * 0.3 + (b - 0.5) * 0.4 + (c - 0.5) * 0.5;
+    return (1.0 + n * 0.3) * (1.0 + (b - 0.5) * float3(0.06, 0.0, -0.08) + (c - 0.5) * float3(-0.04, 0.03, 0.0));
+}
+#endif
+
+// Mid atlas colour for both material variants at an in-tile position.
+float3 MidTier(float2 inTile, float inset, float2 border, float4 tile, float lod, float weight)
+{
+    float4 at = inTile.xxyy * float4(0.125, 0.125, 0.25, 0.25) * inset + border.xxyy + tile;
+    float4 a = t9.SampleLevel(s9, at.xz, lod);
+    float4 b = t9.SampleLevel(s9, at.yw, lod);
+    return weight * a.xyz + weight * b.xyz;
+}
+
+// Near atlas detail normal and colour for both material variants at an in-tile position.
+void NearTier(float2 inTile, float inset, float2 border, float4 tile, float lod, float weight, out float2 normal,
+              out float3 color)
+{
+    float4 at = inTile.xxyy * float4(0.125, 0.125, 0.25, 0.25) * inset + border.xxyy + tile;
+    float4 na = t8.SampleLevel(s8, at.xz, lod);
+    float4 nb = t8.SampleLevel(s8, at.yw, lod);
+    float4 da = t9.SampleLevel(s9, at.xz, lod);
+    float4 db = t9.SampleLevel(s9, at.yw, lod);
+    normal = weight * (nb.xy * 2.0 - 1.0) + weight * (na.xy * 2.0 - 1.0);
+    float share = min(weight, 1.0);
+    color = share * db.xyz + (da.xyz - da.xyz * share);
+}
+
+float4 main(float4 position : SV_Position, float4 v1 : TEXCOORD0, float4 v2 : TEXCOORD1, float4 v3 : TEXCOORD2) : SV_Target
+{
+    float zone = round(t7.Sample(s7, v1.zw).x * 255.0);
+    float4 slopes = float4(ddx(v2.xz), ddy(v2.xz));
+    float3 lods = min(max(log2(dot(slopes, slopes)) * 0.5 + float3(0.5, asfloat(0x40333333), 5.5), 0.0), 6.0);
+    float row = (zone * 16.0 + 1.0) * asfloat(0x3c008081);
+    float4 zoneInfo = t6.Sample(s6, float2(asfloat(0x4014a529), row));
+    float column = zoneInfo.x * 63.75, strength = zoneInfo.w * 1.5;
+    // Tiling displacement: its slope picks the material.
+    float scale0 = exp2(lods.x);
+    float2 tiling = frac(v2.xz * (1.0 / 256.0)) * float2(0.25, 1.0);
+    float inset0 = 1.0 - scale0 * (1.0 / 512.0);
+    float2 border0 = scale0 * float2(1.0 / 4096.0, 1.0 / 1024.0);
+    float4 displace = t2.SampleLevel(s2, float2(frac(column) + (tiling.x * inset0 + border0.x), tiling.y * inset0 + border0.y), lods.x);
+    float3 d = float3(displace.x, displace.y, displace.w) * 2.0 - 1.0;
+    float2 slope = d.xy * float2(1.0, -1.0);
+    float2 lean = zoneInfo.z * slope + 1.0;
+    float pick = sqrt(min(dot(lean, lean), 1.0)) * 36.0;
+    float low = floor(pick), part = frac(pick);
+    float2 variants = float2(part < 1.0 - part ? low : low + 1.0, 1.0 - part < part ? low + 1.0 : low);
+    float weight = max(1.0 - part, part);
+    weight = weight / dot(float2(weight, weight), float2(1.0, 1.0));
+    float2 normal = strength * slope + 1.0;
+    float2 at = variants * asfloat(0x3d842108);
+    float4 lookA = t6.Sample(s6, float2(at.x, row));
+    float4 lookB = t6.Sample(s6, float2(at.y, row));
+    float2 tiles = round(float2(lookA.y, lookB.y) * 255.0) * 0.125;
+    float4 flatA = t1.Sample(s1, float2(at.x, row));
+    float4 flatB = t1.Sample(s1, float2(at.y, row));
+    float3 flat = weight * flatB.xyz;
+    flat = weight * flatA.xyz + flat;
+    float4 tile = float4(frac(tiles), floor(tiles) * 0.25);
+    // Mid tier.
+    float scale1 = exp2(lods.y);
+    float inset1 = 1.0 - scale1 * asfloat(0x3baaaaab);
+    float2 border1 = scale1 * float2(asfloat(0x39aaaaab), asfloat(0x3a2aaaab));
+#if TERRAIN
+    float2 midFirst, midSecond;
+    float midBlend;
+    TileOffsets(v2.xz, 41.0, midFirst, midSecond, midBlend);
+    float3 mid = lerp(MidTier(frac(v2.xz * 0.046875 + midFirst), inset1, border1, tile, lods.y, weight),
+        MidTier(frac(v2.xz * 0.046875 + midSecond), inset1, border1, tile, lods.y, weight), midBlend);
+#else
+    float3 mid = MidTier(frac(v2.xz * 0.046875), inset1, border1, tile, lods.y, weight);
+#endif
+    normal *= asfloat(0x40886d88);
+    float flatness = rsqrt(dot(normal, normal) + 1.0);
+    normal *= flatness;
+    // Near tier.
+    float scale2 = exp2(lods.z);
+    float inset2 = 1.0 - scale2 * asfloat(0x3baaaaab);
+    float2 border2 = scale2 * float2(asfloat(0x39aaaaab), asfloat(0x3a2aaaab));
+    float2 detail;
+    float3 near;
+#if TERRAIN
+    float2 nearFirst, nearSecond;
+    float nearBlend;
+    TileOffsets(v2.xz + 71.0, 9.0, nearFirst, nearSecond, nearBlend);
+    float2 detailA, detailB;
+    float3 nearA, nearB;
+    NearTier(frac(v2.xz * 0.328125 + nearFirst), inset2, border2, tile, lods.z, weight, detailA, nearA);
+    NearTier(frac(v2.xz * 0.328125 + nearSecond), inset2, border2, tile, lods.z, weight, detailB, nearB);
+    detail = lerp(detailA, detailB, nearBlend);
+    near = lerp(nearA, nearB, nearBlend);
+#else
+    NearTier(frac(v2.xz * 0.328125), inset2, border2, tile, lods.z, weight, detail, near);
+#endif
+    detail *= v3.z * 4.0;
+    float rise = sqrt(abs(1.0 - dot(detail, detail)));
+    float3 base = float3(normal.x, flatness, normal.y);
+    float3 n = detail.x * float3(flatness, -normal.x, 0.0) + base;
+    n = rise * base + n;
+    n = detail.y * float3(0.0, normal.y, -flatness) + n;
+    n = normalize(n);
+    float3 albedo = flat + v3.w * (v3.z * (near - mid) + mid - flat);
+#if TERRAIN
+    albedo *= MacroTint(v2.xz);
+#endif
+    // Lighting.
+    float4 occlusion = t11.Sample(s11, v1.zw);
+    float horizon = max(saturate(cb0[0].z - dot(occlusion.wy, cb0[0].xy)), cb0[10].w);
+    float baked = occlusion.x * 0.5 + 0.5;
+    float3 sky = saturate(n.y * 0.5 + 0.5) * (cb0[10].xyz - cb0[11].xyz) + cb0[11].xyz;
+    float3 local = v2.xyz - cb0[7].xyz;
+    uint4 lights = t10.Load(int3(int2(local.xz * cb0[8].x + cb0[8].y), 0));
+    float3 lamps = 0.0;
+    if (lights.x)
+    {
+        float3 toA = cb0[lights.x + 15].xyz - local, toB = cb0[lights.y + 15].xyz - local;
+        float da = dot(toA, toA), db = dot(toB, toB);
+        float fa = saturate(-da * cb0[lights.x + 15].w + 1.0), fb = saturate(-db * cb0[lights.y + 15].w + 1.0);
+        float la = saturate(dot(toA, n) * (rsqrt(da) * fa * fa)), lb = saturate(dot(toB, n) * (rsqrt(db) * fb * fb));
+        lamps = la * cb0[lights.x + 80].xyz + lb * cb0[lights.y + 80].xyz;
+        if (lights.z)
+        {
+            float3 toC = cb0[lights.z + 15].xyz - local, toD = cb0[lights.w + 15].xyz - local;
+            float dc = dot(toC, toC), dd = dot(toD, toD);
+            float fc = saturate(-dc * cb0[lights.z + 15].w + 1.0), fd = saturate(-dd * cb0[lights.w + 15].w + 1.0);
+            float lc = saturate(dot(toC, n) * (rsqrt(dc) * fc * fc)), ld = saturate(dot(toD, n) * (rsqrt(dd) * fd * fd));
+            lamps = ld * cb0[lights.w + 80].xyz + (lc * cb0[lights.z + 80].xyz + lamps);
+        }
+    }
+    float cavity = 1.0 - zoneInfo.w * (0.5 - d.z * 0.5) * asfloat(0x3f19999a);
+    cavity *= occlusion.x;
+    float sun = saturate(dot(n, -cb0[4].xyz)) * horizon * baked;
+    float3 light = cb0[3].xyz * sun + cavity * sky + lamps;
+    float3 color = light * albedo - cb0[13].xyz;
+    color = color * min(exp2(-v2.w), 1.0) + cb0[13].xyz;
+    float3 tinted = (cb0[14].xyz - color) * saturate(v3.x) + color;
+    return float4(v3.y < 0.0 ? color : tinted, 1.0);
+}
+#endif
+)";
 }
 }

@@ -115,6 +115,7 @@ graphics::Options ReadOptions(const wchar_t* ini)
     options.distantGrass = Setting(ini, L"DistantGrass", options.distantGrass);
     options.distantLights = Setting(ini, L"DistantLights", options.distantLights);
     options.farTraffic = Setting(ini, L"FarTraffic", options.farTraffic);
+    options.terrainDetail = Setting(ini, L"TerrainDetail", options.terrainDetail);
     options.renderScale = Setting(ini, L"RenderScale", options.renderScale);
     options.nativeHud = Setting(ini, L"HudResolution", 0) == 0;
     options.hdr = Setting(ini, L"Hdr", 0);
@@ -316,7 +317,7 @@ extern "C" __declspec(dllexport) void __cdecl InitializeASI()
         options.fog > 0 || options.sunShafts > 0 || options.clouds > 0 || options.bounce > 0 || options.precipitation > 0 ||
             options.skyAmbient > 0 || options.cloudShadows > 0 || options.weatherGrade > 0 || options.distantGrass > 0 ||
             options.distantLights > 0 || options.farTraffic > 0, true,
-        options.precipitation};
+        options.precipitation, options.terrainDetail};
     if ((options.mipBias > 0 || shaderOptions.Any()) &&
         !graphics::WatchDevice(image, options.mipBias / 100.0f, shaderOptions.Any() ? &DeviceCreated : nullptr, &Log))
         Log("Could not watch device creation. Mip bias and shader swaps are off.");

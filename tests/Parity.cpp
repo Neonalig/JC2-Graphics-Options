@@ -11,6 +11,7 @@
 #include <d3d10_1.h>
 #include <d3dcompiler.h>
 #include <wrl/client.h>
+#include <algorithm>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
@@ -717,6 +718,148 @@ int WaterRain(const std::vector<float>& globals, const std::vector<float>& mater
 }
 }
 
+/// <summary>A 64 x 64 RGBA uint texture of light grid cells: half empty, the rest light indices up to 60.</summary>
+ComPtr<ID3D10ShaderResourceView> LightGrid()
+{
+    std::vector<std::uint32_t> texels(64 * 64 * 4);
+    for (auto& texel : texels)
+        texel = Uniform(0.0f, 1.0f) < 0.5f ? 0u : static_cast<std::uint32_t>(Uniform(1.0f, 60.0f));
+    const D3D10_TEXTURE2D_DESC desc{64, 64, 1, 1, DXGI_FORMAT_R32G32B32A32_UINT, {1, 0}, D3D10_USAGE_DEFAULT,
+        D3D10_BIND_SHADER_RESOURCE, 0, 0};
+    const D3D10_SUBRESOURCE_DATA data{texels.data(), 64 * 16, 0};
+    ComPtr<ID3D10Texture2D> texture;
+    ComPtr<ID3D10ShaderResourceView> view;
+    device->CreateTexture2D(&desc, &data, &texture);
+    device->CreateShaderResourceView(texture.Get(), nullptr, &view);
+    return view;
+}
+
+/// <summary>Shades a 128 x 128 grid of ground 0.76 m apart, four samples to each 3.05 m repeat of the near atlas, with
+/// Terrain Detail off and on. The detail must cut the correlation between points one repeat apart by a third. Writes
+/// both grids side by side to terrain-repetition.pgm in the folder given, if any.</summary>
+int TerrainRepetition(std::vector<float> globals, const char* folder = nullptr)
+{
+    // Sun from above, a grey sky, no fog colour and no point lights.
+    for (int i = 0; i < 4; ++i)
+    {
+        globals[3 * 4 + i] = 1.0f;
+        globals[4 * 4 + i] = i == 1 ? -1.0f : 0.0f;
+        globals[10 * 4 + i] = 0.3f;
+        globals[11 * 4 + i] = 0.3f;
+        globals[13 * 4 + i] = 0.0f;
+    }
+    globals[0] = globals[1] = globals[2] = 0.0f;
+    globals[8 * 4] = 0.0f;
+    globals[8 * 4 + 1] = -100.0f;
+    constexpr int kGrid = 128;
+    constexpr float kSpacing = 1.0f / (0.328125f * 4.0f);
+    const std::vector<Attribute> attributes{{"TEXCOORD", 0, {}, {}}, {"TEXCOORD", 1, {}, {}}, {"TEXCOORD", 2, {}, {}}};
+    std::vector<std::pair<UINT, ComPtr<ID3D10ShaderResourceView>>> textures;
+    for (UINT slot : {1u, 2u, 6u, 8u, 9u})
+        textures.push_back({slot, RandomTexture(0.2f, 0.8f)});
+    textures.push_back({7u, ConstantTexture(0, 0, 0)});
+    textures.push_back({11u, ConstantTexture(1, 1, 1)});
+    const auto constants = Constants(globals);
+    std::vector<std::vector<float>> luma;
+    for (const char* level : {"0", "1"})
+    {
+        const auto terrain = Compile(graphics::sources::kTerrain, "main", "ps_4_0", {{"TERRAIN", level}});
+        std::vector<float> grid(kGrid * kGrid);
+        for (int quarter = 0; quarter < 4; ++quarter)
+        {
+            std::vector<float> inputs;
+            for (int i = 0; i < static_cast<int>(kPoints); ++i)
+            {
+                const int x = (quarter & 1) * 64 + i % 64, z = (quarter >> 1) * 64 + i / 64;
+                const float wx = 3000.0f + x * kSpacing, wz = -2000.0f + z * kSpacing;
+                inputs.insert(inputs.end(), {0.5f, 0.5f, 0.5f, 0.5f, wx, 300.0f, wz, 0.0f, 0.0f, -1.0f, 1.0f, 1.0f});
+            }
+            const auto shaded = Shade(terrain.Get(), attributes, inputs, {{0, constants}}, textures);
+            if (shaded.size() != kPoints * 4)
+                return 1;
+            for (int i = 0; i < static_cast<int>(kPoints); ++i)
+                grid[((quarter >> 1) * 64 + i / 64) * kGrid + (quarter & 1) * 64 + i % 64] =
+                    0.3f * shaded[i * 4] + 0.6f * shaded[i * 4 + 1] + 0.1f * shaded[i * 4 + 2];
+        }
+        luma.push_back(grid);
+    }
+    // Correlation between each point and the point one repeat east of it.
+    const auto correlation = [&](const std::vector<float>& grid) {
+        double sa = 0, sb = 0, saa = 0, sbb = 0, sab = 0, n = 0;
+        for (int z = 0; z < kGrid; ++z)
+            for (int x = 0; x + 4 < kGrid; ++x)
+            {
+                const double a = grid[z * kGrid + x], b = grid[z * kGrid + x + 4];
+                sa += a, sb += b, saa += a * a, sbb += b * b, sab += a * b, n += 1;
+            }
+        const double cov = sab / n - sa / n * sb / n;
+        return cov / std::sqrt((saa / n - sa / n * sa / n) * (sbb / n - sb / n * sb / n) + 1e-12);
+    };
+    const double stock = correlation(luma[0]), detail = correlation(luma[1]);
+    std::printf("  Terrain repetition: points one near atlas repeat apart correlate %.2f stock, %.2f with Terrain Detail.\n",
+        stock, detail);
+    if (folder)
+    {
+        std::ofstream image(std::filesystem::path(folder) / "terrain-repetition.pgm", std::ios::binary);
+        image << "P5 " << kGrid * 2 << " " << kGrid << " 255\n";
+        for (int z = 0; z < kGrid; ++z)
+            for (int side = 0; side < 2; ++side)
+                for (int x = 0; x < kGrid; ++x)
+                    image.put(static_cast<char>(std::clamp(luma[side][z * kGrid + x] * 255.0f, 0.0f, 255.0f)));
+    }
+    return stock > 0.9 && detail < stock * 0.67 ? 0 : 1;
+}
+
+/// <summary>Shades random terrain points through the stock near terrain pixel shader and the translation, then runs
+/// random grid vertices through both vertex shaders. Terrain Detail must differ, which proves the check bites.</summary>
+int TerrainParity(const char* folder)
+{
+    int failures = 0;
+    std::vector<float> globals(145 * 4);
+    for (auto& value : globals)
+        value = Uniform(-1.0f, 1.0f);
+    // Light grid cell scale and offset, and the point light ranges.
+    globals[8 * 4] = 0.02f;
+    globals[8 * 4 + 1] = 32.0f;
+    for (int i = 15; i < 80; ++i)
+        globals[i * 4 + 3] = Uniform(0.0001f, 0.01f);
+    for (const char* level : {"0", "1"})
+    {
+        const bool detail = level[0] == '1';
+        const auto terrain = Compile(graphics::sources::kTerrain, "main", "ps_4_0", {{"TERRAIN", level}});
+        std::vector<std::pair<UINT, ComPtr<ID3D10ShaderResourceView>>> textures;
+        for (UINT slot : {1u, 2u, 6u, 8u, 9u, 11u})
+            textures.push_back({slot, RandomTexture(0.0f, 1.0f)});
+        textures.push_back({7u, RandomTexture(0.0f, 0.03f)});
+        textures.push_back({10u, LightGrid()});
+        const int differ = PixelParity(detail ? "Terrain Detail against stock" : "Near terrain",
+            Stock("9843ee84b460c7eada04c9f9462dbc34"), terrain.Get(),
+            {{"TEXCOORD", 0, {0, 0, 0, 0}, {1, 1, 1, 1}}, {"TEXCOORD", 1, {-16000, 0, -16000, 0}, {16000, 1500, 16000, 3}},
+             {"TEXCOORD", 2, {0, -1, 0, 0}, {1, 1, 1, 1}}},
+            1, {{0, Constants(globals)}}, textures);
+        failures += detail ? differ == 0 : differ;
+        const auto vertex = Compile(graphics::sources::kTerrain, "VertexMain", "vs_4_0", {{"TERRAIN", level}, {"VERTEX", "1"}});
+        std::vector<float> camera(28 * 4), view(5 * 4), patch(3 * 4);
+        for (auto* values : {&camera, &view, &patch})
+            for (auto& value : *values)
+                value = Uniform(-2.0f, 2.0f);
+        // Texture tiers fade from 40 and 80 m over 20 and 50 m.
+        view[16] = 40.0f;
+        view[17] = 0.05f;
+        view[18] = 80.0f;
+        view[19] = 0.02f;
+        const int vertexDiffer = VertexParity(detail ? "Terrain Detail vertices against stock" : "Near terrain vertices",
+            Stock("387ccb38f5cadb7c20c4370b24440e88"), vertex.Get(),
+            {{"POSITION", 0, DXGI_FORMAT_R32G32B32A32_FLOAT, 0, 0, D3D10_INPUT_PER_VERTEX_DATA, 0}},
+            {{-60, 60}, {0, 100}, {-60, 60}, {0, 100}},
+            {{"SV_Position", 0, 0, 4, 0}, {"TEXCOORD", 0, 0, 4, 0}, {"TEXCOORD", 1, 0, 4, 0}, {"TEXCOORD", 2, 0, 4, 0},
+             {"TEXCOORD", 4, 0, 3, 0}, {"TEXCOORD", 5, 0, 3, 0}, {"TEXCOORD", 6, 0, 3, 0}}, 100,
+            {{0, Constants(camera)}, {1, Constants(view)}, {2, Constants(patch)}});
+        failures += detail ? vertexDiffer == 0 : vertexDiffer;
+    }
+    return failures + TerrainRepetition(globals, folder);
+}
+
 int main(int argc, char** argv)
 {
     if (argc < 2)
@@ -891,6 +1034,7 @@ int main(int argc, char** argv)
     failures += WaterDepthColour(globals, material, waves);
     failures += WaterWake(globals, material, waves);
     failures += WaterRain(globals, material, waves);
+    failures += TerrainParity(argc > 2 ? argv[2] : nullptr);
     std::printf(failures ? "Parity failed.\n" : "Every translation matches the game's shaders.\n");
     return failures ? 1 : 0;
 }
