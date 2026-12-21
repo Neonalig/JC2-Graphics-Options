@@ -956,7 +956,7 @@
       "default": "0",
       "group": "Atmosphere",
       "apply": "restart",
-      "description": "Haze that thickens with distance, gathers low over valleys and the sea and thins with altitude. Takes the horizon colour, glows towards the sun and thickens in rain.",
+      "description": "Haze that thickens with distance, gathers low over valleys and the sea and thins with altitude. Takes the horizon colour, bluer on clear days, glows towards the sun and thickens in rain.",
       "choices": [
         {
           "value": "0",

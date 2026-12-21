@@ -1602,6 +1602,73 @@ int RenderLevels(const char* folder)
     return ratio > 1.35 && ratio < 1.55 && lift > 1.05 ? 0 : 1;
 }
 
+/// <summary>Clear midday from 10 m above a headland 80 m high: sea out to islands 6 and 11 km away.</summary>
+Shot ClearCoast()
+{
+    return {"clear-coast", {0, 240, 0}, {0.1f, -0.05f, 1}, 60, {0.3f, 1.0f, 0.5f}, kSunColor, kSkyTop, kSkyHorizon, 5.0f, 0,
+        0, 0, 100.0, [](float x, float z) {
+            const auto island = [&](float cx, float cz, float r, float h) {
+                return h * std::exp(-((x - cx) * (x - cx) + (z - cz) * (z - cz)) / (r * r));
+            };
+            const float headland = 80.0f * std::exp(-(x * x + z * z) / (300.0f * 300.0f));
+            return 150.0f + headland + island(-1500, 6000, 900, 420) + island(2500, 11000, 1600, 700) + Noise(x, z) * 4.0f;
+        }, 0, 5500, 6500};
+}
+
+/// <summary>A city waterfront: from a quay 8 m above the sea, looking out to an island 8 km away.</summary>
+Shot Waterfront()
+{
+    auto setting = ClearCoast();
+    setting.name = "waterfront";
+    setting.camera = {300, 208, 250};
+    setting.forward = {-0.15f, -0.02f, 1};
+    setting.height = [](float x, float z) {
+        const float quay = z < 300.0f ? 205.0f : 150.0f;
+        return quay + 600.0f * std::exp(-((x - 1000) * (x - 1000) + (z - 8000) * (z - 8000)) / (1400.0f * 1400.0f)) +
+            Noise(x, z) * 2.0f;
+    };
+    return setting;
+}
+
+/// <summary>Height Fog Medium on a clear day keeps the far land and sea in colour: the chroma of the band around the
+/// horizon keeps at least 70% of what it has with no fog. Writes the two side by side.</summary>
+int RenderClearDistance(const Shot& setting, const char* folder)
+{
+    const auto draw = [&](int fog) {
+        graphics::SceneFilters chosen{};
+        chosen.fog = fog;
+        auto frame = Prepare(setting);
+        DrawWater(setting, frame, false);
+        return DrawScene(setting, frame, chosen);
+    };
+    const auto clear = draw(0), fogged = draw(2);
+    if (clear.empty() || fogged.size() != clear.size())
+        return 1;
+    // The band from 60 rows above the centre to 30 below, around the horizon line.
+    const auto chroma = [](const float* p) { return std::max({p[0], p[1], p[2]}) - std::min({p[0], p[1], p[2]}); };
+    double lead[2]{};
+    for (UINT y = kHeight / 2 - 60; y < kHeight / 2 + 30; ++y)
+        for (UINT x = 0; x < kWidth; ++x)
+        {
+            const size_t i = (static_cast<size_t>(y) * kWidth + x) * 4;
+            lead[0] += chroma(&clear[i]);
+            lead[1] += chroma(&fogged[i]);
+        }
+    const double kept = lead[0] > 0 ? lead[1] / lead[0] : 0;
+    std::printf("  %s: Height Fog Medium keeps %.0f%% of the colour at the horizon.\n", setting.name, kept * 100.0);
+    if (folder)
+    {
+        std::vector<float> both(clear.size() * 2);
+        for (UINT y = 0; y < kHeight; ++y)
+        {
+            std::copy_n(&clear[y * kWidth * 4], kWidth * 4, &both[y * kWidth * 8]);
+            std::copy_n(&fogged[y * kWidth * 4], kWidth * 4, &both[y * kWidth * 8 + kWidth * 4]);
+        }
+        WriteImage(std::string(folder) + "/clear-" + setting.name + ".bmp", both, kWidth * 2);
+    }
+    return kept > 0.7 ? 0 : 1;
+}
+
 /// <summary>Counts hard luma steps between neighbouring pixels, the stair steps anti-aliasing smooths.</summary>
 size_t HardSteps(const std::vector<float>& image)
 {
@@ -2408,6 +2475,8 @@ int main(int argc, char** argv)
         return RenderWetGround(folder) ? 1 : 0;
     if (!std::strcmp(only, "aa"))
         return RenderAntiAliasing(folder) ? 1 : 0;
+    if (!std::strcmp(only, "clear"))
+        return RenderClearDistance(ClearCoast(), folder) + RenderClearDistance(Waterfront(), folder) ? 1 : 0;
     if (!std::strcmp(only, "bright"))
     {
         int dark = 0;
@@ -2432,6 +2501,7 @@ int main(int argc, char** argv)
         failures += RenderBrightness(setting, folder);
     failures += RenderLevels(folder);
     failures += RenderAntiAliasing(folder);
+    failures += RenderClearDistance(ClearCoast(), folder) + RenderClearDistance(Waterfront(), folder);
     failures += RenderFlash(folder);
     failures += Turn(RainOnBeach(), folder) + Turn(Sandstorm(), folder);
     failures += RenderPanau(folder);

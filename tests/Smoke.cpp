@@ -287,7 +287,7 @@ int AtmosphereOnWarp(const char* dump)
     const int nearGain = Brightness(at(fogged, 20, height - 2)) - Brightness(at(plain, 20, height - 2));
     const int skyChange = std::abs(Brightness(at(fogged, 20, 10)) - Brightness(at(plain, 20, 10)));
     std::printf("Fog gain: far ground %d, near ground %d, high sky %d.\n", farGain, nearGain, skyChange);
-    if (plain != pixels || skyChange >= farGain / 4 || farGain < 60 || nearGain < 0 || nearGain >= farGain / 4)
+    if (plain != pixels || skyChange >= farGain / 4 || farGain < 40 || nearGain < 0 || nearGain >= farGain / 4)
         return 30;
     const auto constants = graphics::MakeAtmosphere(view, shafts, width, height, width, height);
     const int sunX = static_cast<int>(constants.sunScreen[0] * width), sunY = static_cast<int>(constants.sunScreen[1] * height);
@@ -432,7 +432,8 @@ int BounceOnWarp(const char* dump)
 }
 
 // From a hill 60 m above the sea, as in the tour's first capture, a pale horizon sky over a saturated blue sea shows a
-// band without the filters. With Height Fog the far sea meets the sky in one colour and the near sea stays blue.
+// band without the filters. Height Fog on a clear day softens the band but keeps the sea 10 km out blue, and the near sea
+// stays blue.
 int HorizonOnWarp(const char* dump)
 {
     constexpr int width = 240, height = 720;
@@ -478,7 +479,7 @@ int HorizonOnWarp(const char* dump)
     const int nearSea = difference(fogged, height - 2, above);
     std::printf("Horizon step: %d without filters, %d with Height Fog; near sea differs from the sky by %d.\n", bandBefore,
         bandAfter, nearSea);
-    return bandBefore > 200 && bandAfter * 3 < bandBefore && nearSea > 150 ? 0 : 48;
+    return bandBefore > 200 && bandAfter < bandBefore && bandAfter * 3 > bandBefore && nearSea > 150 ? 0 : 48;
 }
 
 // A glow quad of radius 2 m, 4 m from the camera, keeps full brightness where a wall sits 5 cm behind it and fades to

@@ -319,7 +319,13 @@ float SeaDistance(float3 ray)
 float3 HorizonSky()
 {
     float4 history = horizonColor.Load(int3(0, 0, 0));
-    return history.a > 0.0 ? history.rgb : float3(0.62, 0.68, 0.75);
+    return history.a > 0.0 ? history.rgb : float3(0.55, 0.68, 0.86);
+}
+
+// How clear the air is, 0 to 1: 1 in dry weather under at most scattered cloud, 0 in rain, snow, dust or overcast.
+float ClearAir()
+{
+    return saturate(1.0 - weatherTerms.x * 2.0 - weatherTerms.y - weatherTerms.z) * saturate((0.9 - weatherTerms.w) * 2.5);
 }
 
 // Another mod's fog colour in the sky's light: it may be no brighter than the horizon, so a grey fog stays dark at night.
@@ -330,10 +336,14 @@ float3 LitTint(float3 sky)
     return tintTerms.rgb * min(1.0, lit / max(own, 1e-4));
 }
 
-// The haze colour: the sky's horizon colour, coloured by another mod's fog colour.
+// The haze colour: the sky's horizon colour, coloured by another mod's fog colour. Clear air scatters blue light, so
+// on a clear day the haze takes a bluer shade of the horizon at the same brightness.
 float3 HazeColor()
 {
     float3 sky = HorizonSky();
+    float3 blue = sky * float3(0.8, 0.98, 1.3);
+    blue *= Luma(sky) / max(Luma(blue), 1e-5);
+    sky = lerp(sky, blue, ClearAir() * 0.7);
     return lerp(sky, LitTint(sky), tintTerms.w);
 }
 
@@ -355,9 +365,10 @@ float4 FogMain(float4 position : SV_Position) : SV_Target
     float3 haze = HazeColor();
     float glow = pow(saturate(dot(ray, sunDirection.xyz)), 8.0) * fogTerms.w * sunDirection.w;
     float3 color = saturate(haze + sunColor.rgb * glow);
-    // Far land and sea at the horizon line take the haze colour, so they meet the sky without a band.
-    // Above the horizon the band narrows to keep the sky's own gradient, such as a sunset's.
-    float horizon = smoothstep(2000.0, 12000.0, distance) *
+    // Land and sea near the far plane at the horizon line take the haze colour, so they meet the sky without a band.
+    // Nearer, only the fog density hazes them. Above the horizon the band narrows to keep the sky's own gradient, such
+    // as a sunset's.
+    float horizon = smoothstep(cameraOrigin.w * 0.6, cameraOrigin.w, distance) *
         saturate(1.0 - abs(ray.y) * (IsSky(depth) && ray.y >= 0.0 ? 40.0 : 12.0));
     float total = 1.0 - (1.0 - amount) * (1.0 - horizon);
     color = (color * amount + haze * horizon * (1.0 - amount)) / max(total, 1e-4);
@@ -2796,9 +2807,9 @@ float FogAtCamera()
 AtmosphereConstants MakeAtmosphere(const View& view, const SceneFilters& filters, float width, float height,
                                    float depthWidth, float depthHeight, float seconds, const AtmosphereOverride& weather)
 {
-    // Fog presets: density at sea level per metre and scale height in metres. Medium hides about a third of a
-    // lowland view 5 km away. Shaft presets scale the blurred sky light added over the scene.
-    constexpr float kFogDensity[] = {0.0f, 0.00004f, 0.00009f, 0.0002f};
+    // Fog presets: density at sea level per metre and scale height in metres. Medium hides a sixth of a lowland view
+    // 5 km away and a third at 12 km. Shaft presets scale the blurred sky light added over the scene.
+    constexpr float kFogDensity[] = {0.0f, 0.000015f, 0.000035f, 0.0001f};
     constexpr float kFogHeight[] = {1.0f, 500.0f, 400.0f, 300.0f};
     constexpr float kShaftStrength[] = {0.0f, 0.25f, 0.4f, 0.6f};
     // Coverage of the layer between 1,500 and 2,700 m above the sea follows the weather: broken in dry weather and
