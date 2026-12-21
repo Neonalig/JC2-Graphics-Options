@@ -1,4 +1,5 @@
 #include <Windows.h>
+#include "GameSites.h"
 #include "JC2Display.h"
 #include "JC2Imports.h"
 #include "JC2Logging.h"
@@ -237,10 +238,7 @@ extern "C" __declspec(dllexport) int __cdecl GraphicsOptionsSetAtmosphere(const 
     return 1;
 }
 
-// Geometric Detail sets two LOD scales at 0x612253 and 0x6A07B8: 1, 1.5, 2 and 3 for Low to Ultra, and their inverses.
-// Model, terrain and streaming LOD distances grow with the scale. The Ultra branch loads them from shared constants at
-// 0x612241 and 0x612249; LOD Distance points those loads at its own values.
-constexpr DWORD kUltraScaleLoad = 0x212245, kUltraInverseLoad = 0x21224B;
+// LOD Distance points the Ultra scale loads (GameSites.h) at its own values.
 constexpr float kUltraScale = 3.0f;
 float lodScale = kUltraScale, lodInverse = 1.0f / kUltraScale;
 
@@ -302,12 +300,7 @@ bool ExtendLodDistance(BYTE* image, int percent)
     return true;
 }
 
-// Terrain mesh levels 4 to 14 have nodes of 2^level m, 16 x 16 cells each, kept in an 8 x 8 ring per level around the
-// node corner nearest the camera (update 0xA67610). Stock draws the 7 x 7 window around the camera's node (the byte at
-// 0xA67820 clears the in-window flag outside it) and morphs each level onto the next coarser one from 2.25 to 2.75 node
-// sizes, Chebyshev, before the window's nearest edge at 3. Drawing the whole ring moves that edge to 3.5 node sizes. The
-// constant writers 0xA57870 (near levels) and 0xA7D96C (far levels) set the morph for every terrain pass, shadows included.
-constexpr DWORD kOutsideWindowFlag = 0x267820, kNearMorphLoad = 0x2578B0, kFarMorphLoad = 0x27DA2A;
+// Drawing the whole terrain node ring (GameSites.h) moves the window's nearest edge from 3 to 3.5 node sizes.
 constexpr float kStockMorphStart = 2.25f, kExtendedMorphStart = 2.75f;
 // Each level reaches the coarser surface before its ring's nearest edge, and the coarser level starts morphing past the
 // finer ring's far corner at 4.5 finer node sizes.

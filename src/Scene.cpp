@@ -1,4 +1,5 @@
 #include "Scene.h"
+#include "GameSites.h"
 #include "GpuTimer.h"
 #include "JC2Display.h"
 #include "Shaders.h"
@@ -24,8 +25,6 @@ namespace scene
 {
 using Microsoft::WRL::ComPtr;
 
-// CRenderEngine vtable 0xF22B84, slot 11. The frame function calls it only when a 3D scene renders.
-constexpr DWORD kEngineScenePasses = 0xB22BB0;
 constexpr UINT kSkyWidth = 64, kSkyHeight = 32, kSkyLastMip = 6;
 constexpr ULONGLONG kSkyLogInterval = 10000, kPrecipitationLogInterval = 30000;
 
@@ -3864,9 +3863,6 @@ void __cdecl BeforeHud(ID3D10Device* device, ID3D10Texture2D* sceneImage)
     Draw(device, sceneImage, hasView ? &view : nullptr);
 }
 
-// The camera update's call to the perspective projection builder (0x4D0870, thiscall: field of view, aspect, near,
-// far; ret 0x10), which writes the camera's row-vector projection at camera+0x2A4.
-constexpr DWORD kProjectionCall = 0x5678E4, kProjectionBuilder = 0xD0870;
 using ProjectionFn = void(__thiscall*)(float* matrix, float fieldOfView, float aspect, float nearPlane, float farPlane);
 ProjectionFn buildProjection{};
 unsigned jitterIndex{};
@@ -3942,7 +3938,7 @@ bool InstallSceneFilters(BYTE* image, const SceneFilters& options, LogLine logLi
     scene::Write("Subscribed to the HUD pass.");
     if (options.antiAliasing == 4 && !scene::HookProjection())
         return false;
-    return scene::HookSlot(scene::kEngineScenePasses, reinterpret_cast<void*>(&scene::ScenePasses), scene::scenePasses,
+    return scene::HookSlot(kEngineScenePasses, reinterpret_cast<void*>(&scene::ScenePasses), scene::scenePasses,
         "the scene passes");
 }
 }

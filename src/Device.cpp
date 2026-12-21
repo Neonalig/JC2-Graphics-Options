@@ -1,4 +1,5 @@
 #include "Device.h"
+#include "GameSites.h"
 #include "JC2Imports.h"
 #include <atomic>
 #include <cstdio>
@@ -8,10 +9,6 @@ namespace graphics
 {
 namespace
 {
-constexpr DWORD kGameDevice = 0xFD9C74;     // JustCause2.exe RVA of the global ID3D10Device pointer.
-// On NVIDIA drivers JC2 creates its device through NvAPI instead of D3DX10CreateDevice. The call writes the device to
-// kNvDevice; the game moves it to kGameDevice afterwards.
-constexpr DWORD kNvCreateDeviceCall = 0x538608, kNvDevice = 0xFD9C78;
 constexpr unsigned kCreateSamplerState = 86; // ID3D10Device vtable index. The game calls [vtable+0x158].
 constexpr unsigned kLoggedSamplers = 24;
 

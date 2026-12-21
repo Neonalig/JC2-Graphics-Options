@@ -1,4 +1,5 @@
 #include "Wake.h"
+#include "GameSites.h"
 #include "World.h"
 #include <algorithm>
 #include <cmath>
@@ -10,24 +11,18 @@ namespace wake
 {
 namespace
 {
-// RVA of the player manager. The local player is at +0x3570 and its character at +0x48.
-constexpr DWORD kPlayerManager = 0xD8FB24;
+// The local player is at +0x3570 in the player manager and its character at +0x48.
 constexpr DWORD kLocalPlayer = 0x3570;
 constexpr DWORD kPlayerCharacter = 0x48;
-constexpr DWORD kCharacterTable = 0xAB881C;
 constexpr DWORD kCharacterFeet = 0x18C;
-// Returns the vehicle a character sits in, or null. Called on the character.
-constexpr DWORD kCharacterVehicle = 0x2962E0;
-// Vehicle world matrix translation; vehicle class tables of the two boat kinds.
+// Vehicle world matrix translation.
 constexpr DWORD kVehiclePosition = 0x318;
-constexpr DWORD kBoatTable = 0xAC00DC, kSeaTable = 0xABFC7C;
 // Heights in metres around the sea level that count as in the water. A boat's origin sits near its waterline and a
 // swimmer's or hoverboard rider's feet at or below the surface.
 constexpr float kBoatBelow = 3.0f, kBoatAbove = 1.5f;
 constexpr float kVehicleBelow = 3.0f, kVehicleAbove = 0.2f;
 constexpr float kSwimmerBelow = 1.8f, kSwimmerAbove = 0.6f;
-// The spawn manager owns the list of live vehicles, a vector of pointers at +0x274.
-constexpr DWORD kSpawnManager = 0xD91918;
+// The spawn manager's list of live vehicles, a vector of pointers.
 constexpr DWORD kVehicleList = 0x274;
 // A jump further than this, plus the distance a fast boat covers, is a teleport and restarts the trail.
 constexpr float kTeleport = 60.0f;

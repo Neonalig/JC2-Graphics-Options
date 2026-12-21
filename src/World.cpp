@@ -1,4 +1,5 @@
 #include "World.h"
+#include "GameSites.h"
 #include <cmath>
 #include <cstring>
 
@@ -6,9 +7,6 @@ namespace graphics
 {
 namespace
 {
-// RVA of the camera manager pointer. Its current camera getter (0x942830) returns the override camera at +0xC when
-// set, else the active camera at +0x10.
-constexpr DWORD kCameraWorld = 0xD919F4;
 constexpr DWORD kCameraOverride = 0xC;
 constexpr DWORD kCamera = 0x10;
 constexpr DWORD kCameraTransform = 0x24;   // Camera world matrix, 16 floats.
@@ -17,7 +15,6 @@ constexpr DWORD kCameraFieldOfView = 0x618; // Vertical field of view in radians
 // The scene's depth range, from the linear depth pass constants: 1 / (raw * 1.99998 + 0.00002) runs from 0.5 m at the
 // near plane to 50 km at the far plane.
 constexpr float kNearPlane = 0.5f, kFarPlane = 50000.0f;
-constexpr DWORD kGameWorld = 0xD91C48;    // RVA of the world pointer. Environment at +0x2C.
 constexpr DWORD kEnvironment = 0x2C;
 // The sky update (0xA58A00) stores the sun light's travel direction before turning night light downwards, then the
 // clamped light colour. The atmosphere update copies the direction into the sky gradient.
