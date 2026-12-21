@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.22)
-project(GraphicsOptions VERSION 0.14.21 LANGUAGES C CXX)
+project(GraphicsOptions VERSION 0.14.22 LANGUAGES C CXX)
 if(NOT MSVC OR NOT CMAKE_SIZEOF_VOID_P EQUAL 4)
     message(FATAL_ERROR "Build with MSVC for Win32.")
 endif()
@@ -76,6 +76,9 @@ if(BUILD_TESTING)
     target_link_libraries(Showcase PRIVATE d3d10 d3d10_1 d3dcompiler GraphicsOptionsZlib)
     add_dependencies(Showcase SmaaHeader)
     add_test(NAME Showcase COMMAND Showcase)
+    # The LOD Distance patch sites hold the Ultra branch loads it redirects.
+    add_test(NAME LodSites COMMAND Python3::Interpreter -B "${CMAKE_CURRENT_SOURCE_DIR}/tools/Inspect-Executable.py"
+        "assert read(0x612241, 8).hex() == 'f30f1005d43ae200' and read(0x612249, 6).hex() == 'd905f0dce200'")
     add_test(NAME TextureMips COMMAND Python3::Interpreter -B "${CMAKE_CURRENT_SOURCE_DIR}/tools/Build-TextureMips.py" --self-test)
     add_executable(Parity tests/Parity.cpp)
     add_dependencies(Parity WaterTexturesBase)

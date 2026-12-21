@@ -17,6 +17,7 @@
 #include <cwchar>
 #include <filesystem>
 #include <string>
+#include <thread>
 
 namespace
 {
@@ -85,6 +86,7 @@ graphics::Options ReadOptions(const wchar_t* ini)
     options.shadowDistance = Setting(ini, L"ShadowDistance", options.shadowDistance);
     options.hbao = Setting(ini, L"HBAO", options.hbao);
     options.geometricDetail = Setting(ini, L"GeometricDetail", options.geometricDetail);
+    options.lodDistance = Setting(ini, L"LodDistance", options.lodDistance);
     options.adapter = Setting(ini, L"Adapter", options.adapter);
     options.anisotropy = Setting(ini, L"Anisotropy", options.anisotropy);
     options.ambientOcclusion = Setting(ini, L"AmbientOcclusion", options.ambientOcclusion);
@@ -216,6 +218,54 @@ extern "C" __declspec(dllexport) int __cdecl GraphicsOptionsSetAtmosphere(const 
     return 1;
 }
 
+// Geometric Detail sets two LOD scales at 0x612253 and 0x6A07B8: 1, 1.5, 2 and 3 for Low to Ultra, and their inverses.
+// Model, terrain and streaming LOD distances grow with the scale. The Ultra branch loads them from shared constants at
+// 0x612241 and 0x612249; LOD Distance points those loads at its own values.
+constexpr DWORD kUltraScaleLoad = 0x212245, kUltraInverseLoad = 0x21224B;
+constexpr float kUltraScale = 3.0f;
+float lodScale = kUltraScale, lodInverse = 1.0f / kUltraScale;
+
+/// <summary>Logs the address space the game uses every minute.</summary>
+void WatchMemory()
+{
+    for (;;)
+    {
+        MEMORYSTATUSEX status{sizeof(status)};
+        if (GlobalMemoryStatusEx(&status))
+        {
+            char line[128];
+            sprintf_s(line, "Address space in use: %llu of %llu MB.",
+                (status.ullTotalVirtual - status.ullAvailVirtual) >> 20, status.ullTotalVirtual >> 20);
+            Log(line);
+        }
+        Sleep(60000);
+    }
+}
+
+/// <summary>Scales the Ultra LOD distances to percent of the game's.</summary>
+bool ExtendLodDistance(BYTE* image, int percent)
+{
+    lodScale = kUltraScale * static_cast<float>(percent) / 100.0f;
+    lodInverse = 1.0f / lodScale;
+    for (const auto& [rva, value] : {std::pair{kUltraScaleLoad, &lodScale}, std::pair{kUltraInverseLoad, &lodInverse}})
+    {
+        DWORD previous{}, unused{};
+        if (!VirtualProtect(image + rva, 4, PAGE_EXECUTE_READWRITE, &previous))
+            return false;
+        const auto address = static_cast<DWORD>(reinterpret_cast<UINT_PTR>(value));
+        std::memcpy(image + rva, &address, sizeof(address));
+        VirtualProtect(image + rva, 4, previous, &unused);
+    }
+    FlushInstructionCache(GetCurrentProcess(), image + kUltraScaleLoad - 4, 16);
+    char line[160];
+    sprintf_s(line, "LOD distance %d%% of Ultra: LOD scale %.2f, inverse %.3f (Ultra 3.00, 0.333).", percent, lodScale,
+        lodInverse);
+    Log(line);
+    if (*logPath)
+        std::thread(WatchMemory).detach();
+    return true;
+}
+
 extern "C" __declspec(dllexport) void __cdecl InitializeASI()
 {
     static LONG initialized{};
@@ -260,6 +310,8 @@ extern "C" __declspec(dllexport) void __cdecl InitializeASI()
         Log(line);
     }
     gameImage = image;
+    if (options.lodDistance > 100 && !ExtendLodDistance(image, options.lodDistance))
+        Log("Could not extend the LOD distance.");
     shaderOptions = {kSoftGlowEdge[options.softGlow], options.water, options.sky, options.clouds > 0,
         options.fog > 0 || options.sunShafts > 0 || options.clouds > 0 || options.bounce > 0 || options.precipitation > 0 ||
             options.skyAmbient > 0 || options.cloudShadows > 0 || options.weatherGrade > 0 || options.distantGrass > 0 ||

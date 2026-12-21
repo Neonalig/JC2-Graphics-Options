@@ -40,6 +40,7 @@ struct Options
     int shadowDistance{100};
     int hbao{kGameSetting};
     int geometricDetail{kGameSetting};
+    int lodDistance{100}; // Percent of the Ultra LOD distances; above 100 sets Geometric Detail to Ultra.
     int adapter{kGameSetting};
     int anisotropy{kGameSetting};
     int ambientOcclusion{kGameSetting};
@@ -100,6 +101,9 @@ inline Options Sanitized(Options options)
     options.shadowDistance = Within(options.shadowDistance, 50, 400, 100);
     options.hbao = Within(options.hbao, kGameSetting, 1, kGameSetting);
     options.geometricDetail = Within(options.geometricDetail, kGameSetting, 3, kGameSetting);
+    options.lodDistance = Within(options.lodDistance, 100, 300, 100);
+    if (options.lodDistance > 100)
+        options.geometricDetail = 3;
     options.adapter = Within(options.adapter, kGameSetting, 7, kGameSetting);
     options.anisotropy = Within(options.anisotropy, kGameSetting, 6, kGameSetting);
     options.ambientOcclusion = Within(options.ambientOcclusion, kGameSetting, 1, kGameSetting);

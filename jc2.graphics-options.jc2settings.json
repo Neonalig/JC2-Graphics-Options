@@ -1346,6 +1346,38 @@
       ]
     },
     {
+      "key": "LodDistance",
+      "label": "LOD Distance",
+      "default": "100",
+      "group": "Distance",
+      "apply": "restart",
+      "description": "Keeps full detail models, terrain and buildings further away than Ultra Geometric Detail. Sets Geometric Detail to Ultra. Uses more memory and GPU time.",
+      "choices": [
+        {
+          "value": "100",
+          "label": "Ultra",
+          "chip": "Vanilla",
+          "description": "The game's Ultra distances."
+        },
+        {
+          "value": "150",
+          "label": "150%",
+          "description": "Detail 1.5 times as far as Ultra."
+        },
+        {
+          "value": "200",
+          "label": "200%",
+          "description": "Detail twice as far as Ultra."
+        },
+        {
+          "value": "300",
+          "label": "300%",
+          "chip": "Experimental",
+          "description": "Detail three times as far as Ultra."
+        }
+      ]
+    },
+    {
       "key": "Logging",
       "label": "Diagnostic Logging",
       "description": "Record diagnostic information in the mod log.",

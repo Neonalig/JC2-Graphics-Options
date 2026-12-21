@@ -937,6 +937,15 @@ int main(int argc, char** argv)
     wild.geometricDetail = 7;
     if (LaunchOptions(options, stock, 0, 0) != "/lodfactor=3" || Sanitized(wild).geometricDetail != kGameSetting)
         return 8;
+    // LOD Distance past 100% needs the Ultra branch it scales.
+    wild = {};
+    wild.geometricDetail = 1;
+    wild.lodDistance = 200;
+    if (Sanitized(wild).geometricDetail != 3 || Sanitized(wild).lodDistance != 200)
+        return 29;
+    wild.lodDistance = 400;
+    if (Sanitized(wild).geometricDetail != 1 || Sanitized(wild).lodDistance != 100)
+        return 29;
 
     options = {};
     options.anisotropy = 6;
