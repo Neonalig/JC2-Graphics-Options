@@ -810,6 +810,108 @@ int TerrainRepetition(std::vector<float> globals, const char* folder = nullptr)
     return stock > 0.9 && detail < stock * 0.67 ? 0 : 1;
 }
 
+/// <summary>A 64 x 64 RGBA float texture filled per texel.</summary>
+template <typename Fill>
+ComPtr<ID3D10ShaderResourceView> FilledTexture(Fill fill)
+{
+    std::vector<float> texels(64 * 64 * 4);
+    for (int y = 0; y < 64; ++y)
+        for (int x = 0; x < 64; ++x)
+        {
+            const auto value = fill(x, y);
+            std::copy(value.begin(), value.end(), texels.begin() + (y * 64 + x) * 4);
+        }
+    const D3D10_TEXTURE2D_DESC desc{64, 64, 1, 1, DXGI_FORMAT_R32G32B32A32_FLOAT, {1, 0}, D3D10_USAGE_DEFAULT,
+        D3D10_BIND_SHADER_RESOURCE, 0, 0};
+    const D3D10_SUBRESOURCE_DATA data{texels.data(), 64 * 16, 0};
+    ComPtr<ID3D10Texture2D> texture;
+    ComPtr<ID3D10ShaderResourceView> view;
+    device->CreateTexture2D(&desc, &data, &texture);
+    device->CreateShaderResourceView(texture.Get(), nullptr, &view);
+    return view;
+}
+
+/// <summary>Shades 2 km of far terrain around a corner of four 1024 m texture zone blocks, green and tan in a checker,
+/// with Terrain Detail off and on. Stock borders are straight; with the detail at least a fifth of the points on the
+/// stock border lines must take the other zone's colour. Writes both side by side to terrain-zones.ppm in the folder
+/// given, if any.</summary>
+int TerrainZones(std::vector<float> globals, const char* folder)
+{
+    for (int i = 0; i < 4; ++i)
+    {
+        globals[3 * 4 + i] = 1.0f;
+        globals[4 * 4 + i] = i == 1 ? -1.0f : 0.0f;
+        globals[10 * 4 + i] = 0.3f;
+        globals[11 * 4 + i] = 0.3f;
+        globals[13 * 4 + i] = 0.0f;
+    }
+    globals[0] = globals[1] = globals[2] = 0.0f;
+    constexpr int kGrid = 128;
+    constexpr float kSpacing = 16.0f;
+    const std::vector<Attribute> attributes{{"TEXCOORD", 0, {}, {}}, {"TEXCOORD", 1, {}, {}}, {"TEXCOORD", 2, {}, {}}};
+    using Texel = std::array<float, 4>;
+    // Zone map: one texel per 512 m, zones 0 and 1 in a checker. Flat colours: rows of zone 0 green, zone 1 tan.
+    const std::vector<std::pair<UINT, ComPtr<ID3D10ShaderResourceView>>> textures{
+        {7u, FilledTexture([](int x, int y) { return Texel{((x / 2 + y / 2) & 1) / 255.0f, 0, 0, 1}; })},
+        {1u, FilledTexture([](int x, int y) {
+             const float v = 0.04f * (x % 5);
+             return y < 4 ? Texel{0.25f + v, 0.45f, 0.2f, 1} : Texel{0.62f, 0.5f + v, 0.34f, 1};
+         })},
+        {0u, ConstantTexture(0.5f, 0.5f, 0.5f)}, {2u, ConstantTexture(0.5f, 0.5f, 0.5f)},
+        {6u, ConstantTexture(0.5f, 0.5f, 0.5f)}, {8u, ConstantTexture(1, 0, 0)}, {9u, ConstantTexture(0, 0, 0)},
+        {11u, ConstantTexture(1, 1, 1)}};
+    const auto constants = Constants(globals);
+    std::vector<std::vector<float>> colours;
+    for (const char* level : {"0", "1"})
+    {
+        const auto distant = Compile(graphics::sources::kTerrain, "FarMain", "ps_4_0", {{"TERRAIN", level}});
+        std::vector<float> grid(kGrid * kGrid * 3);
+        for (int quarter = 0; quarter < 4; ++quarter)
+        {
+            std::vector<float> inputs;
+            for (int i = 0; i < static_cast<int>(kPoints); ++i)
+            {
+                const int x = (quarter & 1) * 64 + i % 64, z = (quarter >> 1) * 64 + i / 64;
+                const float wx = (x - kGrid / 2 + 0.5f) * kSpacing, wz = (z - kGrid / 2 + 0.5f) * kSpacing;
+                inputs.insert(inputs.end(), {0.5f, 0.5f, wx / 32768.0f + 0.5f, wz / 32768.0f + 0.5f, wx, 300.0f, wz, 0.0f,
+                    0.0f, -1.0f, 1.0f, 1.0f});
+            }
+            const auto shaded = Shade(distant.Get(), attributes, inputs, {{0, constants}}, textures);
+            if (shaded.size() != kPoints * 4)
+                return 1;
+            for (int i = 0; i < static_cast<int>(kPoints); ++i)
+                for (int c = 0; c < 3; ++c)
+                    grid[(((quarter >> 1) * 64 + i / 64) * kGrid + (quarter & 1) * 64 + i % 64) * 3 + c] = shaded[i * 4 + c];
+        }
+        colours.push_back(grid);
+    }
+    // Points 2 to 30 m from the stock border lines: tan when red is the larger share.
+    int bordering = 0, swapped = 0;
+    for (int z = 0; z < kGrid; ++z)
+        for (int x = 0; x < kGrid; ++x)
+        {
+            const float wx = (x - kGrid / 2 + 0.5f) * kSpacing, wz = (z - kGrid / 2 + 0.5f) * kSpacing;
+            const float edge = std::min(std::fabs(std::remainder(wx, 1024.0f)), std::fabs(std::remainder(wz, 1024.0f)));
+            if (edge > 30.0f)
+                continue;
+            const auto tan = [&](int side) { const float* c = &colours[side][(z * kGrid + x) * 3]; return c[0] > c[1] * 0.9f; };
+            ++bordering;
+            swapped += tan(0) != tan(1);
+        }
+    std::printf("  Terrain zones: %d of %d points within 30 m of a zone border change zone with Terrain Detail.\n", swapped,
+        bordering);
+    if (folder)
+    {
+        std::ofstream image(std::filesystem::path(folder) / "terrain-zones.ppm", std::ios::binary);
+        image << "P6 " << kGrid * 2 << " " << kGrid << " 255\n";
+        for (int z = 0; z < kGrid; ++z)
+            for (int side = 0; side < 2; ++side)
+                for (int x = 0; x < kGrid * 3; ++x)
+                    image.put(static_cast<char>(std::clamp(colours[side][z * kGrid * 3 + x] * 255.0f, 0.0f, 255.0f)));
+    }
+    return swapped * 5 >= bordering ? 0 : 1;
+}
+
 /// <summary>Shades random terrain points through the stock near terrain pixel shader and the translation, then runs
 /// random grid vertices through both vertex shaders. Terrain Detail must differ, which proves the check bites.</summary>
 int TerrainParity(const char* folder)
@@ -856,8 +958,24 @@ int TerrainParity(const char* folder)
              {"TEXCOORD", 4, 0, 3, 0}, {"TEXCOORD", 5, 0, 3, 0}, {"TEXCOORD", 6, 0, 3, 0}}, 100,
             {{0, Constants(camera)}, {1, Constants(view)}, {2, Constants(patch)}});
         failures += detail ? vertexDiffer == 0 : vertexDiffer;
+        for (const auto& [entry, checksum, label] :
+            {std::tuple{"BlendMain", "b907dfc955d787e35fae37c36883975a", "Blend terrain"},
+             std::tuple{"FarMain", "01d51baee05461775c1d0ff4606c6635", "Far terrain"}})
+        {
+            const auto distant = Compile(graphics::sources::kTerrain, entry, "ps_4_0", {{"TERRAIN", level}});
+            std::vector<std::pair<UINT, ComPtr<ID3D10ShaderResourceView>>> maps;
+            for (UINT slot : {0u, 1u, 2u, 3u, 4u, 5u, 6u, 8u, 9u, 11u})
+                maps.push_back({slot, RandomTexture(0.0f, 1.0f)});
+            maps.push_back({7u, RandomTexture(0.0f, 0.03f)});
+            const std::string name = std::string(label) + (detail ? " with Terrain Detail against stock" : "");
+            const int farDiffer = PixelParity(name.c_str(), Stock(checksum), distant.Get(),
+                {{"TEXCOORD", 0, {0, 0, 0, 0}, {1, 1, 1, 1}}, {"TEXCOORD", 1, {-16000, 0, -16000, 0}, {16000, 1500, 16000, 3}},
+                 {"TEXCOORD", 2, {0, -1, 0, 0}, {1, 1, 1, 1}}},
+                1, {{0, Constants(globals)}}, maps);
+            failures += detail ? farDiffer == 0 : farDiffer;
+        }
     }
-    return failures + TerrainRepetition(globals, folder);
+    return failures + TerrainRepetition(globals, folder) + TerrainZones(globals, folder);
 }
 
 int main(int argc, char** argv)

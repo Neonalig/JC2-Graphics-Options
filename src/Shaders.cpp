@@ -52,6 +52,9 @@ Checksum linearDepthShader{
 // Near terrain, fastterrainshader.
 Checksum terrainShader{{0x98, 0x43, 0xee, 0x84, 0xb4, 0x60, 0xc7, 0xea, 0xda, 0x04, 0xc9, 0xf9, 0x46, 0x2d, 0xbc, 0x34}};
 Checksum terrainVertexShader{{0x38, 0x7c, 0xcb, 0x38, 0xf5, 0xca, 0xdb, 0x7c, 0x20, 0xc4, 0x37, 0x0b, 0x24, 0x44, 0x0e, 0x88}};
+// Mid-distance terrain patches, fastterrainshader_blend, and far terrain, fastterrainshader_global.
+Checksum blendTerrainShader{{0xb9, 0x07, 0xdf, 0xc9, 0x55, 0xd7, 0x87, 0xe3, 0x5f, 0xae, 0x37, 0xc8, 0x83, 0x97, 0x5a, 0x00}};
+Checksum farTerrainShader{{0x01, 0xd5, 0x1b, 0xae, 0xe0, 0x54, 0x61, 0x77, 0x5e, 0xcf, 0xd0, 0x7a, 0x56, 0xe6, 0x66, 0x35}};
 // NVIDIA water surface, nvwatershader_lod0.
 Checksum waterShader{{0xd0, 0xd4, 0xa9, 0x89, 0x12, 0x22, 0x69, 0xd0, 0xfa, 0xc1, 0x1f, 0x5c, 0xf8, 0x03, 0xd3, 0xc6}};
 // Sky dome gradient, skygradientshader.
@@ -836,7 +839,7 @@ void Replaced(const Swap& swap, void* shader)
         waterPs.push_back(static_cast<ID3D10PixelShader*>(shader));
     else if (swap.stock == &waterVertexShader)
         waterVs.push_back(static_cast<ID3D10VertexShader*>(shader));
-    else if (swap.stock == &terrainShader)
+    else if (swap.stock == &terrainShader || swap.stock == &blendTerrainShader || swap.stock == &farTerrainShader)
         terrainPs.push_back(static_cast<ID3D10PixelShader*>(shader));
     else if (swap.stock == &occlusionShader)
         occlusionPs = static_cast<ID3D10PixelShader*>(shader);
@@ -1008,7 +1011,9 @@ bool Compile(const ShaderOptions& options)
             {{"PRECIPITATION", "1"}});
     if (options.terrain > 0)
         compiled &= Add("terrain", terrainShader, false, sources::kTerrain, "main", {{"TERRAIN", "1"}}) &&
-            Add("terrain vertex", terrainVertexShader, true, sources::kTerrain, "VertexMain", {{"TERRAIN", "1"}, {"VERTEX", "1"}});
+            Add("terrain vertex", terrainVertexShader, true, sources::kTerrain, "VertexMain", {{"TERRAIN", "1"}, {"VERTEX", "1"}}) &&
+            Add("blend terrain", blendTerrainShader, false, sources::kTerrain, "BlendMain", {{"TERRAIN", "1"}}) &&
+            Add("far terrain", farTerrainShader, false, sources::kTerrain, "FarMain", {{"TERRAIN", "1"}});
     if (options.fadeOcclusion)
         compiled &= Add("ambient occlusion", occlusionShader, false, sources::kAmbientOcclusion, "main", {{"AO", "1"}});
     if (options.hideClouds)

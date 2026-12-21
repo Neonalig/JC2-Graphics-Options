@@ -1141,7 +1141,10 @@ float4 main(float4 position : SV_Position) : SV_Target
 // tiling displacement atlas and blends a flat far colour, a 21.3 m mid atlas tier and a 3.05 m near atlas tier with
 // detail normals, then lights them with the sun, the sky, baked occlusion and up to four point lights. TERRAIN 1 hides
 // the atlas repetition with two noise-chosen tile offsets per tier, adds world-space macro colour variation and fades
-// the tiers by radial instead of square distance. Without TERRAIN the stock pair compiles.
+// the tiers by radial instead of square distance. BlendMain and FarMain are the mid-distance and far terrain pixel
+// shaders: flat colours of the two strongest painted materials, from the patch maps fading into the world maps.
+// TERRAIN 1 gives every terrain shader the same macro colour variation and bends the 512 m texture zone borders with
+// world noise. Without TERRAIN the stock shaders compile.
 constexpr char kTerrain[] = R"(
 #ifndef TERRAIN
 #define TERRAIN 0
@@ -1198,6 +1201,12 @@ TerrainPoint VertexMain(float4 v0 : POSITION)
 }
 #else
 cbuffer Globals : register(b0) { float4 cb0[145]; };
+// Near: t8 and t9 are the normal and diffuse atlases. Blend and far: t8 and t9 are the world material weight and id
+// maps, t0 the world slopes, t3 to t5 the patch weight, id and slope maps.
+Texture2D t0 : register(t0);
+Texture2D t3 : register(t3);
+Texture2D t4 : register(t4);
+Texture2D t5 : register(t5);
 Texture2D t1 : register(t1);
 Texture2D t2 : register(t2);
 Texture2D t6 : register(t6);
@@ -1206,7 +1215,11 @@ Texture2D t8 : register(t8);
 Texture2D t9 : register(t9);
 Texture2D<uint4> t10 : register(t10);
 Texture2D t11 : register(t11);
+SamplerState s0 : register(s0);
 SamplerState s1 : register(s1);
+SamplerState s3 : register(s3);
+SamplerState s4 : register(s4);
+SamplerState s5 : register(s5);
 SamplerState s2 : register(s2);
 SamplerState s6 : register(s6);
 SamplerState s7 : register(s7);
@@ -1247,6 +1260,19 @@ void TileOffsets(float2 world, float scale, out float2 first, out float2 second,
     blend = smoothstep(0.2, 0.8, frac(index));
 }
 
+// World offset of up to 110 m over four octaves that bends the 512 m texture zone squares into ragged natural borders.
+float2 ZoneWarp(float2 world)
+{
+    float2 offset = 0.0;
+    float amplitude = 120.0, scale = 420.0;
+    [unroll] for (int i = 0; i < 4; ++i)
+    {
+        offset += (float2(TerrainNoise(world / scale + i * 5.3), TerrainNoise(world / scale + 23.9 - i * 3.1)) - 0.5) * amplitude;
+        amplitude *= 0.42;
+        scale *= 0.3;
+    }
+    return offset;
+}
 // Brightness and hue that change over 37 m, 290 m and 2.1 km.
 float3 MacroTint(float2 world)
 {
@@ -1255,6 +1281,109 @@ float3 MacroTint(float2 world)
     return (1.0 + n * 0.3) * (1.0 + (b - 0.5) * float3(0.06, 0.0, -0.08) + (c - 0.5) * float3(-0.04, 0.03, 0.0));
 }
 #endif
+
+
+// Texture zone id from 0 to 7 at a world position, one per 512 m patch.
+float ZoneAt(float2 uv, float2 world)
+{
+#if TERRAIN
+    uint width, height;
+    t7.GetDimensions(width, height);
+    int2 texel = clamp(int2(floor((uv + ZoneWarp(world) * (1.0 / 32768.0)) * float2(width, height))), 0, int2(width, height) - 1);
+    return round(t7.Load(int3(texel, 0)).x * 255.0);
+#else
+    return round(t7.Sample(s7, uv).x * 255.0);
+#endif
+}
+
+// Stock weight curve of the four material weights in a weight map; the fourth is what the first three leave.
+float4 CurvedWeights(float4 weights)
+{
+    weights.w = 1.0 - saturate(dot(weights.xyz, 1.0));
+    return weights < 0.5 ? weights * 0.125 : weights * 1.875 - 0.875;
+}
+
+// The two largest of four weights and the two payloads that go with them, in the stock pairwise order.
+void TopTwo(float4 weights, float4 a, float4 b, out float2 top, out float2 topA, out float2 topB)
+{
+    bool c0 = weights.y < weights.x, c1 = weights.w < weights.z;
+    float hi01 = c0 ? weights.x : weights.y, lo01 = c0 ? weights.y : weights.x;
+    float hi23 = c1 ? weights.z : weights.w, lo23 = c1 ? weights.w : weights.z;
+    bool p = lo23 < hi01, q = lo01 < hi23;
+    top = float2(p ? hi01 : lo23, q ? hi23 : lo01);
+    topA = float2(p ? (c0 ? a.x : a.y) : (c1 ? a.w : a.z), q ? (c1 ? a.z : a.w) : (c0 ? a.y : a.x));
+    topB = float2(p ? (c0 ? b.x : b.y) : (c1 ? b.w : b.z), q ? (c1 ? b.z : b.w) : (c0 ? b.y : b.x));
+}
+
+// The two strongest materials of a weight and id map pair, by weight.
+void Materials(float4 weights, float4 ids, out float2 top, out float2 id)
+{
+    float2 unused;
+    TopTwo(CurvedWeights(weights), round(ids * 15.0), 0.0, top, id, unused);
+}
+
+// Flat colour of two materials blended by weight, with the variant picked by slope and the tiling displacement, and
+// the blended displacement (slope xy, hollow z) and normal strength for lighting.
+void FarMaterial(float zone, float2 weights, float2 ids, float2 lean, float2 world, out float3 albedo, out float3 shape,
+                 out float strength)
+{
+    float2 rows = zone * 16.0 + ids;
+    float pick = sqrt(min(dot(lean, lean), 1.0)) * 36.0;
+    float low = floor(pick), part = frac(pick);
+    float2 top, row, variant;
+    TopTwo(weights.xyxy * float4(1.0 - part, 1.0 - part, part, part), rows.xyxy, float4(low, low, low + 1.0, low + 1.0),
+        top, row, variant);
+    float4 lookA = t6.Sample(s6, float2(variant.x, row.x) * float2(asfloat(0x3d842108), asfloat(0x3c008081)));
+    float4 lookB = t6.Sample(s6, float2(variant.y, row.y) * float2(asfloat(0x3d842108), asfloat(0x3c008081)));
+    float2 column = frac(float2(lookA.x, lookB.x) * 63.75);
+    float4 slopes = float4(ddx(world), ddy(world));
+    float lod = min(max(log2(dot(slopes, slopes)) * 0.5 + 0.5, 0.0), 6.0);
+    float scale = exp2(lod);
+    float2 at = frac(world * (1.0 / 256.0)) * float2(0.25, 1.0) * (1.0 - scale * (1.0 / 512.0)) + scale * float2(1.0 / 4096.0, 1.0 / 1024.0);
+    float3 da = t2.SampleLevel(s2, float2(column.x + at.x, at.y), lod).xyw * 2.0 - 1.0;
+    float3 db = t2.SampleLevel(s2, float2(column.y + at.x, at.y), lod).xyw * 2.0 - 1.0;
+    float2 share = top / dot(top, 1.0);
+    float3 d = share.y * db + share.x * da;
+    float2 bend = share.x * lookA.zw + share.y * lookB.zw;
+    shape = float3(d.xy * float2(1.0, -1.0), 0.5 - d.z * 0.5);
+    float2 shaped = bend.x * shape.xy + lean;
+    pick = sqrt(min(dot(shaped, shaped), 1.0)) * 36.0;
+    low = floor(pick);
+    part = frac(pick);
+    TopTwo(weights.xyxy * float4(1.0 - part, 1.0 - part, part, part), rows.xyxy, float4(low, low, low + 1.0, low + 1.0),
+        top, row, variant);
+    float4 flatA = t1.Sample(s1, float2(variant.x, row.x) * float2(asfloat(0x3d842108), asfloat(0x3c008081)));
+    float4 flatB = t1.Sample(s1, float2(variant.y, row.y) * float2(asfloat(0x3d842108), asfloat(0x3c008081)));
+    share = top / dot(top, 1.0);
+    albedo = share.x * flatA.xyz + share.y * flatB.xyz;
+    strength = bend.y;
+}
+
+// Fog and underwater tint over a lit colour, shared by every terrain shader.
+float4 Finish(float3 color, float4 v2, float4 v3)
+{
+    color -= cb0[13].xyz;
+    color = color * min(exp2(-v2.w), 1.0) + cb0[13].xyz;
+    float3 tinted = (cb0[14].xyz - color) * saturate(v3.x) + color;
+    return float4(v3.y < 0.0 ? color : tinted, 1.0);
+}
+
+// Sun, sky and baked occlusion on a flat-coloured far material.
+float4 FarShade(float3 albedo, float3 shape, float strength, float2 lean, float4 v1, float4 v2, float4 v3)
+{
+#if TERRAIN
+    albedo *= MacroTint(v2.xz);
+#endif
+    float cavity = 1.0 - strength * shape.z * asfloat(0x3f19999a);
+    float2 tilt = (strength * 1.5 * shape.xy + lean) * asfloat(0x40886d88);
+    float rise = rsqrt(dot(tilt, tilt) + 1.0);
+    float3 n = float3(tilt.x * rise, rise, tilt.y * rise);
+    float4 occlusion = t11.Sample(s11, v1.zw);
+    float horizon = max(saturate(cb0[0].z - dot(occlusion.wy, cb0[0].xy)), cb0[10].w);
+    float sun = saturate(dot(n, -cb0[4].xyz)) * horizon * (occlusion.x * 0.5 + 0.5);
+    float3 sky = (rise * 0.5 + 0.5) * (cb0[10].xyz - cb0[11].xyz) + cb0[11].xyz;
+    return Finish((cb0[3].xyz * sun + cavity * occlusion.x * sky) * albedo, v2, v3);
+}
 
 // Mid atlas colour for both material variants at an in-tile position.
 float3 MidTier(float2 inTile, float inset, float2 border, float4 tile, float lod, float weight)
@@ -1281,7 +1410,7 @@ void NearTier(float2 inTile, float inset, float2 border, float4 tile, float lod,
 
 float4 main(float4 position : SV_Position, float4 v1 : TEXCOORD0, float4 v2 : TEXCOORD1, float4 v3 : TEXCOORD2) : SV_Target
 {
-    float zone = round(t7.Sample(s7, v1.zw).x * 255.0);
+    float zone = ZoneAt(v1.zw, v2.xz);
     float4 slopes = float4(ddx(v2.xz), ddy(v2.xz));
     float3 lods = min(max(log2(dot(slopes, slopes)) * 0.5 + float3(0.5, asfloat(0x40333333), 5.5), 0.0), 6.0);
     float row = (zone * 16.0 + 1.0) * asfloat(0x3c008081);
@@ -1385,10 +1514,41 @@ float4 main(float4 position : SV_Position, float4 v1 : TEXCOORD0, float4 v2 : TE
     cavity *= occlusion.x;
     float sun = saturate(dot(n, -cb0[4].xyz)) * horizon * baked;
     float3 light = cb0[3].xyz * sun + cavity * sky + lamps;
-    float3 color = light * albedo - cb0[13].xyz;
-    color = color * min(exp2(-v2.w), 1.0) + cb0[13].xyz;
-    float3 tinted = (cb0[14].xyz - color) * saturate(v3.x) + color;
-    return float4(v3.y < 0.0 ? color : tinted, 1.0);
+    return Finish(light * albedo, v2, v3);
+}
+
+// Mid-distance patches, "fastterrainshader_blend": the patch's own material maps fade into the world maps by v3.z.
+float4 BlendMain(float4 position : SV_Position, float4 v1 : TEXCOORD0, float4 v2 : TEXCOORD1, float4 v3 : TEXCOORD2) : SV_Target
+{
+    float2 patchWeights, patchIds, worldWeights, worldIds;
+    Materials(t3.Sample(s3, v1.xy), t4.Sample(s4, v1.xy), patchWeights, patchIds);
+    Materials(t8.Sample(s8, v1.zw), t9.Sample(s9, v1.zw), worldWeights, worldIds);
+    patchWeights = patchWeights / dot(patchWeights, 1.0) * (1.0 - v3.z);
+    worldWeights = worldWeights / dot(worldWeights, 1.0) * v3.z;
+    float2 weights, ids, unused;
+    float4 both = float4(patchIds, worldIds);
+    TopTwo(float4(patchWeights, worldWeights), both, both, weights, ids, unused);
+    float zone = ZoneAt(v1.zw, v2.xz);
+    float2 world = t0.Sample(s0, v1.zw).xy * 2.0 - 1.0, patch = t5.Sample(s5, v1.xy).xw * 2.0 - 1.0;
+    float2 lean = v3.z * (patch - world) - patch;
+    float3 albedo, shape;
+    float strength;
+    FarMaterial(zone, weights, ids, lean, v2.xz, albedo, shape, strength);
+    return FarShade(albedo, shape, strength, lean, v1, v2, v3);
+}
+
+// Far terrain, "fastterrainshader_global": the world maps only.
+float4 FarMain(float4 position : SV_Position, float4 v1 : TEXCOORD0, float4 v2 : TEXCOORD1, float4 v3 : TEXCOORD2) : SV_Target
+{
+    float2 weights, ids;
+    Materials(t8.Sample(s8, v1.zw), t9.Sample(s9, v1.zw), weights, ids);
+    weights /= dot(weights, 1.0);
+    float zone = ZoneAt(v1.zw, v2.xz);
+    float2 lean = -(t0.Sample(s0, v1.zw).xy * 2.0 - 1.0);
+    float3 albedo, shape;
+    float strength;
+    FarMaterial(zone, weights, ids, lean, v2.xz, albedo, shape, strength);
+    return FarShade(albedo, shape, strength, lean, v1, v2, v3);
 }
 #endif
 )";
