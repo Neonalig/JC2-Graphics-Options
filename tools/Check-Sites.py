@@ -72,6 +72,7 @@ EXPECTED = {
     "kLodSelect": code("558bec83ec08568b7508"),
     "kLodSelectCall": None,  # Both checked with kLodSelect below.
     "kLodSelectOtherCall": None,
+    "kLodCullDistances": lambda rva: struct.unpack("<6f", read(BASE + rva, 24)) == (0, 100, 625, 2500, 10000, 250000),
 }
 
 sites = {name: int(value, 16) for name, value in re.findall(r"\b(k\w+) = (0x[0-9A-Fa-f]+)", HEADER.read_text())}

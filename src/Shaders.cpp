@@ -233,6 +233,51 @@ struct ShadowCasters
     ULONGLONG nextLog{};
 } shadowCasters;
 std::atomic<UINT> shadowResolution{};
+bool diagnosticLogging{};
+LARGE_INTEGER drawHookFrequency{};
+
+struct DrawHookStats
+{
+    unsigned long long calls{};
+    LONGLONG ticks{};
+};
+DrawHookStats indexedCpu, drawCpu, casterRecordCpu, casterCompareCpu;
+
+// Times work owned by the hook, stopping the counter while the forwarded draw runs.
+class DrawHookTimer
+{
+    DrawHookStats& stats;
+    LARGE_INTEGER started{};
+
+public:
+    explicit DrawHookTimer(DrawHookStats& counter) : stats(counter)
+    {
+        if (diagnosticLogging && drawHookFrequency.QuadPart)
+        {
+            ++stats.calls;
+            Resume();
+        }
+    }
+
+    ~DrawHookTimer() { Stop(); }
+
+    void Resume()
+    {
+        if (diagnosticLogging && drawHookFrequency.QuadPart)
+            QueryPerformanceCounter(&started);
+    }
+
+    void Stop()
+    {
+        if (started.QuadPart)
+        {
+            LARGE_INTEGER now{};
+            QueryPerformanceCounter(&now);
+            stats.ticks += now.QuadPart - started.QuadPart;
+            started.QuadPart = 0;
+        }
+    }
+};
 
 // The sun shadow atlas is a depth-only target three cascades tall.
 void WatchShadowAtlas(UINT count, ID3D10RenderTargetView* const* targets, ID3D10DepthStencilView* depth)
@@ -805,32 +850,47 @@ bool DrawsWater()
 
 void STDMETHODCALLTYPE DrawIndexed(ID3D10Device* device, UINT count, UINT start, INT base)
 {
-    if (shadowCasters.atlasHeight)
-        CountShadowCaster(device, count, start, base);
-    else if (currentPs)
-        ++shadowCasters.colourDraws;
-    else
-        ++shadowCasters.depthOnlyDraws;
+    DrawHookTimer timing(indexedCpu);
+    if (diagnosticLogging)
+    {
+        if (shadowCasters.atlasHeight)
+        {
+            DrawHookTimer record(casterRecordCpu);
+            CountShadowCaster(device, count, start, base);
+        }
+        else if (currentPs)
+            ++shadowCasters.colourDraws;
+        else
+            ++shadowCasters.depthOnlyDraws;
+    }
     if (starVs && currentVs == starVs)
         BindStars(device);
     if (Position(roadPs, currentPs))
     {
         gpu::Begin(device, gpu::kRoads);
+        timing.Stop();
         drawIndexed(device, count, start, base);
+        timing.Resume();
         return gpu::End(device, gpu::kRoads);
     }
     if (!DrawsWater())
+    {
+        timing.Stop();
         return drawIndexed(device, count, start, base);
+    }
     WaterSlots saved;
     BindWater(device, saved);
     gpu::Begin(device, gpu::kWater);
+    timing.Stop();
     drawIndexed(device, count, start, base);
+    timing.Resume();
     gpu::End(device, gpu::kWater);
     RestoreWater(device, saved);
 }
 
 void STDMETHODCALLTYPE Draw(ID3D10Device* device, UINT count, UINT start)
 {
+    DrawHookTimer timing(drawCpu);
     // The star quads read the viewport, which is only certain at the draw.
     if (starVs && currentVs == starVs)
         BindStars(device);
@@ -842,11 +902,16 @@ void STDMETHODCALLTYPE Draw(ID3D10Device* device, UINT count, UINT start)
         CaptureDepth(device, target.Get());
     }
     if (!DrawsWater())
+    {
+        timing.Stop();
         return draw(device, count, start);
+    }
     WaterSlots saved;
     BindWater(device, saved);
     gpu::Begin(device, gpu::kWater);
+    timing.Stop();
     draw(device, count, start);
+    timing.Resume();
     gpu::End(device, gpu::kWater);
     RestoreWater(device, saved);
 }
@@ -1199,6 +1264,9 @@ bool Install(ID3D10Device* device, const ShaderOptions& options, const BYTE* ima
 {
     logLine = logger;
     gameImage = image;
+    diagnosticLogging = options.diagnostics;
+    if (diagnosticLogging)
+        QueryPerformanceFrequency(&drawHookFrequency);
     if (!device || !options.Any())
         return false;
     if (queuedDone)
@@ -1268,7 +1336,10 @@ unsigned ShadowMapResolution()
 void CountShadowCasterFrame(bool cameraStill)
 {
     constexpr ULONGLONG kLogInterval = 60000;
+    if (!shaders::diagnosticLogging)
+        return;
     auto& casters = shaders::shadowCasters;
+    shaders::DrawHookTimer comparison(shaders::casterCompareCpu);
     ++casters.frames;
     if (cameraStill)
         ++casters.stillFrames;
@@ -1308,6 +1379,7 @@ void CountShadowCasterFrame(bool cameraStill)
         std::swap(now, before);
         now.clear();
     }
+    comparison.Stop();
     const ULONGLONG time = GetTickCount64();
     if (!casters.nextLog)
         casters.nextLog = time + kLogInterval;
@@ -1325,6 +1397,17 @@ void CountShadowCasterFrame(bool cameraStill)
             static_cast<double>(casters.depthOnlyDraws) / casters.frames, perFrame(casters.draws[0], 0),
             perFrame(casters.draws[1], 1), perFrame(casters.draws[2], 2));
         shaders::Write(line);
+        if (shaders::drawHookFrequency.QuadPart)
+        {
+            const double msPerTick = 1000.0 / shaders::drawHookFrequency.QuadPart / casters.frames;
+            char cpu[256];
+            std::snprintf(cpu, sizeof(cpu), "Render hook CPU over %u frames, ms per frame: DrawIndexed %.3f (including "
+                "%.3f caster recording, %llu total calls), Draw %.3f (%llu total calls), shadow caster comparison %.3f.",
+                casters.frames, shaders::indexedCpu.ticks * msPerTick, shaders::casterRecordCpu.ticks * msPerTick,
+                shaders::indexedCpu.calls, shaders::drawCpu.ticks * msPerTick,
+                shaders::drawCpu.calls, shaders::casterCompareCpu.ticks * msPerTick);
+            shaders::Write(cpu);
+        }
     }
     if (casters.draws[0] + casters.draws[1] + casters.draws[2])
     {
@@ -1342,6 +1425,7 @@ void CountShadowCasterFrame(bool cameraStill)
     }
     casters.frames = casters.stillFrames = 0;
     casters.colourDraws = casters.depthOnlyDraws = 0;
+    shaders::indexedCpu = shaders::drawCpu = shaders::casterRecordCpu = shaders::casterCompareCpu = {};
     for (int cascade = 0; cascade < 3; ++cascade)
     {
         casters.drawn[cascade] = casters.stillChangedFrames[cascade] = 0;

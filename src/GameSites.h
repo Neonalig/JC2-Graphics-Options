@@ -20,6 +20,8 @@ inline constexpr DWORD kUltraScaleLoad = 0x212245, kUltraInverseLoad = 0x21224B;
 // render list updates. The LOD state holds the model at +0xC4; every model keeps its object-space box at +4 (minimum)
 // and +0x10 (maximum).
 inline constexpr DWORD kLodSelect = 0x4C9100, kLodSelectCall = 0x4D8D49, kLodSelectOtherCall = 0x4E1DDA;
+// Distance-cull cutoffs in squared metres before the per-model scale, indexed by the number of mesh levels (1-5).
+inline constexpr DWORD kLodCullDistances = 0xB0EA0C;
 
 // Terrain mesh levels 4 to 14 have nodes of 2^level m, 16 x 16 cells each, kept in an 8 x 8 ring per level around the
 // node corner nearest the camera (update 0xA67610). Stock draws the 7 x 7 window around the camera's node (the byte at

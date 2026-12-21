@@ -912,6 +912,7 @@ float SingleDepthMain(float4 position : SV_Position) : SV_Target { return 7.0; }
     std::memcpy(graphics::shaders::linearDepthSingleShader.bytes, static_cast<BYTE*>(depthCode->GetBufferPointer()) + 4, 16);
     graphics::ShaderOptions options{};
     options.sceneDepth = true;
+    options.diagnostics = true;
     if (!graphics::InstallShaderSwaps(device.Get(), options, nullptr, [](const char* line) { std::printf("  %s\n", line); }))
         return 112;
     ComPtr<ID3D10VertexShader> full;
@@ -987,6 +988,13 @@ float SingleDepthMain(float4 position : SV_Position) : SV_Target { return 7.0; }
         return 117;
     if (graphics::ShadowMapResolution() != 16)
         return 118;
+    if (graphics::shaders::indexedCpu.calls != 13 || graphics::shaders::drawCpu.calls != 1 ||
+        graphics::shaders::casterRecordCpu.calls != 11 || graphics::shaders::casterCompareCpu.calls != 2)
+        return 122;
+    graphics::shaders::diagnosticLogging = false;
+    frame(false);
+    if (graphics::shaders::indexedCpu.calls != 13 || casters.draws[0] != 4 || graphics::ShadowMapResolution() != 16)
+        return 123;
     using namespace graphics::scene;
     // The game multiply reads the snap translation; the wrapper must keep the original intact.
     multiplyShadowMatrix = [](const float*, const float* snap, float* result) { std::memcpy(result, snap, 16 * sizeof(float)); };
@@ -1024,6 +1032,14 @@ bool __fastcall RecordLodSelect(void*, void*, BYTE*, DWORD, DWORD, DWORD, const 
 /// between and models without a box in the right order.</summary>
 int SizedLodSelection()
 {
+    const float limits[] = {0, 100, 625, 2500, 10000, 250000};
+    const DWORD distanceCull = 2 | (1 << 26);
+    if (ClassifyLodCull(distanceCull, 0.5f, 200.0f, 201.0f, limits) != LodCullState::Crossed ||
+        ClassifyLodCull(distanceCull, 0.5f, 150.0f, 200.0f, limits) != LodCullState::Within ||
+        ClassifyLodCull(distanceCull, 0.5f, 201.0f, 300.0f, limits) != LodCullState::AlreadyOutside ||
+        ClassifyLodCull(1 << 26, 0.5f, 200.0f, 300.0f, limits) != LodCullState::Ineligible ||
+        ClassifyLodCull(2 | (6 << 26), 0.5f, 200.0f, 300.0f, limits) != LodCullState::Ineligible)
+        return 124;
     lodScale = 6.0f;
     lodSelect = reinterpret_cast<LodSelectFn>(&RecordLodSelect);
     const auto select = [](float halfSize, bool hasModel) {

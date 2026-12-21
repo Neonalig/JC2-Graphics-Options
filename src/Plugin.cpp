@@ -294,6 +294,21 @@ using LodSelectFn = bool(__thiscall*)(void* list, BYTE* state, DWORD a, DWORD b,
 LodSelectFn lodSelect{};
 // Per-minute counts of model LOD selections, and of those that ran at a shorter range than the LOD scale.
 std::atomic<unsigned> lodSelections{}, lodShortened{};
+std::atomic<unsigned> lodCullEligible{}, lodCullCrossed{}, lodCullAlreadyOutside{};
+
+enum class LodCullState { Ineligible, Within, Crossed, AlreadyOutside };
+
+LodCullState ClassifyLodCull(DWORD flags, float inverseSquaredScale, float initialDistanceSquared, float adjustedDistanceSquared,
+    const float* limits)
+{
+    const DWORD levels = (flags >> 26) & 7;
+    if (!(flags & 2) || levels < 1 || levels > 5)
+        return LodCullState::Ineligible;
+    const float limit = limits[levels];
+    if (initialDistanceSquared * inverseSquaredScale > limit)
+        return LodCullState::AlreadyOutside;
+    return adjustedDistanceSquared * inverseSquaredScale > limit ? LodCullState::Crossed : LodCullState::Within;
+}
 
 /// <summary>Returns the share of LOD Distance's extra range a model of this bounding radius gets: 0 for small props,
 /// 1 for buildings and other large models, smooth in between.</summary>
@@ -309,7 +324,11 @@ float LodWeight(float radius)
 bool __fastcall SizedLodSelect(void* list, void*, BYTE* state, DWORD a, DWORD b, DWORD meshes, const float* camera,
     float distanceSquared, DWORD flag)
 {
-    ++lodSelections;
+    const bool diagnostics = *logPath != L'\0';
+    if (diagnostics)
+        ++lodSelections;
+    const float initialDistanceSquared = distanceSquared;
+    bool shortened = false;
     if (const auto* model = *reinterpret_cast<const float* const*>(state + 0xC4))
     {
         const float dx = model[4] - model[1], dy = model[5] - model[2], dz = model[6] - model[3];
@@ -320,11 +339,25 @@ bool __fastcall SizedLodSelect(void* list, void*, BYTE* state, DWORD a, DWORD b,
             {
                 const float ratio = lodScale / (kUltraScale + (lodScale - kUltraScale) * weight);
                 distanceSquared *= ratio * ratio;
-                ++lodShortened;
+                shortened = true;
             }
         }
     }
-    return lodSelect(list, state, a, b, meshes, camera, distanceSquared, flag);
+    const bool selected = lodSelect(list, state, a, b, meshes, camera, distanceSquared, flag);
+    if (diagnostics && shortened)
+    {
+        ++lodShortened;
+        const auto cull = ClassifyLodCull(*reinterpret_cast<const DWORD*>(state + 0xC),
+            *reinterpret_cast<const float*>(state + 8), initialDistanceSquared, distanceSquared,
+            reinterpret_cast<const float*>(gameImage + kLodCullDistances));
+        if (cull != LodCullState::Ineligible)
+            ++lodCullEligible;
+        if (cull == LodCullState::Crossed && !selected)
+            ++lodCullCrossed;
+        if (cull == LodCullState::AlreadyOutside)
+            ++lodCullAlreadyOutside;
+    }
+    return selected;
 }
 
 /// <summary>Points a call instruction at a new target.</summary>
@@ -344,6 +377,11 @@ void WatchLodSelections()
         char line[192];
         sprintf_s(line, "Model LOD selections in the last minute: %u, %u of them (%.0f%%) at a shorter range for models "
             "under %.1f m radius.", total, shortened, total ? 100.0 * shortened / total : 0.0, kLargeRadius);
+        Log(line);
+        const unsigned eligible = lodCullEligible.exchange(0), crossed = lodCullCrossed.exchange(0),
+            outside = lodCullAlreadyOutside.exchange(0);
+        sprintf_s(line, "LOD distance culling: %u shortened selections eligible for the cutoff, %u newly culled, "
+            "%u already outside at the full LOD range.", eligible, crossed, outside);
         Log(line);
     }
 }
@@ -453,7 +491,7 @@ extern "C" __declspec(dllexport) void __cdecl InitializeASI()
         options.fog > 0 || options.sunShafts > 0 || options.clouds > 0 || options.bounce > 0 || options.precipitation > 0 ||
             options.skyAmbient > 0 || options.cloudShadows > 0 || options.weatherGrade > 0 || options.distantGrass > 0 ||
             options.distantLights > 0 || options.farTraffic > 0, true,
-        options.precipitation, options.terrainDetail};
+        options.precipitation, options.terrainDetail, *logPath != L'\0'};
     if (shaderOptions.Any())
         graphics::QueueShaderCompile(shaderOptions, &Log);
     if ((options.mipBias > 0 || shaderOptions.Any()) &&

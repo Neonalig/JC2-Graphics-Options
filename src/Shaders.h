@@ -23,6 +23,7 @@ struct ShaderOptions
     bool fadeOcclusion{};
     int precipitation{};
     int terrain{}; // Road detail: 0 stock, 1 warped surface and hashed cracks.
+    bool diagnostics{};
 
     bool Any() const { return glowEdge > 0.0f || water > 0 || sky > 0 || hideClouds || sceneDepth || fadeOcclusion || precipitation > 0 || terrain > 0; }
 };
