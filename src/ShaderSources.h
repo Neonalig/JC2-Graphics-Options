@@ -1144,8 +1144,8 @@ float4 main(float4 position : SV_Position) : SV_Target
 // the tiers by radial instead of square distance. BlendMain and FarMain are the mid-distance and far terrain pixel
 // shaders: flat colours of the two strongest painted materials, from the patch maps fading into the world maps.
 // TERRAIN 1 gives every terrain shader the same macro colour variation and bends the 512 m texture zone borders with
-// world noise. SMOOTH 1 lights every terrain shader with the slope of a B-spline smoothed height map in place of the
-// near shader's fixed slope and the far shaders' 32 m slope map. Without TERRAIN and SMOOTH the stock shaders compile.
+// world noise. SMOOTH 1 lights every terrain shader by the slope of a B-spline smoothed height map: the far shaders in
+// place of their 32 m slope map, the near shader by turning its fixed-slope normal, so flat ground keeps its brightness. Without TERRAIN and SMOOTH the stock shaders compile.
 constexpr char kTerrain[] = R"(
 #ifndef TERRAIN
 #define TERRAIN 0
@@ -1312,6 +1312,15 @@ float2 SmoothLean(float2 world)
     return (h - float2(SmoothHeight(world + float2(2.0, 0.0)), SmoothHeight(world + float2(0.0, 2.0)))) *
         (0.5 / asfloat(0x40886d88));
 }
+
+// A normal turned by the rotation that takes straight up to the smoothed ground's normal, so flat ground keeps it.
+float3 FollowGround(float3 n, float2 world)
+{
+    float2 tilt = SmoothLean(world) * asfloat(0x40886d88);
+    float3 ground = normalize(float3(tilt.x, 1.0, tilt.y));
+    float3 axis = float3(ground.z, 0.0, -ground.x);
+    return ground.y * n + cross(axis, n) + axis * (dot(axis, n) / (1.0 + ground.y));
+}
 #endif
 
 // Texture zone id from 0 to 7 at a world position, one per 512 m patch.
@@ -1464,11 +1473,7 @@ float4 main(float4 position : SV_Position, float4 v1 : TEXCOORD0, float4 v2 : TE
     float2 variants = float2(part < 1.0 - part ? low : low + 1.0, 1.0 - part < part ? low + 1.0 : low);
     float weight = max(1.0 - part, part);
     weight = weight / dot(float2(weight, weight), float2(1.0, 1.0));
-#if SMOOTH
-    float2 normal = strength * slope + SmoothLean(v2.xz);
-#else
     float2 normal = strength * slope + 1.0;
-#endif
     float2 at = variants * asfloat(0x3d842108);
     float4 lookA = t6.Sample(s6, float2(at.x, row));
     float4 lookB = t6.Sample(s6, float2(at.y, row));
@@ -1520,6 +1525,10 @@ float4 main(float4 position : SV_Position, float4 v1 : TEXCOORD0, float4 v2 : TE
     n = rise * base + n;
     n = detail.y * float3(0.0, normal.y, -flatness) + n;
     n = normalize(n);
+#if SMOOTH
+    // The stock near normal leans by a fixed (1, 1) slope; the smoothed slope turns it, so flat ground lights as stock.
+    n = FollowGround(n, v2.xz);
+#endif
     float3 albedo = flat + v3.w * (v3.z * (near - mid) + mid - flat);
 #if TERRAIN
     albedo *= MacroTint(v2.xz);

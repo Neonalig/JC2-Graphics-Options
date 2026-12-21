@@ -1119,8 +1119,8 @@ int RoadParity()
 }
 
 /// <summary>Shades a 1.6 km square over a 150 m hill lit by a low sun from +x, through the near and far terrain shaders,
-/// stock and with Terrain Smoothing. Smoothed near shading must follow the hill's true sun angle (correlation above
-/// 0.95), and the smoothed far shader must match the stock far shader given the same hill's exact slope map within 3%.
+/// stock and with Terrain Smoothing. Smoothed near shading must follow the stock near normal turned by the hill's slope
+/// (correlation above 0.95) and match stock near on flat ground within 0.5%, and the smoothed far shader must match the stock far shader given the same hill's exact slope map within 3%.
 /// Writes near stock, near smoothed and far smoothed side by side to terrain-smoothing.pgm in the folder given, if
 /// any.</summary>
 int TerrainSmoothing(std::vector<float> globals, const char* folder)
@@ -1166,7 +1166,7 @@ int TerrainSmoothing(std::vector<float> globals, const char* folder)
     const std::vector<Attribute> attributes{{"TEXCOORD", 0, {}, {}}, {"TEXCOORD", 1, {}, {}}, {"TEXCOORD", 2, {}, {}}};
     const auto constants = Constants(globals);
     std::vector<std::vector<float>> luma;
-    std::vector<float> truth(kPoints);
+    std::vector<float> truth(kPoints), nearTruth(kPoints);
     for (const auto& [entry, smooth] : {std::pair{"main", "0"}, std::pair{"main", "1"}, std::pair{"FarMain", "0"},
              std::pair{"FarMain", "1"}})
     {
@@ -1182,6 +1182,15 @@ int TerrainSmoothing(std::vector<float> globals, const char* folder)
             const float gx = (height(wx + e, wz) - height(wx - e, wz)) / (2 * e), gz = (height(wx, wz + e) - height(wx, wz - e)) / (2 * e);
             const float n[3]{-gx, 1.0f, -gz}, length = std::sqrt(n[0] * n[0] + 1.0f + n[2] * n[2]);
             truth[i] = std::max(0.0f, (n[0] * 0.6f + n[1] * 0.8f) / length);
+            // The stock near normal with these maps leans by the fixed slope (1, 1); turned by the hill's normal.
+            const float m[3]{n[0] / length, n[1] / length, n[2] / length}, axis[3]{m[2], 0.0f, -m[0]};
+            const float tilt = 4.263371f, rise = 1.0f / std::sqrt(2 * tilt * tilt + 1.0f);
+            const float s[3]{tilt * rise, rise, tilt * rise};
+            const float along = (axis[0] * s[0] + axis[2] * s[2]) / (1.0f + m[1]);
+            const float turned[3]{m[1] * s[0] + (axis[1] * s[2] - axis[2] * s[1]) + axis[0] * along,
+                m[1] * s[1] + (axis[2] * s[0] - axis[0] * s[2]),
+                m[1] * s[2] + (axis[0] * s[1] - axis[1] * s[0]) + axis[2] * along};
+            nearTruth[i] = std::max(0.0f, turned[0] * 0.6f + turned[1] * 0.8f);
         }
         const auto shaded = Shade(shader.Get(), attributes, inputs, {{0, constants}}, textures);
         if (shaded.size() != kPoints * 4)
@@ -1191,19 +1200,30 @@ int TerrainSmoothing(std::vector<float> globals, const char* folder)
             values[i] = 0.3f * shaded[i * 4] + 0.6f * shaded[i * 4 + 1] + 0.1f * shaded[i * 4 + 2];
         luma.push_back(values);
     }
-    const auto correlation = [&](const std::vector<float>& a) {
+    const auto correlation = [&](const std::vector<float>& a, const std::vector<float>& b) {
         double sa = 0, sb = 0, saa = 0, sbb = 0, sab = 0;
         for (UINT i = 0; i < kPoints; ++i)
-            sa += a[i], sb += truth[i], saa += a[i] * a[i], sbb += truth[i] * truth[i], sab += a[i] * truth[i];
+            sa += a[i], sb += b[i], saa += a[i] * a[i], sbb += b[i] * b[i], sab += a[i] * b[i];
         const double n = kPoints, cov = sab / n - sa / n * sb / n;
         return cov / std::sqrt(std::max((saa / n - sa / n * sa / n) * (sbb / n - sb / n * sb / n), 0.0) + 1e-12);
     };
-    double worst = 0.0;
+    double worst = 0.0, flatGap = 0.0, flatNear = 0.0, flatFar = 0.0;
+    int flats = 0;
     for (UINT i = 0; i < kPoints; ++i)
+    {
         worst = std::max(worst, std::fabs(static_cast<double>(luma[3][i]) - luma[2][i]) / std::max(luma[2][i], 0.05f));
-    const double stock = correlation(luma[0]), smooth = correlation(luma[1]);
-    std::printf("  Terrain smoothing: near shading follows the hill's sun angle %.2f stock, %.2f smoothed; smoothed far "
-        "shading within %.1f%% of the stock far shader on the exact slope map.\n", stock, smooth, worst * 100.0);
+        // Flat ground: the hill's slope there is below 0.1 degrees.
+        const float wx = (static_cast<int>(i % 64) - 32 + 0.5f) * kSpacing, wz = (static_cast<int>(i / 64) - 32 + 0.5f) * kSpacing;
+        if ((height(wx, wz) - 200.0f) * std::sqrt(wx * wx + wz * wz) / (kSigma * kSigma) > 0.002f)
+            continue;
+        flatGap = std::max(flatGap, std::fabs(static_cast<double>(luma[1][i]) - luma[0][i]) / luma[0][i]);
+        flatNear += luma[0][i], flatFar += luma[2][i], ++flats;
+    }
+    const double stock = correlation(luma[0], nearTruth), smooth = correlation(luma[1], nearTruth);
+    std::printf("  Terrain smoothing: near shading follows the hill's slope %.2f stock, %.2f smoothed; flat ground within "
+        "%.2f%% of stock near; smoothed far shading within %.1f%% of the stock far shader on the exact slope map. Flat "
+        "ground: stock near %.3f, far %.3f.\n", stock, smooth, flatGap * 100.0, worst * 100.0, flatNear / std::max(flats, 1),
+        flatFar / std::max(flats, 1));
     if (folder)
     {
         float top = 0.0f;
@@ -1222,7 +1242,7 @@ int TerrainSmoothing(std::vector<float> globals, const char* folder)
                         image.put(static_cast<char>(255));
             }
     }
-    return smooth > 0.95 && worst < 0.03 ? 0 : 1;
+    return smooth > 0.95 && flats > 0 && flatGap < 0.005 && worst < 0.03 ? 0 : 1;
 }
 
 /// <summary>Shades random terrain points through the stock near terrain pixel shader and the translation, then runs
