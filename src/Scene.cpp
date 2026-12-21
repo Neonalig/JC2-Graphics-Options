@@ -868,9 +868,77 @@ float4 ParticlePixel(Particle input) : SV_Target
     return float4(color, alpha);
 }
 
-// Rain-soaked ground. Upward surfaces within 200 m darken and mirror the scene and the sky with Schlick's Fresnel, more
-// as the rain goes on; particleBox.w is the wetness, 0 to 1. Normals come from the scene depth. Reflections march the
-// scene depth in 16 growing steps and fall back to the horizon sky.
+// The step from here to the scene a span of texels along step, from whichever side stays on the same surface.
+float3 SurfaceStep(float2 uv, float3 here, float depth, float2 step)
+{
+    float behind = DepthAt(uv - step), ahead = DepthAt(uv + step);
+    return abs(ahead - depth) <= abs(behind - depth) ? ViewOffset(uv + step, ahead) - here :
+        here - ViewOffset(uv - step, behind);
+}
+
+// Rain cover: the highest scene surface seen over each cell of a map centred near the camera, kept across frames and
+// sinking slowly so that cover seen on the way in still shelters the ground once it is off screen. particleLook holds
+// the map's centre x and z, metres per cell and cells across; particleTint.x the sink in metres, yz the previous centre.
+Texture2D<float> rainCover : register(t9);
+
+struct CoverPoint
+{
+    float4 position : SV_Position;
+    float height : TEXCOORD0;
+};
+
+// One point per 4x4 pixel block of the scene depth, at its cell. Sky and the nearest 2 m are left out.
+CoverPoint CoverVertex(uint id : SV_VertexID)
+{
+    uint across = (uint(sizes.z) + 3) / 4;
+    float2 uv = (float2(id % across, id / across) * 4.0 + 2.0) / sizes.zw;
+    float depth = DepthAt(uv);
+    float3 world = cameraOrigin.xyz + ViewOffset(uv, depth);
+    float2 cell = (world.xz - particleLook.xy) / (particleLook.z * particleLook.w);
+    CoverPoint output;
+    output.position = IsSky(depth) || depth < 2.0 ? float4(2.0, 2.0, 0.5, 1.0) : float4(cell.x * 2.0, -cell.y * 2.0, 0.5, 1.0);
+    output.height = world.y;
+    return output;
+}
+
+float4 CoverPixel(CoverPoint input) : SV_Target
+{
+    return input.height;
+}
+
+float4 CoverSinkMain(float4 position : SV_Position) : SV_Target
+{
+    return particleTint.x;
+}
+
+// The previous map carried to the new centre; cells that were outside it start empty.
+float4 CoverShiftMain(float4 position : SV_Position) : SV_Target
+{
+    int2 from = int2(floor(position.xy + (particleLook.xy - particleTint.yz) / particleLook.z));
+    int last = int(particleLook.w) - 1;
+    return any(from < 0) || any(from > last) ? -10000.0 : rainCover.Load(int3(from, 0));
+}
+
+// How far a point is under cover, 0 to 1: the cells around it holding a surface more than 1 m above it, blended
+// between cell centres.
+float RainCovered(float3 world)
+{
+    if (particleLook.w <= 0.0)
+        return 0.0;
+    float2 cell = (world.xz - particleLook.xy) / particleLook.z + particleLook.w * 0.5 - 0.5;
+    int2 at = int2(floor(cell));
+    float2 along = cell - at;
+    int last = int(particleLook.w) - 1;
+    float4 covered = float4(rainCover.Load(int3(clamp(at, 0, last), 0)),
+        rainCover.Load(int3(clamp(at + int2(1, 0), 0, last), 0)), rainCover.Load(int3(clamp(at + int2(0, 1), 0, last), 0)),
+        rainCover.Load(int3(clamp(at + int2(1, 1), 0, last), 0))) > world.y + 1.0;
+    return lerp(lerp(covered.x, covered.y, along.x), lerp(covered.z, covered.w, along.x), along.y);
+}
+
+// Rain-soaked ground. Upward surfaces not under rain cover within 200 m darken and mirror the scene and the sky with
+// Schlick's Fresnel, more as the rain goes on; particleBox.w is the wetness, 0 to 1. Normals come from the scene depth
+// over a span that widens with distance, and flatten towards straight up past 40 m so far triangles do not show.
+// Reflections march the scene depth in 16 growing steps and fall back to the horizon sky.
 float4 WetMain(float4 position : SV_Position) : SV_Target
 {
     float2 uv = position.xy / sizes.xy;
@@ -878,16 +946,21 @@ float4 WetMain(float4 position : SV_Position) : SV_Target
     if (IsSky(depth) || depth > 200.0)
         discard;
     float3 here = ViewOffset(uv, depth);
-    float2 texel = 1.0 / sizes.zw;
-    float3 across = ViewOffset(uv + float2(texel.x, 0.0), DepthAt(uv + float2(texel.x, 0.0))) - here;
-    float3 down = ViewOffset(uv + float2(0.0, texel.y), DepthAt(uv + float2(0.0, texel.y))) - here;
-    float3 normal = normalize(cross(across, down));
-    normal *= normal.y < 0.0 ? -1.0 : 1.0;
+    float2 texel = clamp(depth / 15.0, 1.0, 6.0) / sizes.zw;
+    float3 normal = normalize(cross(SurfaceStep(uv, here, depth, float2(texel.x, 0.0)),
+        SurfaceStep(uv, here, depth, float2(0.0, texel.y))));
+    normal *= dot(normal, here) > 0.0 ? -1.0 : 1.0;
+    if (normal.y < 0.6)
+        discard;
+    normal = normalize(lerp(normal, float3(0.0, 1.0, 0.0), 0.85 * smoothstep(40.0, 160.0, depth)));
     float2 ground = cameraOrigin.xz + here.xz;
     float puddle = smoothstep(0.45, 0.7, Fbm(float3(ground * 0.35, 0.0), 2));
     // The sea keeps its own surface: wetting fades in from 0.1 to 0.8 m above sea level.
     float wet = particleBox.w * smoothstep(0.7, 0.95, normal.y) * (1.0 - smoothstep(120.0, 200.0, depth)) *
         lerp(0.6, 1.0, puddle) * smoothstep(0.1, 0.8, cameraOrigin.y + here.y - fogTerms.z);
+    if (wet <= 0.01)
+        discard;
+    wet *= 1.0 - RainCovered(cameraOrigin.xyz + here);
     if (wet <= 0.01)
         discard;
     float3 view = normalize(here);
@@ -1401,7 +1474,15 @@ struct Resources
     } grassTiming[4];
     unsigned grassTimingIndex{};
     ComPtr<ID3D10PixelShader> fxaa, sharpen, sky, history, fog, shaftMask, shaftBlur, shaftComposite, cloud,
-        cloudComposite, bounceGather, bounce, particle, sheet, wet, shade, groundGather, grade, underwater;
+        cloudComposite, bounceGather, bounce, particle, sheet, wet, shade, groundGather, grade, underwater, coverPixel,
+        coverSink, coverShift;
+    ComPtr<ID3D10VertexShader> coverVertex;
+    ComPtr<ID3D10BlendState> highest, sink;
+    // The rain cover maps, the current one at coverIndex, and the current one's centre in metres.
+    Target cover[2];
+    unsigned coverIndex{};
+    float coverCentre[2]{};
+    bool coverStarted{};
     ComPtr<ID3D10RasterizerState> raster;
     ComPtr<ID3D10SamplerState> sampler;
     ComPtr<ID3D10BlendState> blend, add, over, multiply;
@@ -1501,6 +1582,30 @@ bool CreateBlend(ID3D10Device* device, D3D10_BLEND source, D3D10_BLEND destinati
     return SUCCEEDED(device->CreateBlendState(&desc, state));
 }
 
+// The rain cover map: 512 cells of 0.5 m across, recentred once the camera is 32 m off centre. Cover sinks 0.1 m a
+// second, so a deck 6 m up shelters the ground under it for a minute after it was last seen.
+constexpr UINT kCoverCells = 512;
+constexpr float kCoverCell = 0.5f, kCoverRecentre = 32.0f, kCoverSink = 0.1f;
+
+bool CreateCover(Resources& next, ID3D10Device* device, const D3D_SHADER_MACRO* macros)
+{
+    ComPtr<ID3DBlob> code;
+    D3D10_BLEND_DESC desc{};
+    desc.BlendEnable[0] = TRUE;
+    desc.SrcBlend = desc.DestBlend = desc.SrcBlendAlpha = desc.DestBlendAlpha = D3D10_BLEND_ONE;
+    desc.BlendOp = desc.BlendOpAlpha = D3D10_BLEND_OP_MAX;
+    desc.RenderTargetWriteMask[0] = D3D10_COLOR_WRITE_ENABLE_ALL;
+    D3D10_BLEND_DESC sink = desc;
+    sink.BlendOp = sink.BlendOpAlpha = D3D10_BLEND_OP_REV_SUBTRACT;
+    return Compile("CoverVertex", "vs_4_0", macros, &code) &&
+        SUCCEEDED(device->CreateVertexShader(code->GetBufferPointer(), code->GetBufferSize(), &next.coverVertex)) &&
+        CreatePixel(device, "CoverPixel", macros, &next.coverPixel) && CreatePixel(device, "CoverSinkMain", macros, &next.coverSink) &&
+        CreatePixel(device, "CoverShiftMain", macros, &next.coverShift) &&
+        SUCCEEDED(device->CreateBlendState(&desc, &next.highest)) && SUCCEEDED(device->CreateBlendState(&sink, &next.sink)) &&
+        CreateTarget(device, kCoverCells, kCoverCells, DXGI_FORMAT_R32_FLOAT, false, next.cover[0]) &&
+        CreateTarget(device, kCoverCells, kCoverCells, DXGI_FORMAT_R32_FLOAT, false, next.cover[1]);
+}
+
 bool CreateGrass(Resources& next, ID3D10Device* device, const D3D_SHADER_MACRO* macros)
 {
     ComPtr<ID3DBlob> vertexCode, geometryCode;
@@ -1593,7 +1698,7 @@ bool Initialize(Resources& next, ID3D10Device* device)
                  &next.particleVertex)) ||
              !CreatePixel(device, "ParticlePixel", macros, &next.particle) ||
              !CreatePixel(device, "SheetMain", macros, &next.sheet) ||
-             !CreatePixel(device, "WetMain", macros, &next.wet) ||
+             !CreatePixel(device, "WetMain", macros, &next.wet) || !CreateCover(next, device, macros) ||
              FAILED(device->CreateBuffer(&particleConstants, nullptr, &next.precipitation)))) ||
         (filters.underwater && !CreatePixel(device, "UnderwaterMain", macros, &next.underwater)) ||
         (filters.distantGrass > 0 && !CreateGrass(next, device, macros)) ||
@@ -1811,6 +1916,80 @@ double Wrapped(double value, double period)
 /// <remarks>
 /// Advances the particle drift by the time since the last frame. The camera's own motion streaks the particles.
 /// </remarks>
+/// <summary>Carries the rain cover map to a new centre once the camera is off it, sinks it by the frame's share, and
+/// raises each cell to the highest surface the scene depth shows over it.</summary>
+void UpdateCover(Resources& current, const View& view, float seconds)
+{
+    const auto set = [&](const PrecipitationConstants& constants) {
+        void* data{};
+        if (SUCCEEDED(current.precipitation->Map(D3D10_MAP_WRITE_DISCARD, 0, &data)))
+        {
+            std::memcpy(data, &constants, sizeof(constants));
+            current.precipitation->Unmap();
+        }
+    };
+    auto* device = current.device.Get();
+    const D3D10_VIEWPORT viewport{0, 0, kCoverCells, kCoverCells, 0.0f, 1.0f};
+    device->RSSetViewports(1, &viewport);
+    const float snapped[2]{std::round(view.origin[0] / kCoverRecentre) * kCoverRecentre,
+        std::round(view.origin[2] / kCoverRecentre) * kCoverRecentre};
+    PrecipitationConstants constants{};
+    if (!current.coverStarted)
+    {
+        const float empty[4]{-10000.0f, -10000.0f, -10000.0f, -10000.0f};
+        device->ClearRenderTargetView(current.cover[current.coverIndex].target.Get(), empty);
+        current.coverCentre[0] = snapped[0], current.coverCentre[1] = snapped[1];
+        current.coverStarted = true;
+    }
+    else if (snapped[0] != current.coverCentre[0] || snapped[1] != current.coverCentre[1])
+    {
+        constants = {{}, {}, {}, {snapped[0], snapped[1], kCoverCell, static_cast<float>(kCoverCells)},
+            {0.0f, current.coverCentre[0], current.coverCentre[1], 0.0f}, {}};
+        set(constants);
+        const unsigned next = current.coverIndex ^ 1u;
+        ID3D10ShaderResourceView* const previous = current.cover[current.coverIndex].view.Get();
+        device->PSSetShaderResources(9, 1, &previous);
+        ID3D10RenderTargetView* const target = current.cover[next].target.Get();
+        device->OMSetRenderTargets(1, &target, nullptr);
+        device->OMSetBlendState(nullptr, nullptr, ~0u);
+        device->PSSetShader(current.coverShift.Get());
+        device->Draw(3, 0);
+        ID3D10ShaderResourceView* const none = nullptr;
+        device->PSSetShaderResources(9, 1, &none);
+        current.coverIndex = next;
+        current.coverCentre[0] = snapped[0], current.coverCentre[1] = snapped[1];
+    }
+    constants = {{}, {}, {}, {current.coverCentre[0], current.coverCentre[1], kCoverCell, static_cast<float>(kCoverCells)},
+        {seconds * kCoverSink, 0.0f, 0.0f, 0.0f}, {}};
+    set(constants);
+    ID3D10RenderTargetView* const target = current.cover[current.coverIndex].target.Get();
+    device->OMSetRenderTargets(1, &target, nullptr);
+    device->OMSetBlendState(current.sink.Get(), nullptr, ~0u);
+    device->PSSetShader(current.coverSink.Get());
+    device->Draw(3, 0);
+    ID3D10Resource* resource{};
+    view.depth->GetResource(&resource);
+    D3D10_TEXTURE2D_DESC depthDesc{};
+    if (resource)
+    {
+        static_cast<ID3D10Texture2D*>(resource)->GetDesc(&depthDesc);
+        resource->Release();
+    }
+    device->OMSetBlendState(current.highest.Get(), nullptr, ~0u);
+    device->VSSetShaderResources(1, 1, &view.depth);
+    device->VSSetShader(current.coverVertex.Get());
+    device->PSSetShader(current.coverPixel.Get());
+    device->IASetPrimitiveTopology(D3D10_PRIMITIVE_TOPOLOGY_POINTLIST);
+    device->Draw(((depthDesc.Width + 3) / 4) * ((depthDesc.Height + 3) / 4), 0);
+    ID3D10ShaderResourceView* const none = nullptr;
+    device->VSSetShaderResources(1, 1, &none);
+    device->VSSetShader(current.vertex.Get());
+    device->IASetPrimitiveTopology(D3D10_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+    device->OMSetBlendState(nullptr, nullptr, ~0u);
+    // Unbound, so the map can be read next.
+    device->OMSetRenderTargets(0, nullptr, nullptr);
+}
+
 void DrawPrecipitation(Resources& current, const View& view, ID3D10RenderTargetView* back, ID3D10Texture2D* backTexture, const D3D10_TEXTURE2D_DESC& backDesc,
     ID3D10ShaderResourceView* horizon)
 {
@@ -1883,14 +2062,21 @@ void DrawPrecipitation(Resources& current, const View& view, ID3D10RenderTargetV
     ID3D10Buffer* const buffers[] = {current.constants.Get(), current.precipitation.Get()};
     device->VSSetConstantBuffers(0, 2, buffers);
     device->PSSetConstantBuffers(0, 2, buffers);
-    PrecipitationConstants sheet{{rain, snow, dust, state.wetness}, {0.0f, 0.0f, 0.0f, clock}, {wind[0], wind[1], 0.0f, 0.0f}, {},
+    if (state.wetness > 0.0f)
+        UpdateCover(current, view, seconds);
+    PrecipitationConstants sheet{{rain, snow, dust, state.wetness}, {0.0f, 0.0f, 0.0f, clock}, {wind[0], wind[1], 0.0f, 0.0f},
+        {current.coverCentre[0], current.coverCentre[1], kCoverCell, static_cast<float>(kCoverCells)},
         {kKinds[2].albedo[0], kKinds[2].albedo[1], kKinds[2].albedo[2], 0.0f},
         {0.0f, static_cast<float>(state.sheets[0]), static_cast<float>(state.sheets[1]), static_cast<float>(state.sheets[2])}};
     set(sheet);
     if (state.wetness > 0.0f)
     {
+        ID3D10ShaderResourceView* const cover = current.cover[current.coverIndex].view.Get();
+        device->PSSetShaderResources(9, 1, &cover);
         Pass(device, current.wet.Get(), back, backDesc.Width, backDesc.Height, nullptr,
             {current.view.Get(), view.depth, horizon});
+        ID3D10ShaderResourceView* const none = nullptr;
+        device->PSSetShaderResources(9, 1, &none);
         if (total <= 0.0f)
             return;
     }

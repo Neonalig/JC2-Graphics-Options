@@ -62,6 +62,8 @@ struct Shot
     const graphics::watermap::Map* map{};
     // Wake constants in the layout of graphics::wake::Constants, or empty for no wake.
     std::vector<float> wake;
+    // Grey boxes standing on the land, as their lowest and highest corners.
+    std::vector<std::pair<Float3, Float3>> boxes;
 };
 
 /// <summary>Row-vector view-projection matching the game: reversed depth, raw depth 0.5 / distance - 1e-5.</summary>
@@ -509,6 +511,32 @@ void DrawLand(const Shot& setting)
             const std::uint32_t a = j * kSide + i;
             indices.insert(indices.end(), {a, a + 1, a + kSide, a + 1, a + kSide + 1, a + kSide});
         }
+    // Each box face is lit by its own normal; the culling state draws both windings.
+    for (const auto& [low, high] : setting.boxes)
+    {
+        const Float3 corner[2]{low, high};
+        for (int axis = 0; axis < 3; ++axis)
+            for (int side = 0; side < 2; ++side)
+            {
+                Float3 normal{};
+                (axis == 0 ? normal.x : axis == 1 ? normal.y : normal.z) = side ? 1.0f : -1.0f;
+                const float light = std::max(Dot(normal, sun), 0.0f);
+                const Float3 color{0.45f * (setting.sunColor.x * light * 0.5f + setting.skyHorizon.x * 0.5f),
+                    0.45f * (setting.sunColor.y * light * 0.5f + setting.skyHorizon.y * 0.5f),
+                    0.45f * (setting.sunColor.z * light * 0.5f + setting.skyHorizon.z * 0.5f)};
+                const auto first = static_cast<std::uint32_t>(vertices.size() / 6);
+                for (int k = 0; k < 4; ++k)
+                {
+                    const int a = k & 1, b = (k >> 1) & 1;
+                    float p[3];
+                    p[axis] = axis == 0 ? corner[side].x : axis == 1 ? corner[side].y : corner[side].z;
+                    p[(axis + 1) % 3] = (axis + 1) % 3 == 0 ? corner[a].x : (axis + 1) % 3 == 1 ? corner[a].y : corner[a].z;
+                    p[(axis + 2) % 3] = (axis + 2) % 3 == 0 ? corner[b].x : (axis + 2) % 3 == 1 ? corner[b].y : corner[b].z;
+                    vertices.insert(vertices.end(), {p[0], p[1], p[2], color.x, color.y, color.z});
+                }
+                indices.insert(indices.end(), {first, first + 1, first + 2, first + 1, first + 3, first + 2});
+            }
+    }
     const D3D10_BUFFER_DESC vbDesc{static_cast<UINT>(vertices.size() * 4), D3D10_USAGE_DEFAULT, D3D10_BIND_VERTEX_BUFFER, 0, 0};
     const D3D10_BUFFER_DESC ibDesc{static_cast<UINT>(indices.size() * 4), D3D10_USAGE_DEFAULT, D3D10_BIND_INDEX_BUFFER, 0, 0};
     const D3D10_SUBRESOURCE_DATA vbData{vertices.data(), 0, 0}, ibData{indices.data(), 0, 0};
@@ -1204,6 +1232,8 @@ int EstuaryWalk(const char* folder)
 // What another mod sends as the atmosphere, under the shot's own weather, and whether the game skipped its depth pass.
 graphics::AtmosphereOverride sentWeather;
 bool staleDepth{};
+// The ground's wetness for the shot, or below zero for soaked in rain and dry otherwise.
+float shotWetness = -1.0f;
 
 std::vector<float> DrawScene(const Shot& setting, Frame& frame, const graphics::SceneFilters& chosen, bool keep = false)
 {
@@ -1241,6 +1271,8 @@ std::vector<float> DrawScene(const Shot& setting, Frame& frame, const graphics::
     weather.cloudCoverage = 0.6f + 0.35f * setting.rain;
     graphics::SetAtmosphereOverride(&weather, true);
     using namespace graphics::scene;
+    if (shotWetness >= 0.0f)
+        snapWetness = false;
     if (!keep || !resources)
     {
         delete resources;
@@ -1250,7 +1282,7 @@ std::vector<float> DrawScene(const Shot& setting, Frame& frame, const graphics::
     filters = chosen;
     precipitationState = {};
     // Rain has been falling long enough to soak the ground.
-    precipitationState.wetness = setting.rain > 0.0f ? 1.0f : 0.0f;
+    precipitationState.wetness = shotWetness >= 0.0f ? shotWetness : setting.rain > 0.0f ? 1.0f : 0.0f;
     const bool drawn = Draw(device.Get(), frame.color.texture.Get(), &view);
     graphics::SetAtmosphereOverride(nullptr, true);
     if (!keep)
@@ -1866,6 +1898,95 @@ int RenderUnderwaterUp(const char* folder)
     return failures;
 }
 
+/// <summary>Wet ground in heavy rain under a concrete deck 6 m above flat ground, and on Panau's hills.</summary>
+/// <remarks>Against the same view dry, after frames looking up at the deck: the deck's underside and the ground under it
+/// must stay as they were, and the open ground must turn wet. Writes dry and wet side by side, and the hills wet.</remarks>
+int RenderWetGround(const char* folder)
+{
+    int failures = 0;
+    graphics::SetCloudClock(37.0f);
+    graphics::SceneFilters chosen{};
+    chosen.precipitation = 1;
+    const Float3 forwards[]{{1.0f, 0.12f, 0.25f}, {1.0f, -0.25f, 0.15f}};
+    for (int v = 0; v < 2; ++v)
+    {
+        auto shot = RainOnBeach();
+        shot.name = v ? "wet-deck-ground" : "wet-deck-under";
+        shot.height = [](float, float) { return 206.0f; };
+        shot.camera = {-12.0f, 207.7f, -2.0f};
+        shot.forward = forwards[v];
+        shot.boxes = {{{-30.0f, 212.0f, -8.0f}, {30.0f, 213.0f, 8.0f}}, {{-1.0f, 206.0f, -1.0f}, {1.0f, 212.0f, 1.0f}}};
+        shotWetness = 0.0f;
+        auto dryFrame = Prepare(shot);
+        const auto dry = DrawScene(shot, dryFrame, chosen);
+        shotWetness = 1.0f;
+        // The deck seen overhead a moment before, as on the walk in.
+        for (const Float3 look : {Float3{1.0f, 0.6f, 0.0f}, Float3{0.3f, 1.0f, 0.6f}, Float3{0.3f, 1.0f, -0.6f}})
+        {
+            auto above = shot;
+            above.forward = look;
+            auto aboveFrame = Prepare(above);
+            DrawScene(above, aboveFrame, chosen, true);
+        }
+        auto wetFrame = Prepare(shot);
+        const auto wet = DrawScene(shot, wetFrame, chosen, true);
+        delete graphics::scene::resources;
+        graphics::scene::resources = nullptr;
+        shotWetness = -1.0f;
+        if (dry.empty() || wet.size() != dry.size())
+        {
+            ++failures;
+            continue;
+        }
+        const auto depth = Read(wetFrame.linear.texture.Get());
+        const auto& lens = wetFrame.camera;
+        size_t count[3]{}, changed[3]{};
+        for (UINT y = 0; y < kHeight; ++y)
+            for (UINT x = 0; x < kWidth; ++x)
+            {
+                const size_t i = static_cast<size_t>(y) * kWidth + x;
+                const float sx = (x + 0.5f) / kWidth * 2.0f - 1.0f, sy = 1.0f - (y + 0.5f) / kHeight * 2.0f;
+                const Float3 at = shot.camera + (lens.forward + lens.right * (sx * lens.tanX) + lens.up * (sy * lens.tanY)) * depth[i];
+                int kind = -1;
+                if (std::fabs(at.y - 212.0f) < 0.05f)
+                    kind = 0;
+                else if (std::fabs(at.y - 206.0f) < 0.05f)
+                    kind = std::fabs(at.x) < 27.0f && std::fabs(at.z) < 5.0f ? 1 : std::fabs(at.x) > 36.0f || std::fabs(at.z) > 14.0f ? 2 : -1;
+                if (kind < 0)
+                    continue;
+                ++count[kind];
+                const float before = Luma(&dry[i * 4]), after = Luma(&wet[i * 4]);
+                changed[kind] += std::fabs(after - before) > 0.04f * before + 0.002f ? 1 : 0;
+            }
+        const char* names[]{"the deck's underside", "the ground under the deck", "the open ground"};
+        for (int k = 0; k < 3; ++k)
+            if (count[k])
+                std::printf("  %s: rain wets %.1f%% of %s.\n", shot.name, 100.0 * changed[k] / count[k], names[k]);
+        const auto share = [&](int k) { return count[k] ? double(changed[k]) / count[k] : 0.0; };
+        failures += share(0) < 0.03 && share(1) < 0.1 && (v == 0 || (count[2] > 1000 && share(2) > 0.3)) ? 0 : 1;
+        if (folder)
+        {
+            WriteImage(std::string(folder) + "/" + shot.name + "-dry.bmp", dry);
+            WriteImage(std::string(folder) + "/" + shot.name + "-wet.bmp", wet);
+        }
+    }
+    if (BakePanau())
+    {
+        const Float3 eye{-1504, PanauHeight(-1504, 896) + 25.0f, 896};
+        auto shot = Panau("wet-hills", eye, eye + Float3{60, -9, 40}, "midday");
+        shot.rain = 1.0f;
+        shot.sunColor = {1.2f, 1.2f, 1.3f};
+        shot.skyTop = {0.3f, 0.33f, 0.38f};
+        shot.skyHorizon = {0.45f, 0.48f, 0.52f};
+        auto frame = Prepare(shot);
+        const auto wet = DrawScene(shot, frame, chosen);
+        if (folder && !wet.empty())
+            WriteImage(std::string(folder) + "/wet-hills.bmp", wet);
+    }
+    graphics::SetCloudClock(-1.0f);
+    return failures;
+}
+
 /// <summary>Clouds at night under a blue night sky, with and without a weather mod's grey fog colour.</summary>
 /// <remarks>Writes the sky without and with the clouds side by side. Cloud pixels must keep at least 90% of the sky's blue
 /// share, 85% under the grey fog, and stay under twice its brightness, rather than reading as lit grey.</remarks>
@@ -2155,6 +2276,8 @@ int main(int argc, char** argv)
         return RenderUnderwaterUp(folder) ? 1 : 0;
     if (!std::strcmp(only, "night"))
         return RenderNightClouds(folder) ? 1 : 0;
+    if (!std::strcmp(only, "wet"))
+        return RenderWetGround(folder) ? 1 : 0;
     int failures = 0;
     failures += OffshoreTaller();
     failures += FoamAtWaterline(folder);
@@ -2174,6 +2297,7 @@ int main(int argc, char** argv)
     failures += RenderDistantGrass(folder);
     failures += RenderUnderwaterUp(folder);
     failures += RenderNightClouds(folder);
+    failures += RenderWetGround(folder);
     std::printf(failures ? "Showcase failed.\n" : "Water and precipitation behave.\n");
     waterPack.reset();
     return failures ? 1 : 0;
