@@ -14,6 +14,13 @@ inline constexpr DWORD kNvCreateDeviceCall = 0x538608, kNvDevice = 0xFD9C78;
 // 0x612241 and 0x612249; these are the operands of those loads.
 inline constexpr DWORD kUltraScaleLoad = 0x212245, kUltraInverseLoad = 0x21224B;
 
+// Model LOD select (thiscall on the render list, 7 stack arguments, ret 0x1C): the LOD state, two list fields, the mesh
+// set, the camera position, the squared distance and a flag. It culls and picks a LOD by the squared distance over the
+// squared scale: the model's LOD factor times the camera zoom times the global LOD scale. The two calls are from the
+// render list updates. The LOD state holds the model at +0xC4; every model keeps its object-space box at +4 (minimum)
+// and +0x10 (maximum).
+inline constexpr DWORD kLodSelect = 0x4C9100, kLodSelectCall = 0x4D8D49, kLodSelectOtherCall = 0x4E1DDA;
+
 // Terrain mesh levels 4 to 14 have nodes of 2^level m, 16 x 16 cells each, kept in an 8 x 8 ring per level around the
 // node corner nearest the camera (update 0xA67610). Stock draws the 7 x 7 window around the camera's node (the byte at
 // 0xA67820 clears the in-window flag outside it) and morphs each level onto the next coarser one from 2.25 to 2.75 node

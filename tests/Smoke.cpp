@@ -988,6 +988,38 @@ float SingleDepthMain(float4 position : SV_Position) : SV_Target { return 7.0; }
     return 0;
 }
 
+float lastLodDistance{};
+
+bool __fastcall RecordLodSelect(void*, void*, BYTE*, DWORD, DWORD, DWORD, const float*, float distanceSquared, DWORD)
+{
+    lastLodDistance = distanceSquared;
+    return true;
+}
+
+/// <summary>At LOD Distance 200%, small props select at Ultra range, large models at the full range, and sizes in
+/// between and models without a box in the right order.</summary>
+int SizedLodSelection()
+{
+    lodScale = 6.0f;
+    lodSelect = reinterpret_cast<LodSelectFn>(&RecordLodSelect);
+    const auto select = [](float halfSize, bool hasModel) {
+        const float model[7]{0.0f, -halfSize, -halfSize, -halfSize, halfSize, halfSize, halfSize};
+        BYTE state[0xCC]{};
+        const float* pointer = hasModel ? model : nullptr;
+        std::memcpy(state + 0xC4, &pointer, sizeof(pointer));
+        SizedLodSelect(nullptr, nullptr, state, 0, 0, 0, nullptr, 100.0f, 0);
+        return lastLodDistance;
+    };
+    const float prop = select(0.5f, true), middle = select(2.7f, true), large = select(20.0f, true),
+                none = select(0.0f, false);
+    std::printf("  Sized LOD: squared distance 100 selects as %.1f prop, %.1f middle, %.1f large, %.1f without a model.\n",
+        prop, middle, large, none);
+    lodScale = kUltraScale;
+    if (std::fabs(prop - 400.0f) > 0.01f || std::fabs(large - 100.0f) > 0.01f || std::fabs(none - 100.0f) > 0.01f)
+        return 120;
+    return middle > 100.0f && middle < 400.0f ? 0 : 121;
+}
+
 int main(int argc, char** argv)
 {
     using namespace graphics;
@@ -1138,6 +1170,8 @@ int main(int argc, char** argv)
     if (const int result = WaterBindOnWarp())
         return result;
     if (const int result = DepthAndShadowCastersOnWarp())
+        return result;
+    if (const int result = SizedLodSelection())
         return result;
     if (const int result = SceneTextureOnWarp())
         return result;

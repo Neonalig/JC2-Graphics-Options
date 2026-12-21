@@ -66,10 +66,15 @@ EXPECTED = {
     "kBoatTable": vtable(".?AVCBoat@@"),
     "kSeaTable": vtable(".?AVCSeaVehicle@@"),
     "kCharacterVehicle": code("558bec"),
+    # push ebp; mov ebp, esp; sub esp, 8; push esi; mov esi, [ebp+8]
+    "kLodSelect": code("558bec83ec08568b7508"),
+    "kLodSelectCall": None,  # Both checked with kLodSelect below.
+    "kLodSelectOtherCall": None,
 }
 
 sites = {name: int(value, 16) for name, value in re.findall(r"\b(k\w+) = (0x[0-9A-Fa-f]+)", HEADER.read_text())}
 EXPECTED["kProjectionCall"] = call_to(sites["kProjectionBuilder"])
+EXPECTED["kLodSelectCall"] = EXPECTED["kLodSelectOtherCall"] = call_to(sites["kLodSelect"])
 failures = [name for name in sites if name not in EXPECTED or not EXPECTED[name](sites[name])]
 failures += [f"{name} (not in GameSites.h)" for name in EXPECTED if name not in sites]
 assert struct.unpack("<f", read(0xE4A108, 4))[0] == 2.25, "the stock terrain morph start is not 2.25"

@@ -13,7 +13,9 @@
 #include "WaterTextures.h"
 #include "JC2Window.h"
 #include "../include/GraphicsOptionsAtmosphere.h"
+#include <algorithm>
 #include <atomic>
+#include <cmath>
 #include <cstring>
 #include <cwchar>
 #include <filesystem>
@@ -285,18 +287,87 @@ void StartMemoryWatch()
         std::thread(WatchMemory).detach();
 }
 
-/// <summary>Scales the Ultra LOD distances to percent of the game's.</summary>
+// Model bounding radii, in metres, between which the LOD scale ramps from Ultra to LOD Distance's. Half the scene's
+// colour draws in the run 6 captures came from models under 1-1.5 m, and a tenth from models over 13 m.
+constexpr float kSmallRadius = 1.5f, kLargeRadius = 8.0f;
+using LodSelectFn = bool(__thiscall*)(void* list, BYTE* state, DWORD a, DWORD b, DWORD meshes, const float* camera,
+    float distanceSquared, DWORD flag);
+LodSelectFn lodSelect{};
+// Per-minute counts of model LOD selections, and of those that ran at a shorter range than the LOD scale.
+std::atomic<unsigned> lodSelections{}, lodShortened{};
+
+/// <summary>Returns the share of LOD Distance's extra range a model of this bounding radius gets: 0 for small props,
+/// 1 for buildings and other large models, smooth in between.</summary>
+float LodWeight(float radius)
+{
+    const float t = std::clamp((radius - kSmallRadius) / (kLargeRadius - kSmallRadius), 0.0f, 1.0f);
+    return t * t * (3.0f - 2.0f * t);
+}
+
+/// <summary>Runs the game's model LOD select as if the global LOD scale were the model's size-weighted scale.</summary>
+/// <remarks>The game compares the squared distance over the squared scale, so dividing the distance by a smaller scale
+/// ratio is the same as selecting with that scale. A model whose box is not loaded yet counts as large.</remarks>
+bool __fastcall SizedLodSelect(void* list, void*, BYTE* state, DWORD a, DWORD b, DWORD meshes, const float* camera,
+    float distanceSquared, DWORD flag)
+{
+    ++lodSelections;
+    if (const auto* model = *reinterpret_cast<const float* const*>(state + 0xC4))
+    {
+        const float dx = model[4] - model[1], dy = model[5] - model[2], dz = model[6] - model[3];
+        if (dx >= 0.0f && dy >= 0.0f && dz >= 0.0f && dx + dy + dz < 1e6f)
+        {
+            const float weight = LodWeight(0.5f * std::sqrt(dx * dx + dy * dy + dz * dz));
+            if (weight < 1.0f)
+            {
+                const float ratio = lodScale / (kUltraScale + (lodScale - kUltraScale) * weight);
+                distanceSquared *= ratio * ratio;
+                ++lodShortened;
+            }
+        }
+    }
+    return lodSelect(list, state, a, b, meshes, camera, distanceSquared, flag);
+}
+
+/// <summary>Points a call instruction at a new target.</summary>
+bool RedirectCall(BYTE* image, DWORD rva, const void* target)
+{
+    const auto relative = static_cast<LONG>(reinterpret_cast<const BYTE*>(target) - (image + rva + 5));
+    return image[rva] == 0xE8 && WriteCode(image, rva + 1, &relative, sizeof(relative));
+}
+
+/// <summary>Logs the model LOD selections of the last minute once a minute.</summary>
+void WatchLodSelections()
+{
+    for (;;)
+    {
+        Sleep(60000);
+        const unsigned total = lodSelections.exchange(0), shortened = lodShortened.exchange(0);
+        char line[192];
+        sprintf_s(line, "Model LOD selections in the last minute: %u, %u of them (%.0f%%) at a shorter range for models "
+            "under %.1f m radius.", total, shortened, total ? 100.0 * shortened / total : 0.0, kLargeRadius);
+        Log(line);
+    }
+}
+
+/// <summary>Scales the Ultra LOD distances to percent of the game's, for large models in full and small props not at
+/// all.</summary>
 bool ExtendLodDistance(BYTE* image, int percent)
 {
     lodScale = kUltraScale * static_cast<float>(percent) / 100.0f;
     lodInverse = 1.0f / lodScale;
     if (!PointAt(image, kUltraScaleLoad, &lodScale) || !PointAt(image, kUltraInverseLoad, &lodInverse))
         return false;
-    char line[160];
-    sprintf_s(line, "LOD distance %d%% of Ultra: LOD scale %.2f, inverse %.3f (Ultra 3.00, 0.333).", percent, lodScale,
-        lodInverse);
+    lodSelect = reinterpret_cast<LodSelectFn>(image + kLodSelect);
+    if (!RedirectCall(image, kLodSelectCall, &SizedLodSelect) || !RedirectCall(image, kLodSelectOtherCall, &SizedLodSelect))
+        return false;
+    char line[224];
+    sprintf_s(line, "LOD distance %d%% of Ultra: LOD scale %.2f, inverse %.3f (Ultra 3.00, 0.333). Models keep Ultra "
+        "range under %.1f m radius and get the full scale from %.1f m.", percent, lodScale, lodInverse, kSmallRadius,
+        kLargeRadius);
     Log(line);
     StartMemoryWatch();
+    if (*logPath)
+        std::thread(WatchLodSelections).detach();
     return true;
 }
 

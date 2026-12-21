@@ -237,6 +237,8 @@ struct ShadowCasters
     unsigned frames{}, stillFrames{};
     unsigned drawn[3]{}, stillChangedFrames[3]{};
     unsigned long long draws[3]{}, changes[3]{}, stillChanges[3]{};
+    // Indexed draws outside the shadow atlas: with a pixel shader, and depth only (the depth prepass and the like).
+    unsigned long long colourDraws{}, depthOnlyDraws{};
     ULONGLONG nextLog{};
 } shadowCasters;
 
@@ -811,6 +813,10 @@ void STDMETHODCALLTYPE DrawIndexed(ID3D10Device* device, UINT count, UINT start,
 {
     if (shadowCasters.atlasHeight)
         CountShadowCaster(device, count, start, base);
+    else if (currentPs)
+        ++shadowCasters.colourDraws;
+    else
+        ++shadowCasters.depthOnlyDraws;
     if (starVs && currentVs == starVs)
         BindStars(device);
     if (Position(terrainPs, currentPs))
@@ -1311,11 +1317,20 @@ void CountShadowCasterFrame(bool cameraStill)
     if (time < casters.nextLog)
         return;
     casters.nextLog = time + kLogInterval;
+    const auto perFrame = [&](unsigned long long total, int cascade) {
+        return casters.drawn[cascade] ? static_cast<double>(total) / casters.drawn[cascade] : 0.0;
+    };
+    if (casters.frames)
+    {
+        char line[192];
+        std::snprintf(line, sizeof(line), "Indexed draws a frame over %u frames: colour %.0f, depth only %.0f, shadows "
+            "near/middle/far %.0f/%.0f/%.0f.", casters.frames, static_cast<double>(casters.colourDraws) / casters.frames,
+            static_cast<double>(casters.depthOnlyDraws) / casters.frames, perFrame(casters.draws[0], 0),
+            perFrame(casters.draws[1], 1), perFrame(casters.draws[2], 2));
+        shaders::Write(line);
+    }
     if (casters.draws[0] + casters.draws[1] + casters.draws[2])
     {
-        const auto perFrame = [&](unsigned long long total, int cascade) {
-            return casters.drawn[cascade] ? static_cast<double>(total) / casters.drawn[cascade] : 0.0;
-        };
         char line[512];
         std::snprintf(line, sizeof(line),
             "Shadow casters over %u frames (%u with the camera still), near/middle/far cascade: drawn in %u/%u/%u "
@@ -1329,6 +1344,7 @@ void CountShadowCasterFrame(bool cameraStill)
         shaders::Write(line);
     }
     casters.frames = casters.stillFrames = 0;
+    casters.colourDraws = casters.depthOnlyDraws = 0;
     for (int cascade = 0; cascade < 3; ++cascade)
     {
         casters.drawn[cascade] = casters.stillChangedFrames[cascade] = 0;
