@@ -67,6 +67,7 @@ struct Shot
     std::vector<float> wake;
     // Grey boxes standing on the land, as their lowest and highest corners.
     std::vector<std::pair<Float3, Float3>> boxes;
+    std::function<Float3(float, float)> albedo;
 };
 
 /// <summary>Row-vector view-projection matching the game: reversed depth, raw depth 0.5 / distance - 1e-5.</summary>
@@ -499,6 +500,8 @@ void DrawLand(const Shot& setting)
             Float3 albedo = h < 202.5f || setting.desert ? Float3{0.55f, 0.48f, 0.36f} : Float3{0.18f, 0.28f, 0.1f};
             if (slope > 0.25f)
                 albedo = {0.3f, 0.28f, 0.26f};
+            if (setting.albedo)
+                albedo = setting.albedo(x, z);
             if (h < 200.0f)
                 albedo = albedo * 0.7f;
             const float light = std::max(Dot(normal, sun), 0.0f);
@@ -2051,6 +2054,45 @@ int RenderDistantGrass(const char* folder)
         if (folder)
             WritePair(std::string(folder) + "/" + (setting.name + 6) + ".bmp", before, after, kWidth / 4,
                 kHeight / 2);
+    }
+    Shot pavement{"grass-pavement", {0, 300, -100}, {0, -0.3f, 1}, 60, {0.4f, 0.8f, 0.5f}, kSunColor,
+        kSkyTop, kSkyHorizon, 5, 0, 0, 0, 100.0, [](float, float) { return 220.0f; }, 0, 250, 500};
+    pavement.albedo = [](float x, float) {
+        // Narrow green stripes on pavement cannot support full grass tufts.
+        return x < 0.0f || std::fabs(x - 12.0f) < 1.0f ? Float3{0.18f, 0.28f, 0.1f} : Float3{0.35f, 0.35f, 0.35f};
+    };
+    graphics::SceneFilters chosen{};
+    auto bare = Prepare(pavement);
+    const auto before = DrawScene(pavement, bare, chosen);
+    chosen.distantGrass = 3;
+    auto grown = Prepare(pavement);
+    const auto after = DrawScene(pavement, grown, chosen);
+    if (before.empty() || after.size() != before.size())
+        ++failures;
+    else
+    {
+        const auto depth = Read(bare.linear.texture.Get());
+        const auto& lens = bare.camera;
+        size_t count[2]{}, changed[2]{};
+        for (UINT y = 0; y < kHeight; ++y)
+            for (UINT x = 0; x < kWidth; ++x)
+            {
+                const size_t i = static_cast<size_t>(y) * kWidth + x;
+                if (depth[i] < 250.0f || depth[i] > 500.0f)
+                    continue;
+                const float sx = 2.0f * (x + 0.5f) / kWidth - 1.0f, sy = 1.0f - 2.0f * (y + 0.5f) / kHeight;
+                const auto at = pavement.camera + (lens.forward + lens.right * (sx * lens.tanX) + lens.up * (sy * lens.tanY)) * depth[i];
+                const int surface = at.x < -4.0f ? 0 : at.x > 4.0f ? 1 : -1;
+                if (surface < 0 || std::fabs(at.y - 220.0f) > 1.0f)
+                    continue;
+                ++count[surface];
+                changed[surface] += std::fabs(Luma(&before[i * 4]) - Luma(&after[i * 4])) > 0.002f;
+            }
+        const double grass = count[0] ? double(changed[0]) / count[0] : 0.0, path = count[1] ? double(changed[1]) / count[1] : 0.0;
+        std::printf("  grass-pavement: changed %.2f%% of grass and %.2f%% of pavement.\n", grass * 100.0, path * 100.0);
+        failures += count[1] > 1000 && grass > 0.05 && path < 0.0002 ? 0 : 1;
+        if (folder)
+            WritePair(std::string(folder) + "/pavement.bmp", before, after, kWidth / 4, kHeight / 2);
     }
     graphics::SetCloudClock(-1.0f);
     return failures;

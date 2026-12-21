@@ -1362,6 +1362,34 @@ float Grassiness(float3 color)
     return green * smoothstep(0.06, 0.2, chroma / max(high, 1e-4));
 }
 
+// The whole tuft must fit on grass. A single green texel beside a path can otherwise seed a card several metres wide.
+float GrassFootprint(float3 root, float3 balance, float width, float terrainHeight)
+{
+    float2 across = normalize(float2(cameraOrigin.z - root.z, root.x - cameraOrigin.x) + 1e-4);
+    float2 forward = float2(-across.y, across.x);
+    float2 axes[2] = {across, forward};
+    float mask = 1.0;
+    [unroll]
+    for (int axis = 0; axis < 2; ++axis)
+    {
+        [unroll]
+        for (int side = -1; side <= 1; side += 2)
+        {
+            float2 at = root.xz + axes[axis] * width * 0.5 * side;
+            float ground = SeaMap(at).x;
+            float4 clip = ToClip(float3(at.x, root.y + ground - terrainHeight, at.y));
+            float2 uv = clip.xy / max(clip.w, 1e-3) * float2(0.5, -0.5) + 0.5;
+            if (clip.w <= 0.0 || any(uv < 0.0) || any(uv > 1.0))
+                continue;
+            float depth = DepthAt(uv);
+            if (IsSky(depth) || abs(depth - clip.w) > 0.01 * clip.w + width)
+                continue;
+            mask = min(mask, Grassiness(image.SampleLevel(linearClamp, uv, 0).rgb / balance));
+        }
+    }
+    return mask;
+}
+
 Tuft HiddenTuft()
 {
     return (Tuft)0;
@@ -1421,13 +1449,17 @@ Tuft GrassVertex(uint id : SV_VertexID)
     float3 color = image.SampleLevel(linearClamp, uv, 0).rgb;
     // Judged under white light, so a red sunset leaves the grass standing.
     float3 balance = sunColor.rgb / max(max(sunColor.r, max(sunColor.g, sunColor.b)), 1e-4);
-    grow *= Grassiness(color / lerp(1.0, max(balance, 0.2), 0.6));
+    balance = lerp(1.0, max(balance, 0.2), 0.6);
+    grow *= Grassiness(color / balance);
     if (grow <= 0.02)
         return HiddenTuft();
     // Tufts widen with distance in step with the thinning grid and stand a little taller to stay visible.
     float reach = max(distance / grassBase.y, 1.0);
-    float height = grassLook.x * lerp(0.6, 1.3, seed.z) * (1.0 + 0.3 * log2(reach)) * grow;
     float width = grassBase.x * reach * lerp(0.8, 1.2, seed.x);
+    grow *= GrassFootprint(root, balance, width, map.x);
+    if (grow <= 0.02)
+        return HiddenTuft();
+    float height = grassLook.x * lerp(0.6, 1.3, seed.z) * (1.0 + 0.3 * log2(reach)) * grow;
     Tuft tuft;
     tuft.base = float4(root, height);
     tuft.color = float4(color, seed.y);
