@@ -886,6 +886,108 @@ int SceneTextureOnWarp()
     return kept ? 0 : 43;
 }
 
+/// <summary>Draws the single-sample linear depth pass with the game's depth copy still bound when its shader is set,
+/// then draws shadow casters into a three-cascade atlas over two frames. The scene depth must be the target bound at
+/// the draw, and one caster dropped from the far cascade must count as one changed draw.</summary>
+int DepthAndShadowCastersOnWarp()
+{
+    using Microsoft::WRL::ComPtr;
+    ComPtr<ID3D10Device1> device;
+    if (FAILED(D3D10CreateDevice1(nullptr, D3D10_DRIVER_TYPE_WARP, nullptr, 0, D3D10_FEATURE_LEVEL_10_0,
+            D3D10_1_SDK_VERSION, &device)))
+        return 110;
+    const char source[] = R"(
+float4 FullMain(uint id : SV_VertexID) : SV_Position
+{
+    return float4(id == 1 ? 3.0 : -1.0, id == 2 ? -3.0 : 1.0, 0.5, 1.0);
+}
+float SingleDepthMain(float4 position : SV_Position) : SV_Target { return 7.0; }
+)";
+    ComPtr<ID3DBlob> fullCode, depthCode;
+    if (FAILED(D3DCompile(source, sizeof(source) - 1, "DepthTest", nullptr, nullptr, "FullMain", "vs_4_0", 0, 0, &fullCode,
+            nullptr)) ||
+        FAILED(D3DCompile(source, sizeof(source) - 1, "DepthTest", nullptr, nullptr, "SingleDepthMain", "ps_4_0", 0, 0,
+            &depthCode, nullptr)))
+        return 111;
+    std::memcpy(graphics::shaders::linearDepthSingleShader.bytes, static_cast<BYTE*>(depthCode->GetBufferPointer()) + 4, 16);
+    graphics::ShaderOptions options{};
+    options.sceneDepth = true;
+    if (!graphics::InstallShaderSwaps(device.Get(), options, nullptr, [](const char* line) { std::printf("  %s\n", line); }))
+        return 112;
+    ComPtr<ID3D10VertexShader> full;
+    ComPtr<ID3D10PixelShader> depth;
+    device->CreateVertexShader(fullCode->GetBufferPointer(), fullCode->GetBufferSize(), &full);
+    device->CreatePixelShader(depthCode->GetBufferPointer(), depthCode->GetBufferSize(), &depth);
+    if (!full || !depth || depth.Get() != graphics::shaders::depthSinglePs)
+        return 113;
+
+    const auto target = [&](ComPtr<ID3D10Texture2D>& texture, ComPtr<ID3D10RenderTargetView>& view) {
+        D3D10_TEXTURE2D_DESC desc{16, 16, 1, 1, DXGI_FORMAT_R32_FLOAT, {1, 0}, D3D10_USAGE_DEFAULT,
+            D3D10_BIND_RENDER_TARGET | D3D10_BIND_SHADER_RESOURCE, 0, 0};
+        return SUCCEEDED(device->CreateTexture2D(&desc, nullptr, &texture)) &&
+            SUCCEEDED(device->CreateRenderTargetView(texture.Get(), nullptr, &view));
+    };
+    ComPtr<ID3D10Texture2D> copyTexture, linearTexture;
+    ComPtr<ID3D10RenderTargetView> copyTarget, linearTarget;
+    if (!target(copyTexture, copyTarget) || !target(linearTexture, linearTarget))
+        return 114;
+    const D3D10_VIEWPORT screen{0, 0, 16, 16, 0.0f, 1.0f};
+    device->RSSetViewports(1, &screen);
+    device->IASetPrimitiveTopology(D3D10_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+    device->VSSetShader(full.Get());
+    ID3D10RenderTargetView* view = copyTarget.Get();
+    device->OMSetRenderTargets(1, &view, nullptr);
+    device->PSSetShader(depth.Get());
+    view = linearTarget.Get();
+    device->OMSetRenderTargets(1, &view, nullptr);
+    device->Draw(3, 0);
+    ComPtr<ID3D10Resource> captured;
+    if (graphics::SceneDepth())
+        graphics::SceneDepth()->GetResource(&captured);
+    if (captured.Get() != linearTexture.Get())
+        return 115;
+
+    // A 16x48 shadow atlas: cascade n draws into rows 16n to 16n + 15.
+    const D3D10_TEXTURE2D_DESC atlasDesc{16, 48, 1, 1, DXGI_FORMAT_D32_FLOAT, {1, 0}, D3D10_USAGE_DEFAULT,
+        D3D10_BIND_DEPTH_STENCIL, 0, 0};
+    ComPtr<ID3D10Texture2D> atlas;
+    ComPtr<ID3D10DepthStencilView> atlasView;
+    const std::uint16_t indexData[6]{0, 1, 2, 0, 2, 1};
+    const D3D10_BUFFER_DESC indexDesc{sizeof(indexData), D3D10_USAGE_DEFAULT, D3D10_BIND_INDEX_BUFFER, 0, 0};
+    const D3D10_SUBRESOURCE_DATA indexInit{indexData, 0, 0};
+    ComPtr<ID3D10Buffer> indices;
+    if (FAILED(device->CreateTexture2D(&atlasDesc, nullptr, &atlas)) ||
+        FAILED(device->CreateDepthStencilView(atlas.Get(), nullptr, &atlasView)) ||
+        FAILED(device->CreateBuffer(&indexDesc, &indexInit, &indices)))
+        return 116;
+    device->IASetIndexBuffer(indices.Get(), DXGI_FORMAT_R16_UINT, 0);
+    device->PSSetShader(nullptr);
+    auto& casters = graphics::shaders::shadowCasters;
+    const auto frame = [&](bool dropFar) {
+        device->OMSetRenderTargets(0, nullptr, atlasView.Get());
+        for (UINT cascade = 0; cascade < 3; ++cascade)
+        {
+            const D3D10_VIEWPORT slice{0, static_cast<INT>(cascade * 16), 16, 16, 0.0f, 1.0f};
+            device->RSSetViewports(1, &slice);
+            device->DrawIndexed(3, 0, 0);
+            if (!(dropFar && cascade == 2))
+                device->DrawIndexed(3, 3, 0);
+        }
+        view = linearTarget.Get();
+        device->OMSetRenderTargets(1, &view, nullptr);
+        device->DrawIndexed(3, 0, 0);
+        graphics::CountShadowCasterFrame(true);
+    };
+    frame(false);
+    frame(true);
+    std::printf("  Shadow casters: draws %llu/%llu/%llu, still changes %llu/%llu/%llu.\n", casters.draws[0],
+        casters.draws[1], casters.draws[2], casters.stillChanges[0], casters.stillChanges[1], casters.stillChanges[2]);
+    if (casters.draws[0] != 4 || casters.draws[1] != 4 || casters.draws[2] != 3 || casters.stillChanges[0] ||
+        casters.stillChanges[1] || casters.stillChanges[2] != 1 || casters.stillChangedFrames[2] != 1)
+        return 117;
+    return 0;
+}
+
 int main(int argc, char** argv)
 {
     using namespace graphics;
@@ -1034,6 +1136,8 @@ int main(int argc, char** argv)
     if (const int result = SoftGlowOnWarp())
         return result;
     if (const int result = WaterBindOnWarp())
+        return result;
+    if (const int result = DepthAndShadowCastersOnWarp())
         return result;
     if (const int result = SceneTextureOnWarp())
         return result;

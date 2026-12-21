@@ -2005,10 +2005,17 @@ std::atomic<unsigned> frames{};
 bool loggedDepth{};
 // Reasons the atmosphere skipped a frame, each logged once: bit 0 to 5 for ViewStatus values, bit 6 for no scene depth.
 unsigned loggedWaits{};
+// When a frame that still waits logs its reason again, once a minute.
+ULONGLONG nextWaitLog{};
 bool loggedView{};
 bool loggedJitter{};
 // The 3D image size, for the TAA jitter.
 std::atomic<UINT> renderWidth{}, renderHeight{};
+// True while TAA resolved the last 3D frame. The projection only jitters then, since an unresolved jitter shakes the image.
+std::atomic<bool> temporalResolving{};
+bool loggedResolveStop{};
+// The camera at the last 3D frame, for the shadow caster count's still-camera frames.
+float lastOrigin[3]{}, lastBack[3]{};
 bool wasSubmerged{};
 // The game's depth pass count at the last 3D frame, and whether that frame had fresh depth.
 unsigned lastDepthDraws{};
@@ -3701,10 +3708,17 @@ bool scene::Draw(ID3D10Device* device, ID3D10Texture2D* back, const View* view)
     if (current.temporal)
     {
         gpu::Begin(device, gpu::kAntiAliasing);
-        if (view && view->depth)
+        const bool resolving = view && view->depth;
+        if (resolving)
             DrawTemporal(current, *view, rtv, back, backDesc);
         else
             current.temporalValid = false;
+        if (!resolving && temporalResolving.load(std::memory_order_relaxed) && !loggedResolveStop)
+        {
+            loggedResolveStop = true;
+            Write("TAA has no camera or scene depth this frame; the projection stops jittering until it does.");
+        }
+        temporalResolving.store(resolving, std::memory_order_relaxed);
         gpu::End(device, gpu::kAntiAliasing);
     }
     const float brightness = levelBrightness.load(std::memory_order_relaxed), gamma = levelGamma.load(std::memory_order_relaxed);
@@ -3799,6 +3813,17 @@ void __cdecl BeforeHud(ID3D10Device* device, ID3D10Texture2D* sceneImage)
             loggedWaits |= 1u << wait;
             Write(kWaits[wait]);
         }
+        const ULONGLONG now = GetTickCount64();
+        if (wait && now >= nextWaitLog)
+        {
+            if (nextWaitLog)
+            {
+                char line[200];
+                std::snprintf(line, sizeof(line), "The atmosphere and TAA are still not drawing: %s", kWaits[wait]);
+                Write(line);
+            }
+            nextWaitLog = now + 60000;
+        }
         if (hasView && !loggedView)
         {
             loggedView = true;
@@ -3822,6 +3847,20 @@ void __cdecl BeforeHud(ID3D10Device* device, ID3D10Texture2D* sceneImage)
             Write(line);
         }
     }
+    bool still = false;
+    if (hasView)
+    {
+        float moved = 0.0f, turned = 0.0f;
+        for (int i = 0; i < 3; ++i)
+        {
+            moved += (view.origin[i] - lastOrigin[i]) * (view.origin[i] - lastOrigin[i]);
+            turned += (view.back[i] - lastBack[i]) * (view.back[i] - lastBack[i]);
+            lastOrigin[i] = view.origin[i];
+            lastBack[i] = view.back[i];
+        }
+        still = moved < 0.01f * 0.01f && turned < 1e-8f;
+    }
+    CountShadowCasterFrame(still);
     Draw(device, sceneImage, hasView ? &view : nullptr);
 }
 
@@ -3843,10 +3882,12 @@ float Halton(unsigned index, unsigned base)
     return result;
 }
 
-// Builds the projection, then offsets it by up to half a pixel in a Halton (2, 3) cycle of 8.
+// Builds the projection, then offsets it by up to half a pixel in a Halton (2, 3) cycle of 8 while TAA resolves.
 void __fastcall JitteredProjection(float* matrix, void*, float fieldOfView, float aspect, float nearPlane, float farPlane)
 {
     buildProjection(matrix, fieldOfView, aspect, nearPlane, farPlane);
+    if (!temporalResolving.load(std::memory_order_relaxed))
+        return;
     const UINT width = renderWidth.load(std::memory_order_relaxed), height = renderHeight.load(std::memory_order_relaxed);
     if (!width || !height)
         return;

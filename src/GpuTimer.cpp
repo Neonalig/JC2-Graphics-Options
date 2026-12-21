@@ -1,7 +1,9 @@
 #include "GpuTimer.h"
 #include <wrl/client.h>
+#include <algorithm>
 #include <cstdio>
 #include <iterator>
+#include <vector>
 #include <windows.h>
 
 namespace graphics::gpu
@@ -10,9 +12,13 @@ namespace
 {
 using Microsoft::WRL::ComPtr;
 
-constexpr const char* kNames[kSectionCount] = {"game scene", "water", "distant grass", "distant lights", "far traffic", "terrain", "roads", "smoothed terrain", "bounce", "sky", "shade", "clouds",
+constexpr const char* kNames[kSectionCount] = {"game scene", "shadows", "water", "distant grass", "distant lights", "far traffic", "terrain", "roads", "smoothed terrain", "bounce", "sky", "shade", "clouds",
     "fog", "shafts", "grade", "precipitation", "underwater", "levels", "anti-aliasing", "sharpen"};
 constexpr ULONGLONG kLogInterval = 30000;
+// Frames longer than this are menus, loads or pauses and stay out of the figures.
+constexpr double kLongestFrame = 250.0;
+// A frame longer than this counts as a hitch.
+constexpr double kHitch = 50.0;
 // Frames in flight before their queries are read.
 constexpr int kSlots = 4;
 
@@ -29,7 +35,10 @@ struct Timer
     Slot slots[kSlots];
     int current{-1};
     double sums[kSectionCount]{}, frameSum{};
-    unsigned counts[kSectionCount]{}, frames{};
+    unsigned counts[kSectionCount]{}, frames{}, skipped{}, hitches{};
+    std::vector<double> gpuFrames, cpuFrames;
+    double cpuSum{};
+    LARGE_INTEGER lastMark{}, frequency{};
     ULONGLONG nextLog{};
     bool failed{};
 };
@@ -73,7 +82,11 @@ bool Collect(Slot& slot)
     slot.pending = false;
     if (disjoint.Disjoint || !disjoint.Frequency)
         return true;
-    timer.frameSum += Milliseconds(start, end, disjoint.Frequency);
+    const double frame = Milliseconds(start, end, disjoint.Frequency);
+    if (frame > kLongestFrame)
+        return true;
+    timer.frameSum += frame;
+    timer.gpuFrames.push_back(frame);
     ++timer.frames;
     for (int i = 0; i < kSectionCount; ++i)
         if (slot.used[i])
@@ -84,11 +97,23 @@ bool Collect(Slot& slot)
     return true;
 }
 
+double Percentile99(std::vector<double>& values)
+{
+    if (values.empty())
+        return 0.0;
+    const auto at = values.begin() + static_cast<std::ptrdiff_t>((values.size() - 1) * 99 / 100);
+    std::nth_element(values.begin(), at, values.end());
+    return *at;
+}
+
 void Report(LogLine write)
 {
-    char line[768];
-    int length = std::snprintf(line, sizeof(line), "GPU ms over %u frames: frame %.2f", timer.frames,
-        timer.frameSum / timer.frames);
+    char line[1024];
+    const double cpu = timer.cpuFrames.empty() ? 0.0 : timer.cpuSum / timer.cpuFrames.size();
+    int length = std::snprintf(line, sizeof(line), "GPU ms over %u frames (%u over 250 ms left out): frame %.2f, "
+        "99th percentile %.2f, CPU frame %.2f, CPU 99th percentile %.2f, CPU hitches over 50 ms %u", timer.frames,
+        timer.skipped, timer.frameSum / timer.frames, Percentile99(timer.gpuFrames), cpu, Percentile99(timer.cpuFrames),
+        timer.hitches);
     for (int i = 0; i < kSectionCount && length > 0 && length < static_cast<int>(sizeof(line)); ++i)
         if (timer.counts[i])
             length += std::snprintf(line + length, sizeof(line) - length, ", %s %.2f", kNames[i],
@@ -114,7 +139,25 @@ void Frame(ID3D10Device* device, LogLine write)
             return;
         }
         timer.nextLog = GetTickCount64() + kLogInterval;
+        QueryPerformanceFrequency(&timer.frequency);
     }
+    LARGE_INTEGER mark{};
+    QueryPerformanceCounter(&mark);
+    if (timer.lastMark.QuadPart && timer.frequency.QuadPart)
+    {
+        const double cpu = static_cast<double>(mark.QuadPart - timer.lastMark.QuadPart) * 1000.0 /
+            static_cast<double>(timer.frequency.QuadPart);
+        if (cpu > kLongestFrame)
+            ++timer.skipped;
+        else
+        {
+            timer.cpuSum += cpu;
+            timer.cpuFrames.push_back(cpu);
+            if (cpu > kHitch)
+                ++timer.hitches;
+        }
+    }
+    timer.lastMark = mark;
     if (timer.current >= 0)
     {
         auto& open = timer.slots[timer.current];
@@ -135,8 +178,10 @@ void Frame(ID3D10Device* device, LogLine write)
             sum = 0.0;
         for (auto& count : timer.counts)
             count = 0;
-        timer.frameSum = 0.0;
-        timer.frames = 0;
+        timer.frameSum = timer.cpuSum = 0.0;
+        timer.frames = timer.skipped = timer.hitches = 0;
+        timer.gpuFrames.clear();
+        timer.cpuFrames.clear();
         timer.device = keep;
         timer.failed = failed;
         timer.nextLog = now + kLogInterval;

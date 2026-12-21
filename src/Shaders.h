@@ -49,4 +49,10 @@ ID3D10ShaderResourceView* SceneDepth();
 /// <remarks>Render thread only. A count that did not move since the last 3D frame means SceneDepth still holds an older
 /// frame.</remarks>
 unsigned SceneDepthDraws();
+
+/// <summary>Closes the shadow caster count for a 3D frame and logs the per-cascade totals every minute.</summary>
+/// <remarks>Render thread only, once per 3D frame after the shadow passes. Compares each cascade's caster draws with
+/// that cascade's last drawn frame. cameraStill marks frames where the camera held its position and direction, so a
+/// changed caster there is a toggle rather than the view moving.</remarks>
+void CountShadowCasterFrame(bool cameraStill);
 }

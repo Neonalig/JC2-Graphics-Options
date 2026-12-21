@@ -49,6 +49,9 @@ Checksum glowVertexShader{
 // Writes linear view depth from sample 0 of the MSAA depth buffer into an R32_FLOAT target.
 Checksum linearDepthShader{
     {0x90, 0x8b, 0x5a, 0xbc, 0x99, 0xc4, 0x82, 0x28, 0xd3, 0x12, 0x8c, 0x37, 0xcd, 0xd7, 0xb4, 0x90}};
+// The same linear view depth from the single-sample depth buffer, drawn when MSAA is off.
+Checksum linearDepthSingleShader{
+    {0x4e, 0x31, 0x01, 0x24, 0xa9, 0x69, 0xe0, 0x20, 0xae, 0xbd, 0xb7, 0x1e, 0xae, 0x62, 0x4a, 0xa3}};
 // Near terrain, fastterrainshader.
 Checksum terrainShader{{0x98, 0x43, 0xee, 0x84, 0xb4, 0x60, 0xc7, 0xea, 0xda, 0x04, 0xc9, 0xf9, 0x46, 0x2d, 0xbc, 0x34}};
 Checksum terrainVertexShader{{0x38, 0x7c, 0xcb, 0x38, 0xf5, 0xca, 0xdb, 0x7c, 0x20, 0xc4, 0x37, 0x0b, 0x24, 0x44, 0x0e, 0x88}};
@@ -143,6 +146,7 @@ ID3D10VertexShader* currentVs{};
 ID3D10PixelShader* currentPs{};
 bool loggedSkyBind{};
 ID3D10PixelShader* depthPs{};
+ID3D10PixelShader* depthSinglePs{};
 ID3D10Resource* depthTexture{};
 ComPtr<ID3D10ShaderResourceView> depthView;
 unsigned depthDraws{};
@@ -172,9 +176,6 @@ const void* loggedWakeId{};
 ULONGLONG wakeLogTime{};
 bool loggedWakeStart{};
 UINT depthWidth{}, depthHeight{};
-// True from setting the linear depth shader until its R32_FLOAT target is seen. The pass after it downsamples into a
-// half size R32_FLOAT target, often bound before that pass sets its own shader.
-bool awaitingDepth{};
 bool loggedMismatch{}, loggedSky{};
 
 void Write(const char* message)
@@ -197,7 +198,6 @@ void CaptureDepth(ID3D10Device* device, ID3D10RenderTargetView* target)
     target->GetDesc(&desc);
     if (desc.Format != DXGI_FORMAT_R32_FLOAT)
         return;
-    awaitingDepth = false;
     ComPtr<ID3D10Resource> resource;
     target->GetResource(&resource);
     if (!resource || resource.Get() == depthTexture)
@@ -218,6 +218,65 @@ void CaptureDepth(ID3D10Device* device, ID3D10RenderTargetView* target)
     std::snprintf(line, sizeof(line), "Captured %ux%u scene depth from 0x%p: 0x%08lX.", size.Width,
         size.Height, static_cast<void*>(resource.Get()), static_cast<unsigned long>(result));
     Write(line);
+}
+
+// Sun shadow caster draws per cascade of the shadow atlas, one key per draw, for this frame and for the cascade's last
+// drawn frame.
+struct ShadowCasters
+{
+    UINT atlasHeight{}; // Height of the bound shadow atlas, 0 while any other target is bound.
+    ID3D10DepthStencilView* lastDepth{};
+    UINT lastHeight{};
+    std::vector<std::uint64_t> current[3], previous[3];
+    unsigned frames{}, stillFrames{};
+    unsigned drawn[3]{}, stillChangedFrames[3]{};
+    unsigned long long draws[3]{}, changes[3]{}, stillChanges[3]{};
+    ULONGLONG nextLog{};
+} shadowCasters;
+
+// The sun shadow atlas is a depth-only target three cascades tall.
+void WatchShadowAtlas(UINT count, ID3D10RenderTargetView* const* targets, ID3D10DepthStencilView* depth)
+{
+    auto& casters = shadowCasters;
+    casters.atlasHeight = 0;
+    if (!depth || (count && targets && targets[0]))
+        return;
+    if (depth != casters.lastDepth)
+    {
+        casters.lastDepth = depth;
+        casters.lastHeight = 0;
+        ComPtr<ID3D10Resource> resource;
+        ComPtr<ID3D10Texture2D> texture;
+        depth->GetResource(&resource);
+        D3D10_TEXTURE2D_DESC desc{};
+        if (resource && SUCCEEDED(resource.As(&texture)))
+        {
+            texture->GetDesc(&desc);
+            if (desc.Width && desc.Height == desc.Width * 3)
+                casters.lastHeight = desc.Height;
+        }
+    }
+    casters.atlasHeight = casters.lastHeight;
+}
+
+// Keys a shadow draw by its mesh range. Copies of one mesh share a key, so the count is of net changes per mesh.
+void CountShadowCaster(ID3D10Device* device, UINT count, UINT start, INT base)
+{
+    UINT viewports = 1;
+    D3D10_VIEWPORT viewport{};
+    device->RSGetViewports(&viewports, &viewport);
+    const UINT cascade = std::min<UINT>(viewport.TopLeftY * 3 / shadowCasters.atlasHeight, 2);
+    ID3D10Buffer* indices{};
+    DXGI_FORMAT format{};
+    UINT offset{};
+    device->IAGetIndexBuffer(&indices, &format, &offset);
+    if (indices)
+        indices->Release();
+    constexpr std::uint64_t kMix = 0x9E3779B97F4A7C15ull;
+    std::uint64_t key = static_cast<std::uint64_t>(reinterpret_cast<std::uintptr_t>(indices)) * kMix;
+    key = (key ^ (static_cast<std::uint64_t>(start) << 32 | count)) * kMix;
+    key = (key ^ (static_cast<std::uint64_t>(offset) << 32 | static_cast<std::uint32_t>(base))) * kMix;
+    shadowCasters.current[cascade].push_back(key);
 }
 
 bool SameSize(ID3D10RenderTargetView* target)
@@ -704,6 +763,8 @@ bool DrawsWater()
 
 void STDMETHODCALLTYPE DrawIndexed(ID3D10Device* device, UINT count, UINT start, INT base)
 {
+    if (shadowCasters.atlasHeight)
+        CountShadowCaster(device, count, start, base);
     if (Position(terrainPs, currentPs))
     {
         if (!smoothTerrain)
@@ -749,6 +810,13 @@ void STDMETHODCALLTYPE DrawIndexed(ID3D10Device* device, UINT count, UINT start,
 
 void STDMETHODCALLTYPE Draw(ID3D10Device* device, UINT count, UINT start)
 {
+    // The linear depth pass draws one full-screen triangle; its target is only certain at the draw.
+    if (currentPs && (currentPs == depthPs || currentPs == depthSinglePs))
+    {
+        ComPtr<ID3D10RenderTargetView> target;
+        device->OMGetRenderTargets(1, &target, nullptr);
+        CaptureDepth(device, target.Get());
+    }
     if (!DrawsWater())
         return draw(device, count, start);
     WaterSlots saved;
@@ -777,7 +845,6 @@ void STDMETHODCALLTYPE PSSetShader(ID3D10Device* device, ID3D10PixelShader* shad
     shader = SkyPixel(shader);
     currentPs = shader;
     psSetShader(device, shader);
-    awaitingDepth = false;
     if (skyBound && shader != skyPs && shader != skyPixel.Get() && shader != occlusionPs)
     {
         ID3D10Buffer* saved = savedSkySlot.Get();
@@ -787,14 +854,8 @@ void STDMETHODCALLTYPE PSSetShader(ID3D10Device* device, ID3D10PixelShader* shad
     }
     if (!shader)
         return;
-    if (shader == depthPs)
-    {
+    if (shader == depthPs || shader == depthSinglePs)
         ++depthDraws;
-        awaitingDepth = true;
-        ComPtr<ID3D10RenderTargetView> target;
-        device->OMGetRenderTargets(1, &target, nullptr);
-        CaptureDepth(device, target.Get());
-    }
     else if (shader == glowPs && depthView)
     {
         // Reflection passes draw glows at another size and camera. They stay stock with no depth bound.
@@ -847,8 +908,13 @@ void STDMETHODCALLTYPE OMSetRenderTargets(ID3D10Device* device, UINT count, ID3D
                                           ID3D10DepthStencilView* depth)
 {
     omSetRenderTargets(device, count, targets, depth);
-    if (awaitingDepth && count && targets)
-        CaptureDepth(device, targets[0]);
+    const bool wasAtlas = shadowCasters.atlasHeight != 0;
+    WatchShadowAtlas(count, targets, depth);
+    // Shadows time from the first atlas bind of a frame to the last unbind.
+    if (shadowCasters.atlasHeight && !wasAtlas)
+        gpu::Begin(device, gpu::kShadows);
+    else if (wasAtlas && !shadowCasters.atlasHeight)
+        gpu::End(device, gpu::kShadows);
 }
 
 /// <summary>Returns the swap for a stock shader blob, or null.</summary>
@@ -911,6 +977,11 @@ HRESULT STDMETHODCALLTYPE CreatePixelShader(ID3D10Device* device, const void* co
     {
         depthPs = *shader;
         Write("Found the linear depth shader.");
+    }
+    else if (SUCCEEDED(result) && shader && Matches(code, length, linearDepthSingleShader))
+    {
+        depthSinglePs = *shader;
+        Write("Found the single-sample linear depth shader.");
     }
     return result;
 }
@@ -1127,5 +1198,79 @@ ID3D10ShaderResourceView* SceneDepth()
 unsigned SceneDepthDraws()
 {
     return shaders::depthDraws;
+}
+
+void CountShadowCasterFrame(bool cameraStill)
+{
+    constexpr ULONGLONG kLogInterval = 60000;
+    auto& casters = shaders::shadowCasters;
+    ++casters.frames;
+    if (cameraStill)
+        ++casters.stillFrames;
+    for (int cascade = 0; cascade < 3; ++cascade)
+    {
+        auto& now = casters.current[cascade];
+        auto& before = casters.previous[cascade];
+        // A cascade with no draws this frame kept its last shadow map, so the next drawn frame compares with that one.
+        if (now.empty())
+            continue;
+        ++casters.drawn[cascade];
+        casters.draws[cascade] += now.size();
+        std::sort(now.begin(), now.end());
+        if (!before.empty())
+        {
+            std::size_t i = 0, j = 0, changed = 0;
+            while (i < now.size() && j < before.size())
+            {
+                if (now[i] == before[j])
+                    ++i, ++j;
+                else if (now[i] < before[j])
+                    ++i, ++changed;
+                else
+                    ++j, ++changed;
+            }
+            changed += now.size() - i + before.size() - j;
+            if (changed)
+            {
+                casters.changes[cascade] += changed;
+                if (cameraStill)
+                {
+                    ++casters.stillChangedFrames[cascade];
+                    casters.stillChanges[cascade] += changed;
+                }
+            }
+        }
+        std::swap(now, before);
+        now.clear();
+    }
+    const ULONGLONG time = GetTickCount64();
+    if (!casters.nextLog)
+        casters.nextLog = time + kLogInterval;
+    if (time < casters.nextLog)
+        return;
+    casters.nextLog = time + kLogInterval;
+    if (casters.draws[0] + casters.draws[1] + casters.draws[2])
+    {
+        const auto perFrame = [&](unsigned long long total, int cascade) {
+            return casters.drawn[cascade] ? static_cast<double>(total) / casters.drawn[cascade] : 0.0;
+        };
+        char line[512];
+        std::snprintf(line, sizeof(line),
+            "Shadow casters over %u frames (%u with the camera still), near/middle/far cascade: drawn in %u/%u/%u "
+            "frames, %.0f/%.0f/%.0f draws a frame, %.1f/%.1f/%.1f draws changed a frame; with the camera still "
+            "%u/%u/%u frames changed by %llu/%llu/%llu draws.",
+            casters.frames, casters.stillFrames, casters.drawn[0], casters.drawn[1], casters.drawn[2],
+            perFrame(casters.draws[0], 0), perFrame(casters.draws[1], 1), perFrame(casters.draws[2], 2),
+            perFrame(casters.changes[0], 0), perFrame(casters.changes[1], 1), perFrame(casters.changes[2], 2),
+            casters.stillChangedFrames[0], casters.stillChangedFrames[1], casters.stillChangedFrames[2],
+            casters.stillChanges[0], casters.stillChanges[1], casters.stillChanges[2]);
+        shaders::Write(line);
+    }
+    casters.frames = casters.stillFrames = 0;
+    for (int cascade = 0; cascade < 3; ++cascade)
+    {
+        casters.drawn[cascade] = casters.stillChangedFrames[cascade] = 0;
+        casters.draws[cascade] = casters.changes[cascade] = casters.stillChanges[cascade] = 0;
+    }
 }
 }

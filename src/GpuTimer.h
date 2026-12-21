@@ -8,6 +8,7 @@ namespace graphics::gpu
 enum Section : int
 {
     kScene,
+    kShadows,
     kWater,
     kGrass,
     kLights,
@@ -33,9 +34,9 @@ enum Section : int
 using LogLine = void (*)(const char* message);
 
 /// <summary>Marks the start of a frame on the device: collects the timings of frames the GPU has finished and logs
-/// their averages every 30 s.</summary>
+/// their averages, 99th percentile and hitches every 30 s, with the CPU frame time.</summary>
 /// <remarks>Call once per 3D frame on the render thread, after its last section. Frames time from one mark to the
-/// next.</remarks>
+/// next. Frames over 250 ms, such as menus and pauses, are left out of every figure.</remarks>
 void Frame(ID3D10Device* device, LogLine write);
 
 /// <summary>Starts timing a section in the current frame. A section already started this frame keeps its start.</summary>
