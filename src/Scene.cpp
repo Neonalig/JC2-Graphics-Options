@@ -5,6 +5,7 @@
 #include "SmaaData.h"
 #include "WaterMap.h"
 #include "Lights.h"
+#include "../include/LivingPanauFarTraffic.h"
 #include <d3dcompiler.h>
 #include <wrl/client.h>
 #include <algorithm>
@@ -52,6 +53,12 @@ struct alignas(16) LightConstants
 constexpr float kLightFadeIn[2] = {100.0f, 250.0f};
 constexpr float kLightDusk[2] = {0.12f, -0.02f};
 constexpr float kLightStrength[] = {0.0f, 0.6f, 1.0f};
+
+/// <summary>Constants for the far traffic, laid out as the Traffic constant buffer.</summary>
+struct alignas(16) TrafficConstants
+{
+    float look[4];
+};
 
 /// <summary>Constants for the TAA resolve, laid out as the Temporal constant buffer.</summary>
 struct alignas(16) TemporalConstants
@@ -1592,6 +1599,149 @@ float4 LightPixel(LightFragment input) : SV_Target
     return float4(input.color.rgb * glow, 0.0);
 }
 
+// Far traffic from Living Panau: each vehicle draws as a small card in its paint by day and as headlight and tail light
+// points at night, past the game's own traffic.
+cbuffer Traffic : register(b1)
+{
+    float4 trafficLook; // night from 0 to 1, card strength from 0 to 1
+};
+
+struct FarVehicle
+{
+    float3 position : POSITION0; // road surface at the lane centre
+    float3 forward : NORMAL0;    // unit direction of travel
+    float2 motion : TEXCOORD0;   // speed in m/s, fade from 0 to 1
+    uint2 look : TEXCOORD1;      // model hash, paint as 0x00RRGGBB
+    uint4 flags : TEXCOORD2;     // kind, light bits, road class
+    uint id : TEXCOORD3;
+};
+
+struct CardFragment
+{
+    float4 position : SV_Position;
+    float4 color : COLOR0;    // paint, fade
+    float4 shape : TEXCOORD0; // corner from -1 to 1, distance in metres
+};
+
+FarVehicle TrafficVertex(FarVehicle input)
+{
+    return input;
+}
+
+/// Length, width and height of a far vehicle in metres.
+float3 VehicleSize(FarVehicle v)
+{
+    return v.flags.x == 1 ? float3(2.1, 0.8, 1.4) : float3(4.4, 1.8, 1.45);
+}
+
+float3 VehicleSide(float3 forward)
+{
+    float3 side = cross(float3(0, 1, 0), forward);
+    return dot(side, side) > 1e-6 ? normalize(side) : float3(1, 0, 0);
+}
+
+[maxvertexcount(4)]
+void TrafficCardGeometry(point FarVehicle input[1], inout TriangleStream<CardFragment> stream)
+{
+    FarVehicle v = input[0];
+    float fade = v.motion.y * trafficLook.y;
+    if (fade <= 0.0)
+        return;
+    float3 size = VehicleSize(v);
+    float3 forward = normalize(v.forward);
+    float4 clip = ToClip(v.position + float3(0, size.z * 0.5, 0));
+    float2 ndc = clip.xy / max(clip.w, 1e-3);
+    if (clip.w < 1.0 || any(abs(ndc) > 1.1))
+        return;
+    // The card spans the vehicle's outline seen from the camera, at least a pixel across.
+    float across = 0.5 * (size.x * abs(dot(forward, cameraRight.xyz)) + size.y * abs(dot(VehicleSide(forward), cameraRight.xyz)));
+    float pixelsPerMetre = projection.y * sizes.y * 0.5 / clip.w;
+    float2 extent = max(float2(across, size.z * 0.5) * pixelsPerMetre, float2(0.75, 0.6));
+    uint paint = v.look.y;
+    float3 color = pow(float3((paint >> 16) & 255, (paint >> 8) & 255, paint & 255) / 255.0, 2.2);
+    float2 toClip = 2.0 / sizes.xy * clip.w;
+    static const float2 kCorners[4] = {float2(-1, -1), float2(1, -1), float2(-1, 1), float2(1, 1)};
+    [unroll]
+    for (int i = 0; i < 4; ++i)
+    {
+        CardFragment output;
+        output.position = float4(clip.xy + kCorners[i] * extent * toClip, 0.5 * clip.w, clip.w);
+        output.color = float4(color, fade);
+        output.shape = float4(kCorners[i], clip.w, 0.0);
+        stream.Append(output);
+    }
+}
+
+float4 TrafficCardPixel(CardFragment input) : SV_Target
+{
+    float2 uv = input.position.xy / sizes.xy;
+    float distance = input.shape.z;
+    // Hidden behind anything nearer, allowing for the road the vehicle stands on.
+    if (DepthAt(uv) + 2.0 + 0.01 * distance < distance)
+        discard;
+    float up = input.shape.y * 0.5 + 0.5;
+    float across = abs(input.shape.x);
+    // A body below, a narrower cabin of dark glass above and dark wheels at the bottom.
+    if (up > 0.55 && (across > 0.72 || up > 0.95))
+        discard;
+    float3 surface = up < 0.12 ? float3(0.02, 0.02, 0.02) :
+        up > 0.55 ? lerp(input.color.rgb, float3(0.04, 0.05, 0.06), 0.75) : input.color.rgb;
+    // Lit like the ground behind it: the scene's brightness there sets the exposure.
+    float ground = Luma(image.SampleLevel(linearClamp, uv, 0).rgb);
+    return float4(surface * ground * 2.5, input.color.a);
+}
+
+[maxvertexcount(16)]
+void TrafficLightGeometry(point FarVehicle input[1], inout TriangleStream<LightFragment> stream)
+{
+    FarVehicle v = input[0];
+    float strength = v.motion.y * trafficLook.x * ((v.flags.y & 1) ? 1.0 : 0.0);
+    if (strength <= 0.0)
+        return;
+    float3 size = VehicleSize(v);
+    float3 forward = normalize(v.forward);
+    float3 side = VehicleSide(forward);
+    bool bike = v.flags.x == 1;
+    // Headlights shine along the road; tail lights show from behind.
+    float facing = dot(forward, normalize(cameraOrigin.xyz - v.position));
+    float head = 0.15 + 1.6 * pow(saturate(facing), 3.0);
+    float tail = 0.1 + 0.6 * saturate(-facing);
+    float2 toClip = 2.0 / sizes.xy;
+    static const float2 kCorners[4] = {float2(-1, -1), float2(1, -1), float2(-1, 1), float2(1, 1)};
+    [unroll]
+    for (int i = 0; i < 4; ++i)
+    {
+        bool front = i < 2;
+        if (bike && (i & 1))
+            continue;
+        float sideways = bike ? 0.0 : ((i & 1) ? 0.36 : -0.36);
+        float3 world = v.position + forward * size.x * (front ? 0.5 : -0.5) + side * size.y * sideways +
+            float3(0, front ? 0.7 : 0.85, 0);
+        float4 clip = ToClip(world);
+        float2 ndc = clip.xy / max(clip.w, 1e-3);
+        if (clip.w < 1.0 || any(abs(ndc) > 1.05) ||
+            DepthAt(ndc * float2(0.5, -0.5) + 0.5) + 2.0 + 0.01 * clip.w < clip.w)
+            continue;
+        float pixelsPerMetre = projection.y * sizes.y * 0.5 / clip.w;
+        float core = max(0.12 * pixelsPerMetre, 0.7);
+        float2 extent = float2(core, core * 5.0 + 1.5);
+        float distance = length(world - cameraOrigin.xyz);
+        float3 color = (front ? float3(1.0, 0.9, 0.72) * head : float3(1.0, 0.06, 0.03) * tail) * strength *
+            lerp(1.0, 0.5, saturate(distance / 8000.0));
+        [unroll]
+        for (int c = 0; c < 4; ++c)
+        {
+            float2 offset = kCorners[c] * extent.y;
+            LightFragment output;
+            output.position = float4(clip.xy + offset * toClip * clip.w * float2(1, -1), 0.5 * clip.w, clip.w);
+            output.color = float4(color, 1.0);
+            output.shape = float4(offset, extent);
+            stream.Append(output);
+        }
+        stream.RestartStrip();
+    }
+}
+
 // Temporal anti-aliasing: the game's projection jitters by a Halton (2, 3) offset each frame. Each pixel reprojects the
 // nearest surface in its 3x3 neighbourhood into the last frame with the camera's move, clips the history to the
 // neighbourhood's colour spread in YCoCg (Salvi, "An Excursion in Temporal Supersampling", GDC 2016) and blends it in.
@@ -1790,6 +1940,12 @@ struct Resources
     ComPtr<ID3D10InputLayout> lightLayout;
     ComPtr<ID3D10Buffer> lightConstants, lightPoints;
     UINT lightCount{};
+    ComPtr<ID3D10VertexShader> trafficVertex;
+    ComPtr<ID3D10GeometryShader> trafficCardGeometry, trafficLightGeometry;
+    ComPtr<ID3D10PixelShader> trafficCardPixel, trafficLightPixel;
+    ComPtr<ID3D10InputLayout> trafficLayout;
+    ComPtr<ID3D10Buffer> trafficConstants, trafficPoints;
+    UINT trafficCapacity{};
     // Per in-flight frame: disjoint and two timestamps around the grass draw, and its pipeline statistics.
     struct GrassTiming
     {
@@ -2062,6 +2218,39 @@ bool CreateLights(Resources& next, ID3D10Device* device, const D3D_SHADER_MACRO*
         (next.add || CreateBlend(device, D3D10_BLEND_ONE, D3D10_BLEND_ONE, &next.add));
 }
 
+bool CreateTraffic(Resources& next, ID3D10Device* device, const D3D_SHADER_MACRO* macros)
+{
+    ComPtr<ID3DBlob> vertexCode, cardCode, lightCode;
+    D3D10_BUFFER_DESC constants{};
+    constants.ByteWidth = sizeof(TrafficConstants);
+    constants.Usage = D3D10_USAGE_DYNAMIC;
+    constants.BindFlags = D3D10_BIND_CONSTANT_BUFFER;
+    constants.CPUAccessFlags = D3D10_CPU_ACCESS_WRITE;
+    const D3D10_INPUT_ELEMENT_DESC layout[]{
+        {"POSITION", 0, DXGI_FORMAT_R32G32B32_FLOAT, 0, 0, D3D10_INPUT_PER_VERTEX_DATA, 0},
+        {"NORMAL", 0, DXGI_FORMAT_R32G32B32_FLOAT, 0, 12, D3D10_INPUT_PER_VERTEX_DATA, 0},
+        {"TEXCOORD", 0, DXGI_FORMAT_R32G32_FLOAT, 0, 24, D3D10_INPUT_PER_VERTEX_DATA, 0},
+        {"TEXCOORD", 1, DXGI_FORMAT_R32G32_UINT, 0, 32, D3D10_INPUT_PER_VERTEX_DATA, 0},
+        {"TEXCOORD", 2, DXGI_FORMAT_R8G8B8A8_UINT, 0, 40, D3D10_INPUT_PER_VERTEX_DATA, 0},
+        {"TEXCOORD", 3, DXGI_FORMAT_R32_UINT, 0, 44, D3D10_INPUT_PER_VERTEX_DATA, 0}};
+    static_assert(sizeof(LpFarVehicleV1) == 48, "far vehicle layout");
+    return Compile("TrafficVertex", "vs_4_0", macros, &vertexCode) &&
+        SUCCEEDED(device->CreateVertexShader(vertexCode->GetBufferPointer(), vertexCode->GetBufferSize(), &next.trafficVertex)) &&
+        SUCCEEDED(device->CreateInputLayout(layout, static_cast<UINT>(std::size(layout)), vertexCode->GetBufferPointer(),
+            vertexCode->GetBufferSize(), &next.trafficLayout)) &&
+        Compile("TrafficCardGeometry", "gs_4_0", macros, &cardCode) &&
+        SUCCEEDED(device->CreateGeometryShader(cardCode->GetBufferPointer(), cardCode->GetBufferSize(),
+            &next.trafficCardGeometry)) &&
+        Compile("TrafficLightGeometry", "gs_4_0", macros, &lightCode) &&
+        SUCCEEDED(device->CreateGeometryShader(lightCode->GetBufferPointer(), lightCode->GetBufferSize(),
+            &next.trafficLightGeometry)) &&
+        CreatePixel(device, "TrafficCardPixel", macros, &next.trafficCardPixel) &&
+        CreatePixel(device, "LightPixel", macros, &next.trafficLightPixel) &&
+        SUCCEEDED(device->CreateBuffer(&constants, nullptr, &next.trafficConstants)) &&
+        (next.add || CreateBlend(device, D3D10_BLEND_ONE, D3D10_BLEND_ONE, &next.add)) &&
+        (next.blend || CreateBlend(device, D3D10_BLEND_SRC_ALPHA, D3D10_BLEND_INV_SRC_ALPHA, &next.blend));
+}
+
 /// <summary>The CAS strength to draw: the Sharpening setting, at least 0.35 under TAA to restore its softness.</summary>
 float Sharpening()
 {
@@ -2147,6 +2336,7 @@ bool Initialize(Resources& next, ID3D10Device* device)
         (filters.underwater && !CreatePixel(device, "UnderwaterMain", macros, &next.underwater)) ||
         (filters.distantGrass > 0 && !CreateGrass(next, device, macros)) ||
         (filters.distantLights > 0 && !CreateLights(next, device, macros)) ||
+        (filters.farTraffic && !CreateTraffic(next, device, macros)) ||
         (filters.Atmosphere() && FAILED(device->CreateBuffer(&constants, nullptr, &next.constants))) ||
         FAILED(device->CreateRasterizerState(&raster, &next.raster)) ||
         FAILED(device->CreateSamplerState(&sampler, &next.sampler)) || FAILED(D3D10StateBlockMaskEnableAll(&mask)) ||
@@ -2761,6 +2951,136 @@ void DrawLights(Resources& current, const View& view, ID3D10RenderTargetView* ba
     device->PSSetConstantBuffers(0, 1, buffers);
 }
 
+LivingPanauFarTrafficV1Function trafficSource{};
+ULONGLONG nextTrafficLookup{}, nextTrafficLog{};
+bool loggedTrafficMissing{};
+std::vector<LpFarVehicleV1> trafficCopy;
+
+/// <summary>Returns Living Panau's far traffic list, looking for its export every 5 s until found, or null.</summary>
+const LpFarTrafficV1* FarTrafficList()
+{
+    const ULONGLONG now = GetTickCount64();
+    if (!trafficSource && now >= nextTrafficLookup)
+    {
+        nextTrafficLookup = now + 5000;
+        if (const HMODULE module = GetModuleHandleW(L"LivingPanau.asi"))
+            trafficSource = reinterpret_cast<LivingPanauFarTrafficV1Function>(GetProcAddress(module, "LivingPanauFarTrafficV1"));
+        if (trafficSource)
+            Write("Found Living Panau's far traffic.");
+        else if (!loggedTrafficMissing)
+        {
+            loggedTrafficMissing = true;
+            Write("Far traffic waits for LivingPanau.asi 0.4.6 or later with Far Traffic on.");
+        }
+    }
+    const LpFarTrafficV1* list = trafficSource ? trafficSource() : nullptr;
+    return list && list->version == 1 && list->vehicleSize == sizeof(LpFarVehicleV1) && list->vehicles ? list : nullptr;
+}
+
+/// <summary>Copies the far traffic while Living Panau is not writing it. Keeps the last copy when every try overlaps a
+/// write.</summary>
+void CopyTraffic(const LpFarTrafficV1& list)
+{
+    for (int attempt = 0; attempt < 4; ++attempt)
+    {
+        const std::uint32_t before = list.sequence;
+        if (before & 1)
+        {
+            YieldProcessor();
+            continue;
+        }
+        std::atomic_thread_fence(std::memory_order_acquire);
+        const std::uint32_t count = std::min(list.count, list.capacity);
+        trafficCopy.assign(list.vehicles, list.vehicles + count);
+        std::atomic_thread_fence(std::memory_order_acquire);
+        if (list.sequence == before)
+            return;
+    }
+}
+
+/// <summary>Draws Living Panau's far traffic over the scene, before the fog: paint cards, then lights at night.</summary>
+/// <remarks>Needs the scene copy, the scene depth and the atmosphere constants for this frame.</remarks>
+void DrawTraffic(Resources& current, const View& view, ID3D10RenderTargetView* back, float night)
+{
+    const auto* list = FarTrafficList();
+    if (!list)
+        return;
+    CopyTraffic(*list);
+    const ULONGLONG now = GetTickCount64();
+    if (now >= nextTrafficLog)
+    {
+        nextTrafficLog = now + kGrassLogInterval;
+        unsigned lit = 0;
+        for (const auto& vehicle : trafficCopy)
+            lit += vehicle.lights & LP_FAR_LIGHTS_ON;
+        char line[160];
+        std::snprintf(line, sizeof(line), "Far traffic: %zu vehicles, %u with lights on, range %.0f m, night %.2f.",
+            trafficCopy.size(), lit, list->range, night);
+        Write(line);
+    }
+    if (trafficCopy.empty())
+        return;
+    auto* device = current.device.Get();
+    const UINT count = static_cast<UINT>(trafficCopy.size());
+    if (!current.trafficPoints || current.trafficCapacity < count)
+    {
+        current.trafficPoints.Reset();
+        current.trafficCapacity = std::max<UINT>(count, list->capacity);
+        const D3D10_BUFFER_DESC desc{current.trafficCapacity * static_cast<UINT>(sizeof(LpFarVehicleV1)),
+            D3D10_USAGE_DYNAMIC, D3D10_BIND_VERTEX_BUFFER, D3D10_CPU_ACCESS_WRITE, 0};
+        if (FAILED(device->CreateBuffer(&desc, nullptr, &current.trafficPoints)))
+        {
+            current.trafficCapacity = 0;
+            return;
+        }
+    }
+    void* data{};
+    if (FAILED(current.trafficPoints->Map(D3D10_MAP_WRITE_DISCARD, 0, &data)))
+        return;
+    std::memcpy(data, trafficCopy.data(), count * sizeof(LpFarVehicleV1));
+    current.trafficPoints->Unmap();
+    const TrafficConstants constants{{night, 1.0f, 0.0f, 0.0f}};
+    if (SUCCEEDED(current.trafficConstants->Map(D3D10_MAP_WRITE_DISCARD, 0, &data)))
+    {
+        std::memcpy(data, &constants, sizeof(constants));
+        current.trafficConstants->Unmap();
+    }
+    ID3D10Buffer* const buffers[] = {current.constants.Get(), current.trafficConstants.Get()};
+    device->GSSetConstantBuffers(0, 2, buffers);
+    device->PSSetConstantBuffers(0, 2, buffers);
+    ID3D10ShaderResourceView* const inputs[] = {current.view.Get(), view.depth};
+    device->GSSetShaderResources(0, 2, inputs);
+    device->PSSetShaderResources(0, 2, inputs);
+    const UINT stride = sizeof(LpFarVehicleV1), offset = 0;
+    ID3D10Buffer* const points = current.trafficPoints.Get();
+    device->IASetVertexBuffers(0, 1, &points, &stride, &offset);
+    device->IASetInputLayout(current.trafficLayout.Get());
+    device->IASetPrimitiveTopology(D3D10_PRIMITIVE_TOPOLOGY_POINTLIST);
+    device->VSSetShader(current.trafficVertex.Get());
+    device->OMSetRenderTargets(1, &back, nullptr);
+    device->GSSetShader(current.trafficCardGeometry.Get());
+    device->PSSetShader(current.trafficCardPixel.Get());
+    device->OMSetBlendState(current.blend.Get(), nullptr, ~0u);
+    device->Draw(count, 0);
+    if (night > 0.0f)
+    {
+        device->GSSetShader(current.trafficLightGeometry.Get());
+        device->PSSetShader(current.trafficLightPixel.Get());
+        device->OMSetBlendState(current.add.Get(), nullptr, ~0u);
+        device->Draw(count, 0);
+    }
+    ID3D10ShaderResourceView* const none[2]{};
+    device->GSSetShaderResources(0, 2, none);
+    device->PSSetShaderResources(0, 2, none);
+    ID3D10Buffer* const noBuffer{};
+    device->IASetVertexBuffers(0, 1, &noBuffer, &stride, &offset);
+    device->IASetInputLayout(nullptr);
+    device->GSSetShader(nullptr);
+    device->VSSetShader(current.vertex.Get());
+    device->IASetPrimitiveTopology(D3D10_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+    device->PSSetConstantBuffers(0, 1, buffers);
+}
+
 void DrawAtmosphere(Resources& current, const View& view, ID3D10RenderTargetView* back, ID3D10Texture2D* backTexture,
                     const D3D10_TEXTURE2D_DESC& backDesc)
 {
@@ -2809,6 +3129,14 @@ void DrawAtmosphere(Resources& current, const View& view, ID3D10RenderTargetView
         DrawLights(current, view, back, night);
         CopyBack(current, backTexture, backDesc);
         gpu::End(device, gpu::kLights);
+    }
+    if (current.trafficVertex && view.origin[1] > kSeaLevel)
+    {
+        SetConstants(current, constants);
+        gpu::Begin(device, gpu::kTraffic);
+        DrawTraffic(current, view, back, night);
+        CopyBack(current, backTexture, backDesc);
+        gpu::End(device, gpu::kTraffic);
     }
     if (current.bounce)
     {
@@ -2973,6 +3301,11 @@ void SetLevels(float brightness, float gamma)
 {
     scene::levelBrightness.store(brightness, std::memory_order_relaxed);
     scene::levelGamma.store(gamma, std::memory_order_relaxed);
+}
+
+void SetFarTrafficSource(LivingPanauFarTrafficV1Function source)
+{
+    scene::trafficSource = source;
 }
 
 void SetFrameCallback(void (*callback)())

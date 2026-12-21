@@ -1003,7 +1003,8 @@ int main(int argc, char** argv)
         return 25;
     wild = {};
     wild.distantLights = 3;
-    if (Sanitized(wild).distantLights)
+    wild.farTraffic = 2;
+    if (Sanitized(wild).distantLights || Sanitized(wild).farTraffic)
         return 28;
     if (const int result = SharpenOnWarp())
         return result;

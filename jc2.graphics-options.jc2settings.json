@@ -1325,6 +1325,27 @@
       ]
     },
     {
+      "key": "FarTraffic",
+      "label": "Far Traffic",
+      "default": "0",
+      "group": "Distance",
+      "apply": "restart",
+      "description": "Draws Living Panau's far traffic on the roads past the game's own traffic: small cars in their paint by day, headlights and tail lights at night. Needs Living Panau 0.4.6 or later with its Far Traffic on.",
+      "choices": [
+        {
+          "value": "0",
+          "label": "Off",
+          "chip": "Vanilla",
+          "description": "No far traffic."
+        },
+        {
+          "value": "1",
+          "label": "On",
+          "description": "Draw far traffic."
+        }
+      ]
+    },
+    {
       "key": "Logging",
       "label": "Diagnostic Logging",
       "description": "Record diagnostic information in the mod log.",

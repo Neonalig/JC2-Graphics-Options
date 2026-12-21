@@ -11,6 +11,7 @@ enum Section : int
     kWater,
     kGrass,
     kLights,
+    kTraffic,
     kBounce,
     kSky,
     kShade,

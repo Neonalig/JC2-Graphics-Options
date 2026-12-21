@@ -2142,6 +2142,98 @@ int RenderDistantLights(const char* folder)
     return failures;
 }
 
+LpFarTrafficV1 showcaseTraffic{};
+std::vector<LpFarVehicleV1> showcaseVehicles;
+
+const LpFarTrafficV1* __cdecl ShowcaseTraffic()
+{
+    return &showcaseTraffic;
+}
+
+/// <summary>Far traffic drawn from a list laid out as Living Panau's export: paint cards by day, head and tail lights at
+/// night. Writes each shot without and with the traffic side by side.</summary>
+/// <remarks>Forty vehicles stand on the terrain 300 to 1,470 m ahead of a camera 40 m over grassland, alternate ones
+/// facing the camera. Traffic must change at least 30 pixels in both shots and none nearer than 250 m, and at night
+/// brighten at least 5 pixels mostly red, the tail lights.</remarks>
+int RenderFarTraffic(const char* folder)
+{
+    if (!BakePanau())
+        return 1;
+    int failures = 0;
+    graphics::SetCloudClock(37.0f);
+    const Float3 standing{6088.0f, 0, -8888.0f};
+    const Float3 ahead{-0.924f, 0, 0.383f};
+    const Float3 side{-ahead.z, 0, ahead.x};
+    const Float3 eye{standing.x, PanauHeight(standing.x, standing.z) + 40.0f, standing.z};
+    constexpr std::uint32_t kPaints[] = {0xC0C0C0, 0x202020, 0xA01010, 0x1040A0, 0xF0F0F0};
+    showcaseVehicles.clear();
+    for (std::uint32_t i = 0; i < 40; ++i)
+    {
+        const float along = 300.0f + static_cast<float>(i) * 30.0f;
+        const float lane = (i & 1 ? 3.0f : -3.0f) + 40.0f * std::sin(static_cast<float>(i) * 0.3f);
+        const Float3 at = Float3{eye.x, 0, eye.z} + ahead * along + side * lane;
+        const Float3 toward = i & 1 ? ahead : ahead * -1.0f;
+        LpFarVehicleV1 vehicle{};
+        vehicle.position[0] = at.x;
+        vehicle.position[1] = PanauHeight(at.x, at.z);
+        vehicle.position[2] = at.z;
+        vehicle.forward[0] = toward.x;
+        vehicle.forward[2] = toward.z;
+        vehicle.speed = 15.0f;
+        vehicle.fade = 1.0f;
+        vehicle.colour = kPaints[i % std::size(kPaints)];
+        vehicle.kind = i % 7 == 0 ? LP_FAR_KIND_MOTORBIKE : LP_FAR_KIND_CAR;
+        vehicle.lights = LP_FAR_LIGHTS_ON;
+        vehicle.roadClass = 1;
+        vehicle.id = i;
+        showcaseVehicles.push_back(vehicle);
+    }
+    const auto count = static_cast<std::uint32_t>(showcaseVehicles.size());
+    showcaseTraffic = {1, sizeof(LpFarVehicleV1), 0, count, count, 2000.0f, {eye.x, eye.y, eye.z}, 250.0f,
+        showcaseVehicles.data()};
+    graphics::SetFarTrafficSource(&ShowcaseTraffic);
+    const Float3 look = Float3{eye.x, 0, eye.z} + ahead * 900.0f;
+    const Float3 target{look.x, PanauHeight(look.x, look.z), look.z};
+    for (const char* light : {"night", "midday"})
+    {
+        const auto setting = Panau("traffic", eye, target, light);
+        graphics::SceneFilters chosen{};
+        chosen.fog = 2;
+        auto plain = Prepare(setting);
+        DrawWater(setting, plain, false);
+        const auto before = DrawScene(setting, plain, chosen);
+        chosen.farTraffic = true;
+        auto busy = Prepare(setting);
+        DrawWater(setting, busy, false);
+        const auto after = DrawScene(setting, busy, chosen);
+        if (before.empty() || after.size() != before.size())
+        {
+            ++failures;
+            continue;
+        }
+        const auto depth = Read(plain.linear.texture.Get());
+        size_t changed = 0, close = 0, red = 0;
+        for (size_t i = 0; i < before.size() / 4; ++i)
+        {
+            const float* a = &before[i * 4];
+            const float* b = &after[i * 4];
+            const bool differs = std::fabs(Luma(b) - Luma(a)) > 0.01f * Luma(a) + 0.002f;
+            changed += differs;
+            close += differs && depth[i] < 250.0f;
+            red += differs && b[0] - a[0] > 2.0f * (b[1] - a[1]) && b[0] - a[0] > 0.01f;
+        }
+        std::printf("  %s: far traffic changes %zu pixels, %zu nearer than 250 m, %zu brighter in red.\n", setting.name,
+            changed, close, red);
+        const bool night = !std::strcmp(light, "night");
+        failures += changed >= 30 && close == 0 && (!night || red >= 5) ? 0 : 1;
+        if (folder)
+            WritePair(std::string(folder) + "/traffic-" + light + ".bmp", before, after, kWidth / 3, kHeight / 3);
+    }
+    graphics::SetFarTrafficSource(nullptr);
+    graphics::SetCloudClock(-1.0f);
+    return failures;
+}
+
 /// <summary>Looking up from under the sea with the sea surface drawn, as the game draws it over the scene.</summary>
 /// <remarks>Writes each view with its contrast boosted. No five rows' medians may all be darker than both rows 16 px
 /// beyond them by more than 12% of their mean: a dark band across the view. A view drawn while the game skips its depth pass
@@ -2619,6 +2711,8 @@ int main(int argc, char** argv)
         return RenderDistantGrass(folder) ? 1 : 0;
     if (!std::strcmp(only, "lights"))
         return RenderDistantLights(folder) ? 1 : 0;
+    if (!std::strcmp(only, "traffic"))
+        return RenderFarTraffic(folder) ? 1 : 0;
     if (!std::strcmp(only, "under"))
         return RenderUnderwaterUp(folder) ? 1 : 0;
     if (!std::strcmp(only, "night"))
@@ -2660,6 +2754,7 @@ int main(int argc, char** argv)
     failures += RenderPanau(folder);
     failures += RenderDistantGrass(folder);
     failures += RenderDistantLights(folder);
+    failures += RenderFarTraffic(folder);
     failures += RenderUnderwaterUp(folder);
     failures += RenderNightClouds(folder);
     failures += RenderWetGround(folder);

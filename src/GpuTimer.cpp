@@ -10,7 +10,7 @@ namespace
 {
 using Microsoft::WRL::ComPtr;
 
-constexpr const char* kNames[kSectionCount] = {"game scene", "water", "distant grass", "distant lights", "bounce", "sky", "shade", "clouds",
+constexpr const char* kNames[kSectionCount] = {"game scene", "water", "distant grass", "distant lights", "far traffic", "bounce", "sky", "shade", "clouds",
     "fog", "shafts", "grade", "precipitation", "underwater", "levels", "anti-aliasing", "sharpen"};
 constexpr ULONGLONG kLogInterval = 30000;
 // Frames in flight before their queries are read.

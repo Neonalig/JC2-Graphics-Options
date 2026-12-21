@@ -2,6 +2,7 @@
 
 #include "Device.h"
 #include "World.h"
+#include "../include/LivingPanauFarTraffic.h"
 #include <dxgi.h>
 
 namespace graphics
@@ -29,11 +30,12 @@ struct SceneFilters
     bool levels{};       // Brightness and gamma, set at any time with SetLevels.
     int cloudQuality{2}; // Volumetric cloud detail: 1 Low, 2 Medium, 3 High.
     int distantLights{}; // 0 off, 1 Dim, 2 Bright: the world's lights as glowing points at night.
+    bool farTraffic{};   // Living Panau's far traffic as paint cards by day and lights at night.
 
     bool Atmosphere() const
     {
         return fog > 0 || sunShafts > 0 || clouds > 0 || bounce > 0 || precipitation > 0 || cloudShadows || skyAmbient ||
-            weatherGrade || underwater || distantGrass > 0 || distantLights > 0;
+            weatherGrade || underwater || distantGrass > 0 || distantLights > 0 || farTraffic;
     }
 };
 
@@ -158,6 +160,9 @@ void SetLevels(float brightness, float gamma);
 
 /// <summary>Sets a function the scene filters call once per 3D frame on the render thread, before drawing.</summary>
 void SetFrameCallback(void (*callback)());
+
+/// <summary>Sets the function the far traffic reads its list from, in place of Living Panau's export.</summary>
+void SetFarTrafficSource(LivingPanauFarTrafficV1Function source);
 
 namespace scene
 {
