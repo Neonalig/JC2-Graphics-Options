@@ -1383,7 +1383,7 @@
       "default": "0",
       "group": "Distance",
       "apply": "restart",
-      "description": "Hides the repeating ground texture pattern with noise, varies the ground's colour over large areas out to the horizon, turns the square ground type borders into natural ones and fades ground detail in circles instead of squares around you.",
+      "description": "Hides the repeating ground texture pattern with noise, varies the ground's colour over large areas out to the horizon, turns the square ground type borders into natural ones, stops road cracks repeating every few metres and fades ground detail in circles instead of squares around you.",
       "choices": [
         {
           "value": "0",

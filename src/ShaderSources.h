@@ -1552,5 +1552,255 @@ float4 FarMain(float4 position : SV_Position, float4 v1 : TEXCOORD0, float4 v2 :
 }
 #endif
 )";
+
+// Paved roads, the stock "splineroad" pixel shader, and dirt roads, "dirtroad" in DirtMain. Two road surfaces from an atlas strip blended along the spline,
+// world detail, lane markings, rotated crack stamps from a 2 x 2 atlas placed per cell by a lookup table, sun shadows
+// from three cascades (soft with a blocker search when cb4[3].y is set), sky, sun specular and up to four point lights.
+// ROAD 1 slides the surface strip along the road by two noise-chosen offsets, picks crack stamps by a hash of the cell
+// instead of a table that repeats every eight cells, and fades both towards their average colour with distance.
+// Without ROAD the stock shader compiles.
+constexpr char kRoad[] = R"(
+#ifndef ROAD
+#define ROAD 0
+#endif
+cbuffer Globals : register(b0) { float4 cb0[145]; };
+cbuffer Material : register(b1) { float4 cb1[1]; };
+cbuffer Shadows : register(b4) { float4 cb4[5]; };
+Texture2D t0 : register(t0);
+Texture2D t1 : register(t1);
+Texture2D t2 : register(t2);
+Texture2D t4 : register(t4);
+Texture2D t5 : register(t5);
+Texture2D<uint4> t6 : register(t6);
+Texture2D t11 : register(t11);
+Texture2D t12 : register(t12);
+SamplerState s0 : register(s0);
+SamplerState s1 : register(s1);
+SamplerState s2 : register(s2);
+SamplerState s4 : register(s4);
+SamplerState s5 : register(s5);
+SamplerState s11 : register(s11);
+SamplerComparisonState s12 : register(s12);
+SamplerState s13 : register(s13);
+
+static const float2 kDisk[12] = {
+    float2(asfloat(0x3cf75d9a), asfloat(0x3d9f1173)), float2(asfloat(0xbe190c0b), asfloat(0xbd970bd0)),
+    float2(asfloat(0x3e75cdd5), asfloat(0xbd8f0f9d)), float2(asfloat(0xbe314014), asfloat(0x3e91d9f5)),
+    float2(asfloat(0xbda5d420), asfloat(0xbed14424)), float2(asfloat(0x3ece4e6a), asfloat(0x3e979229)),
+    float2(asfloat(0xbf1476c0), asfloat(0x3d80baa6)), float2(asfloat(0x3ee16356), asfloat(0xbf002b1f)),
+    float2(asfloat(0x3c7a0d78), asfloat(0x3f3ff5d8)), float2(asfloat(0xbf134528), asfloat(0xbf1a5882)),
+    float2(asfloat(0x3f6a22d5), asfloat(0x3d7c58ac)), float2(asfloat(0xbf47f7ad), asfloat(0x3f1fd72c))};
+
+#if ROAD
+float RoadHash(float2 p)
+{
+    p = frac(p * float2(0.1031, 0.1030));
+    p += dot(p, p.yx + 33.33);
+    return frac((p.x + p.y) * p.x);
+}
+
+// Surface colour of both road kinds with each repeat of the strip along the road shifted by its own random phase,
+// cross-fading into the next repeat's phase over the last fifth so no seam shows. Past 25 m the strip fades to a coarse
+// mip, and past 90 m to its average along the road.
+float4 RoadSurface(float4 uv, float blend, float reach)
+{
+    float index = floor(uv.y), part = frac(uv.y);
+    float2 first = float2(0.0, RoadHash(float2(index, 11.9))), second = float2(0.0, RoadHash(float2(index + 1.0, 11.9)));
+    float mix = smoothstep(0.8, 1.0, part);
+    float4 a = lerp(t0.Sample(s0, uv.xy + first), t0.Sample(s0, uv.xy + second), mix);
+    float4 b = lerp(t0.Sample(s0, uv.zw + first), t0.Sample(s0, uv.zw + second), mix);
+    float4 near = lerp(a, b, blend);
+    float4 coarse = lerp(t0.SampleBias(s0, uv.xy + first, 3.0), t0.SampleBias(s0, uv.zw + first, 3.0), blend);
+    return lerp(near, coarse, smoothstep(25.0, 90.0, reach));
+}
+#endif
+
+// Shadow comparisons of four taps around a cascade position.
+float Cascade(float2 at, float depth)
+{
+    float4 taps;
+    taps.x = t12.SampleCmpLevelZero(s12, cb0[12].w * float2(0.75, asfloat(0x3daaaaab)) + at, depth);
+    taps.y = t12.SampleCmpLevelZero(s12, cb0[12].w * float2(-0.25, 0.25) + at, depth);
+    taps.z = t12.SampleCmpLevelZero(s12, cb0[12].w * float2(-0.75, asfloat(0xbdaaaaab)) + at, depth);
+    taps.w = t12.SampleCmpLevelZero(s12, cb0[12].w * float2(0.25, asfloat(0xbdaaaaab)) + at, depth);
+    return dot(taps, 0.25);
+}
+
+// Up to four point lights from the light grid cell at a world position.
+float3 Lamps(float3 world, float3 n)
+{
+    float3 local = world - cb0[7].xyz;
+    uint4 lights = t6.Load(int3(int2(local.xz * cb0[8].x + cb0[8].y), 0));
+    float3 lamps = 0.0;
+    if (lights.x)
+    {
+        float3 toA = cb0[lights.x + 15].xyz - local, toB = cb0[lights.y + 15].xyz - local;
+        float da = dot(toA, toA), db = dot(toB, toB);
+        float fa = saturate(-da * cb0[lights.x + 15].w + 1.0), fb = saturate(-db * cb0[lights.y + 15].w + 1.0);
+        float la = saturate(rsqrt(da) * fa * fa * dot(toA, n)), lb = saturate(rsqrt(db) * fb * fb * dot(toB, n));
+        lamps = la * cb0[lights.x + 80].xyz + lb * cb0[lights.y + 80].xyz;
+        if (lights.z)
+        {
+            float3 toC = cb0[lights.z + 15].xyz - local, toD = cb0[lights.w + 15].xyz - local;
+            float dc = dot(toC, toC), dd = dot(toD, toD);
+            float fc = saturate(-dc * cb0[lights.z + 15].w + 1.0), fd = saturate(-dd * cb0[lights.w + 15].w + 1.0);
+            float lc = saturate(rsqrt(dc) * fc * fc * dot(toC, n)), ld = saturate(rsqrt(dd) * fd * fd * dot(toD, n));
+            lamps = ld * cb0[lights.w + 80].xyz + (lc * cb0[lights.z + 80].xyz + lamps);
+        }
+    }
+    return lamps;
+}
+
+// Sun shadow from three cascades, soft with a blocker search when cb4[3].y is set.
+float SunShadow(float2 v0, float3 v2, float3 v3, float3 v4)
+{
+    float shadow = 1.0;
+    if (asuint(cb4[3].x))
+    {
+        float e0 = max(abs(v2.y * 30.0 - 5.0), abs(v2.x * 10.0 - 5.0));
+        float e1 = max(abs(v3.y * 30.0 - 15.0), abs(v3.x * 10.0 - 5.0));
+        float e2 = max(abs(v4.y * 30.0 - 25.0), abs(v4.x * 10.0 - 5.0));
+        float dither = frac(dot(v0.xy, float2(asfloat(0x3eef965b), asfloat(0xbf342246))));
+        float lit;
+        if (asuint(cb4[3].y))
+        {
+            float angle = dither * asfloat(0x40c90fdb) + asfloat(0xc0490fdb);
+            float2 spin = float2(sin(angle), cos(angle)) * asfloat(0x3c03126f);
+            float into1 = saturate(e0 + asfloat(0xc079999a)), into2 = saturate(e1 - 4.0);
+            spin *= 1.0 - into1;
+            float d0 = saturate(v2.z), d1 = saturate(v3.z), d2 = saturate(v4.z);
+            bool open = t12.Sample(s13, v2.xy).x >= d0;
+            float near = d0 * 70.0;
+            float2 axisU = spin, axisV = spin.yx * float2(-1.0, 1.0);
+            float2 blockers = 0.0;
+            [unroll] for (int i = 0; i < 12; ++i)
+            {
+                float2 at = float2(dot(float3(axisU, v2.x), float3(kDisk[i], 1.0)), dot(float3(axisV, v2.y), float3(kDisk[i], 1.0)));
+                float depth = saturate(-t12.Sample(s13, at).x * 70.0 + near);
+                blockers += float2(depth, 0.0 < depth ? 1.0 : 0.0) + (i == 0 ? float2(0.0, asfloat(0x358637bd)) : 0.0);
+            }
+            float spread = blockers.x / blockers.y + asfloat(0x3cf5c28f);
+            axisU *= spread;
+            axisV *= spread;
+            float sum = open ? asfloat(0x3dcccccd) : 0.0;
+            [unroll] for (int j = 0; j < 12; ++j)
+                sum += t12.SampleCmpLevelZero(s12, float2(dot(float3(axisU, v2.x), float3(kDisk[j], 1.0)),
+                    dot(float3(axisV, v2.y), float3(kDisk[j], 1.0))), d0);
+            float soft = sum * asfloat(0x3da94196);
+            lit = into1 * (Cascade(v3.xy, d1) - soft) + soft;
+            lit = into2 * (Cascade(v4.xy, d2) - lit) + lit;
+        }
+        else
+        {
+            bool in0 = e0 + dither < asfloat(0x409e6666), in1 = e1 + dither < asfloat(0x409e6666);
+            float3 pick = in1 ? v3.zxy : v4.zxy;
+            pick = in0 ? v2.zxy : pick;
+            lit = Cascade(pick.yz, saturate(pick.x));
+        }
+        shadow = saturate(saturate(saturate(e2 - 4.0) + lit) * cb0[9].z + cb0[9].w);
+    }
+    return shadow;
+}
+
+float4 main(float4 v0 : SV_Position, float2 v1 : TEXCOORD0, float3 v2 : TEXCOORD1, float3 v3 : TEXCOORD2,
+            float3 v4 : TEXCOORD3, float4 v5 : TEXCOORD4, float4 v6 : TEXCOORD5, float4 v7 : TEXCOORD6,
+            float4 v8 : TEXCOORD7, float4 v9 : TEXCOORD8) : SV_Target
+{
+#if ROAD
+    float reach = length(cb0[5].xyz - v5.xyz);
+    float4 base = RoadSurface(v7, v6.w, reach);
+#else
+    float4 base = t0.Sample(s0, v7.xy);
+    base = v6.w * (t0.Sample(s0, v7.zw) - base) + base;
+#endif
+    float4 detail = t4.Sample(s4, v8.xy);
+    float4 marking = t5.Sample(s5, (detail.xy * 2.0 - 1.0) * asfloat(0x3b449ba6) + v6.xy);
+    // Crack stamps from the four cells around the point: (u-1, v-1), (u-1, v), (u, v-1), (u, v).
+    float2 cell = floor(v8.zw);
+    float4 cu = cell.xxyy + float4(-1.0, 0.0, -1.0, 0.0);
+    float4 fu = v8.zzww - cell.xxyy + float4(1.0, 0.0, 1.0, 0.0);
+    float4 stampA, stampB, stampC, stampD;
+#if ROAD
+    float2 cellA = float2(cu.x, cu.z), cellB = float2(cu.x, cu.w), cellC = float2(cu.y, cu.z), cellD = float2(cu.y, cu.w);
+    stampA = t1.Sample(s1, float2(RoadHash(cellA), RoadHash(cellA + 41.3)));
+    stampB = t1.Sample(s1, float2(RoadHash(cellB), RoadHash(cellB + 41.3)));
+    stampC = t1.Sample(s1, float2(RoadHash(cellC), RoadHash(cellC + 41.3)));
+    stampD = t1.Sample(s1, float2(RoadHash(cellD), RoadHash(cellD + 41.3)));
+#else
+    stampA = t1.Sample(s1, float2(cu.x, cu.z) * float2(asfloat(0x3f21986e), asfloat(0x3dfc6341)));
+    stampB = t1.Sample(s1, float2(cu.x, cu.w) * float2(asfloat(0x3f21986e), asfloat(0x3dfc6341)));
+    stampC = t1.Sample(s1, float2(cu.y, cu.z) * float2(asfloat(0x3f21986e), asfloat(0x3dfc6341)));
+    stampD = t1.Sample(s1, float2(cu.y, cu.w) * float2(asfloat(0x3f21986e), asfloat(0x3dfc6341)));
+#endif
+    float4 px = float4(stampA.x, stampB.x, stampC.x, stampD.x), py = float4(stampA.y, stampB.y, stampC.y, stampD.y);
+    float4 size = float4(stampA.z, stampB.z, stampC.z, stampD.z), pw = float4(stampA.w, stampB.w, stampC.w, stampD.w);
+    float4 grow = 1.0 / min(max((size * 2.0 - 1.0) * asfloat(0x3e99999a) + 1.0, 0.0), asfloat(0x3f3504f3));
+    float4 su = (fu.xxyy - px) * grow - 0.5;
+    float4 sv = (fu.zwzw - py) * grow - 0.5;
+    float4 turn = sqrt(px * size + pw * py) * asfloat(0x4048f5c3);
+    float4 s = sin(turn), c = cos(turn);
+    float4 ru = (su * c - sv * s) + 0.5;
+    float4 rv = (su * s + sv * c) + 0.5;
+    float4 inside = (ru <= 11.0 ? 1.0 : 0.0) * (rv <= 11.0 ? 1.0 : 0.0) * (ru >= 1.0 ? 1.0 : 0.0) * (rv >= 1.0 ? 1.0 : 0.0);
+    inside *= v6.z != 0.0 ? 1.0 : 0.0;
+#if ROAD
+    inside *= 1.0 - smoothstep(25.0, 90.0, reach) * 0.7;
+#endif
+    ru = (ru + floor(size * 2.0)) * 0.5;
+    rv = (rv + floor(pw * 2.0)) * 0.5;
+    float3 cracks = (1.0 - t2.Sample(s2, float2(ru.x, rv.x)).xyz) * inside.x;
+    cracks = (1.0 - t2.Sample(s2, float2(ru.y, rv.y)).xyz) * inside.y + cracks;
+    cracks = (1.0 - t2.Sample(s2, float2(ru.z, rv.z)).xyz) * inside.z + cracks;
+    cracks = (1.0 - t2.Sample(s2, float2(ru.w, rv.w)).xyz) * inside.w + cracks;
+    float3 crack = 1.0 - cracks;
+    float bright = min(length(crack) * asfloat(0x3f169697), 1.0);
+    float gloss = marking.w * (base.w * bright);
+    float3 tint = base.w * (detail.xyz - 1.0) + 1.0;
+    float3 surface = base.xyz * (gloss * (marking.xyz + 1.0 - tint) + tint);
+    float3 albedo = crack * surface;
+    float shadow = SunShadow(v0.xy, v2, v3, v4);
+    // Lighting.
+    float4 occlusion = t11.Sample(s11, v1.xy);
+    float horizon = max(saturate(cb0[0].z - dot(occlusion.wy, cb0[0].xy)), cb0[10].w);
+    float shade = horizon * shadow;
+    float3 n = normalize(v9.xyz);
+    float3 sky = saturate(n.y * 0.5 + 0.5) * (cb0[10].xyz - cb0[11].xyz) + cb0[11].xyz;
+    float sun = saturate(dot(-cb0[4].xyz, n)) * shade * (occlusion.x * 0.5 + 0.5);
+    float power = (10.0 - gloss * 8.0) - surface.x * crack.x;
+    float3 halfway = normalize(normalize(cb0[5].xyz - v5.xyz) - cb0[4].xyz);
+    float3 shine = exp2(power * log2(saturate(dot(n, halfway)))) * cb0[1].xyz;
+    float strength = detail.x * shade * base.w * bright * cb1[0].x * 0.5;
+    shine *= strength * strength;
+    float3 lamps = Lamps(v5.xyz, n);
+    float3 color = albedo * (cb0[3].xyz * sun + (sky * occlusion.x + lamps)) + shine;
+    color = (color - cb0[13].xyz) * min(exp2(-v9.w), 1.0) + cb0[13].xyz;
+    if (asuint(cb4[3].w) != 0 && base.w * v5.w - cb4[4].x < 0.0)
+        discard;
+    return float4(color, base.w * v5.w);
+}
+
+// Dirt roads, the stock "dirtroad" pixel shader: the two surfaces, shadows, sky, sun and point lights.
+float4 DirtMain(float4 v0 : SV_Position, float3 v1 : TEXCOORD0, float3 v2 : TEXCOORD1, float3 v3 : TEXCOORD2,
+                float3 v4 : TEXCOORD3, float4 v5 : TEXCOORD4, float4 v6 : TEXCOORD5, float4 v7 : TEXCOORD6) : SV_Target
+{
+#if ROAD
+    float4 base = RoadSurface(v7, v1.z, length(cb0[5].xyz - v5.xyz));
+#else
+    float4 base = t0.Sample(s0, v7.xy);
+    base = v1.z * (t0.Sample(s0, v7.zw) - base) + base;
+#endif
+    float shadow = SunShadow(v0.xy, v2, v3, v4);
+    float4 occlusion = t11.Sample(s11, v1.xy);
+    float horizon = max(saturate(cb0[0].z - dot(occlusion.wy, cb0[0].xy)), cb0[10].w);
+    float3 n = normalize(v6.xyz);
+    float3 sky = (saturate(n.y * 0.5 + 0.5) * (cb0[10].xyz - cb0[11].xyz) + cb0[11].xyz) * occlusion.x;
+    float sun = saturate(dot(-cb0[4].xyz, n)) * horizon * shadow * (occlusion.x * 0.5 + 0.5);
+    float3 color = base.xyz * (sun * cb0[3].xyz + sky + Lamps(v5.xyz, n)) - cb0[13].xyz;
+    color = color * min(exp2(-v6.w), 1.0) + cb0[13].xyz;
+    if (asuint(cb4[3].w) != 0 && base.w * v5.w - cb4[4].x < 0.0)
+        discard;
+    return float4(color, base.w * v5.w);
+}
+)";
 }
 }

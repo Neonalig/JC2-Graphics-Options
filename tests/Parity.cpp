@@ -912,6 +912,160 @@ int TerrainZones(std::vector<float> globals, const char* folder)
     return swapped * 5 >= bordering ? 0 : 1;
 }
 
+/// <summary>Shades a 32 x 512 strip of paved road, 16 repeats of a surface texture with one dark crack across it,
+/// lit from above with the camera at the strip's start, stock and with road anti-tiling. Anti-tiling must cut the
+/// correlation between points one repeat apart by a third. Writes both strips side by side to road-repetition.pgm in
+/// the folder given, if any.</summary>
+int RoadRepetition(const char* folder)
+{
+    std::vector<float> globals(145 * 4);
+    for (int i = 0; i < 4; ++i)
+    {
+        globals[3 * 4 + i] = 1.0f;
+        globals[4 * 4 + i] = i == 1 ? -1.0f : 0.0f;
+        globals[10 * 4 + i] = 0.3f;
+        globals[11 * 4 + i] = 0.3f;
+    }
+    globals[0 * 4 + 2] = 1.0f;
+    globals[5 * 4 + 1] = 2.0f;
+    globals[8 * 4 + 1] = -100.0f;
+    std::vector<float> material{0, 0, 0, 0}, shadows(5 * 4);
+    using Texel = std::array<float, 4>;
+    const std::vector<std::pair<UINT, ComPtr<ID3D10ShaderResourceView>>> textures{
+        {0u, FilledTexture([](int x, int y) {
+             const float grain = 0.45f + 0.1f * static_cast<float>((x * 37 + y * 91) % 7) / 7.0f;
+             const float crack = std::abs(y - 20 - (x % 16 < 8 ? x % 8 : 8 - x % 8) / 2) < 2 ? 0.25f : 1.0f;
+             return Texel{grain * crack, grain * crack, grain * crack, 1};
+         })},
+        {4u, ConstantTexture(1, 1, 1)}, {5u, ConstantTexture(0, 0, 0)}, {11u, ConstantTexture(1, 1, 1)},
+        {1u, ConstantTexture(0, 0, 0)}, {2u, ConstantTexture(1, 1, 1)}, {12u, ConstantTexture(1, 1, 1)},
+        {6u, FilledTexture([](int, int) { return Texel{0, 0, 0, 0}; })}};
+    // The game's road sampler wraps.
+    const D3D10_SAMPLER_DESC wrap{D3D10_FILTER_MIN_MAG_MIP_LINEAR, D3D10_TEXTURE_ADDRESS_WRAP, D3D10_TEXTURE_ADDRESS_WRAP,
+        D3D10_TEXTURE_ADDRESS_WRAP, 0, 1, D3D10_COMPARISON_NEVER, {}, 0, D3D10_FLOAT32_MAX};
+    ComPtr<ID3D10SamplerState> sampler;
+    device->CreateSamplerState(&wrap, &sampler);
+    ID3D10SamplerState* samplers[1]{sampler.Get()};
+    device->PSSetSamplers(0, 1, samplers);
+    const std::vector<Attribute> attributes{{"TEXCOORD", 0, {}, {}}, {"TEXCOORD", 1, {}, {}}, {"TEXCOORD", 2, {}, {}},
+        {"TEXCOORD", 3, {}, {}}, {"TEXCOORD", 4, {}, {}}, {"TEXCOORD", 5, {}, {}}, {"TEXCOORD", 6, {}, {}},
+        {"TEXCOORD", 7, {}, {}}, {"TEXCOORD", 8, {}, {}}};
+    constexpr int kWide = 32, kLong = 512;
+    constexpr float kMetres = 6.0f; // One surface repeat.
+    std::vector<std::vector<float>> luma;
+    for (const char* level : {"0", "1"})
+    {
+        const auto road = Compile(graphics::sources::kRoad, "main", "ps_4_0", {{"ROAD", level}});
+        std::vector<float> strip(kWide * kLong);
+        for (int part = 0; part < kWide * kLong / static_cast<int>(kPoints); ++part)
+        {
+            std::vector<float> inputs;
+            for (int i = 0; i < static_cast<int>(kPoints); ++i)
+            {
+                const int index = part * static_cast<int>(kPoints) + i, x = index % kWide, z = index / kWide;
+                const float u = (x + 0.5f) / kWide, v = (z + 0.5f) / kWide;
+                inputs.insert(inputs.end(), {0.5f, 0.5f, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+                    u * 8.0f, 0.0f, v * kMetres, 1.0f, 0.0f, v, 0.0f, 0.0f, u * 0.25f, v, u * 0.25f, v,
+                    u * 4.0f, v * 3.0f, 0.0f, 0.0f, 0.0f, 1.0f, 0.0f, 0.0f});
+            }
+            const auto shaded = Shade(road.Get(), attributes, inputs, {{0, Constants(globals)}, {1, Constants(material)},
+                {4, Constants(shadows)}}, textures);
+            if (shaded.size() != kPoints * 4)
+                return 1;
+            for (int i = 0; i < static_cast<int>(kPoints); ++i)
+                strip[part * kPoints + i] = 0.3f * shaded[i * 4] + 0.6f * shaded[i * 4 + 1] + 0.1f * shaded[i * 4 + 2];
+        }
+        luma.push_back(strip);
+    }
+    samplers[0] = nullptr;
+    device->PSSetSamplers(0, 1, samplers);
+    // Correlation between each point and the point one repeat further along, in the first 30 m.
+    const auto correlation = [&](const std::vector<float>& strip) {
+        double sa = 0, sb = 0, saa = 0, sbb = 0, sab = 0, n = 0;
+        for (int z = 0; z + kWide < static_cast<int>(30.0f / kMetres * kWide); ++z)
+            for (int x = 0; x < kWide; ++x)
+            {
+                const double a = strip[z * kWide + x], b = strip[(z + kWide) * kWide + x];
+                sa += a, sb += b, saa += a * a, sbb += b * b, sab += a * b, n += 1;
+            }
+        const double cov = sab / n - sa / n * sb / n;
+        return cov / std::sqrt((saa / n - sa / n * sa / n) * (sbb / n - sb / n * sb / n) + 1e-12);
+    };
+    const double stock = correlation(luma[0]), detail = correlation(luma[1]);
+    std::printf("  Road repetition: points one road surface repeat apart correlate %.2f stock, %.2f with anti-tiling.\n",
+        stock, detail);
+    if (folder)
+    {
+        std::ofstream image(std::filesystem::path(folder) / "road-repetition.pgm", std::ios::binary);
+        image << "P5 " << kWide * 2 + 4 << " " << kLong << " 255\n";
+        for (int z = 0; z < kLong; ++z)
+            for (int side = 0; side < 2; ++side)
+            {
+                for (int x = 0; x < kWide; ++x)
+                    image.put(static_cast<char>(std::clamp(luma[side][z * kWide + x] * 255.0f, 0.0f, 255.0f)));
+                if (!side)
+                    for (int gap = 0; gap < 4; ++gap)
+                        image.put(static_cast<char>(255));
+            }
+    }
+    return stock > 0.9 && detail < stock * 0.67 ? 0 : 1;
+}
+
+/// <summary>Shades random road points through the stock paved road pixel shader and the translation, with shadows
+/// off, hard and soft, and alpha test on. Road anti-tiling must differ.</summary>
+int RoadParity()
+{
+    int failures = 0;
+    std::vector<float> globals(145 * 4);
+    for (auto& value : globals)
+        value = Uniform(-1.0f, 1.0f);
+    globals[8 * 4] = 0.02f;
+    globals[8 * 4 + 1] = 32.0f;
+    for (int i = 15; i < 80; ++i)
+        globals[i * 4 + 3] = Uniform(0.0001f, 0.01f);
+    // Shadow tap spacing.
+    globals[12 * 4 + 3] = 0.002f;
+    std::vector<float> material{Uniform(0.5f, 2.0f), 0, 0, 0};
+    std::vector<std::pair<UINT, ComPtr<ID3D10ShaderResourceView>>> textures;
+    for (UINT slot : {0u, 1u, 2u, 4u, 5u, 11u, 12u})
+        textures.push_back({slot, RandomTexture(0.0f, 1.0f)});
+    textures.push_back({6u, LightGrid()});
+    const std::vector<Attribute> attributes{{"TEXCOORD", 0, {0, 0, 0, 0}, {1, 1, 0, 0}},
+        {"TEXCOORD", 1, {0, 0, 0, 0}, {1, 1, 1, 0}}, {"TEXCOORD", 2, {0, 0, 0, 0}, {1, 1, 1, 0}},
+        {"TEXCOORD", 3, {0, 0, 0, 0}, {1, 1, 1, 0}}, {"TEXCOORD", 4, {-100, 0, -100, 0}, {100, 50, 100, 1}},
+        {"TEXCOORD", 5, {0, 0, 0, 0}, {1, 40, 1, 1}}, {"TEXCOORD", 6, {0, 0, 0, 0}, {1, 40, 1, 40}},
+        {"TEXCOORD", 7, {-50, -50, 0, 0}, {50, 50, 4, 60}}, {"TEXCOORD", 8, {-1, -1, -1, 0}, {1, 1, 1, 3}}};
+    const std::vector<Attribute> dirt{{"TEXCOORD", 0, {0, 0, 0, 0}, {1, 1, 1, 0}}, {"TEXCOORD", 1, {0, 0, 0, 0}, {1, 1, 1, 0}},
+        {"TEXCOORD", 2, {0, 0, 0, 0}, {1, 1, 1, 0}}, {"TEXCOORD", 3, {0, 0, 0, 0}, {1, 1, 1, 0}},
+        {"TEXCOORD", 4, {-100, 0, -100, 0}, {100, 50, 100, 1}}, {"TEXCOORD", 5, {-1, -1, -1, 0}, {1, 1, 1, 3}},
+        {"TEXCOORD", 6, {0, 0, 0, 0}, {1, 40, 1, 40}}};
+    for (const auto& [entry, checksum, kind] :
+        {std::tuple{"main", "b99e49187446ce5d3a12bd9c263428ee", "Paved road"},
+         std::tuple{"DirtMain", "d72d14486cbfcde60ee8a9ca513e55c6", "Dirt road"}})
+    for (const char* level : {"0", "1"})
+    {
+        const auto stock = Stock(checksum);
+        const auto road = Compile(graphics::sources::kRoad, entry, "ps_4_0", {{"ROAD", level}});
+        const bool tiling = level[0] == '1';
+        for (int mode = 0; mode < 4; ++mode)
+        {
+            // Shadows off, hard, soft; then soft with the alpha test.
+            std::vector<float> shadows(5 * 4);
+            const std::uint32_t on = 1;
+            std::memcpy(&shadows[12], &on, 4 * (mode > 0));
+            std::memcpy(&shadows[13], &on, 4 * (mode > 1));
+            std::memcpy(&shadows[15], &on, 4 * (mode > 2));
+            shadows[16] = 0.4f;
+            const std::string name = std::string(kind) + (tiling ? " anti-tiling against stock" : "") + ", shadows " +
+                (mode == 0 ? "off" : mode == 1 ? "hard" : mode == 2 ? "soft" : "soft and alpha test");
+            const int differ = PixelParity(name.c_str(), stock, road.Get(), entry[0] == 'm' ? attributes : dirt, 1,
+                {{0, Constants(globals)}, {1, Constants(material)}, {4, Constants(shadows)}}, textures);
+            failures += tiling ? (mode == 0 && differ == 0) : differ;
+        }
+    }
+    return failures;
+}
+
 /// <summary>Shades random terrain points through the stock near terrain pixel shader and the translation, then runs
 /// random grid vertices through both vertex shaders. Terrain Detail must differ, which proves the check bites.</summary>
 int TerrainParity(const char* folder)
@@ -1153,6 +1307,8 @@ int main(int argc, char** argv)
     failures += WaterWake(globals, material, waves);
     failures += WaterRain(globals, material, waves);
     failures += TerrainParity(argc > 2 ? argv[2] : nullptr);
+    failures += RoadParity();
+    failures += RoadRepetition(argc > 2 ? argv[2] : nullptr);
     std::printf(failures ? "Parity failed.\n" : "Every translation matches the game's shaders.\n");
     return failures ? 1 : 0;
 }

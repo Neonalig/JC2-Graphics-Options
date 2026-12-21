@@ -13,6 +13,7 @@ enum Section : int
     kLights,
     kTraffic,
     kTerrain,
+    kRoads,
     kBounce,
     kSky,
     kShade,
