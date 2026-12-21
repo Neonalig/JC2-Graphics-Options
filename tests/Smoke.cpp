@@ -144,6 +144,21 @@ int FxaaOnWarp(int quality)
     return 0;
 }
 
+// SMAA turns the same staircase's steps into a ramp and leaves the flat areas alone.
+int SmaaOnWarp()
+{
+    std::vector<std::uint8_t> row, column;
+    const auto stairs = [](int x, int y) { return y * 4 > x + 96 ? 0xFFFFFFFFu : 0xFF000000u; };
+    if (const int result = FilterOnWarp({3, 0.0f}, stairs, row, column))
+        return result;
+    int blended = 0;
+    for (int y = 28; y < 36; ++y)
+        blended += column[y] > 0x10 && column[y] < 0xF0;
+    if (column[4] != 0 || column[60] != 0xFF || blended == 0)
+        return 96;
+    return 0;
+}
+
 /// <summary>A level camera 200 m above the sea at the origin, looking north with a 60 degree vertical view.</summary>
 graphics::View TestView(int width, int height)
 {
@@ -989,6 +1004,8 @@ int main(int argc, char** argv)
     if (const int result = FxaaOnWarp(1))
         return result;
     if (const int result = FxaaOnWarp(2))
+        return result;
+    if (const int result = SmaaOnWarp())
         return result;
     if (const int result = AtmosphereMaths())
         return result;

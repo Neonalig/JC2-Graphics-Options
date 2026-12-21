@@ -1602,6 +1602,57 @@ int RenderLevels(const char* folder)
     return ratio > 1.35 && ratio < 1.55 && lift > 1.05 ? 0 : 1;
 }
 
+/// <summary>Counts hard luma steps between neighbouring pixels, the stair steps anti-aliasing smooths.</summary>
+size_t HardSteps(const std::vector<float>& image)
+{
+    size_t steps = 0;
+    for (UINT y = 0; y + 1 < kHeight; ++y)
+        for (UINT x = 0; x + 1 < kWidth; ++x)
+        {
+            const size_t i = (static_cast<size_t>(y) * kWidth + x) * 4;
+            const float here = Luma(&image[i]);
+            steps += std::fabs(here - Luma(&image[i + 4])) > 0.25f;
+            steps += std::fabs(here - Luma(&image[i + kWidth * 4])) > 0.25f;
+        }
+    return steps;
+}
+
+/// <summary>FXAA High and SMAA both smooth the hill and sky edges of a jungle noon: each leaves fewer hard steps than
+/// no anti-aliasing. Writes the three side by side, at twice the size around the horizon.</summary>
+int RenderAntiAliasing(const char* folder)
+{
+    const auto setting = JungleNoon();
+    const auto draw = [&](int antiAliasing) {
+        graphics::SceneFilters chosen{};
+        chosen.antiAliasing = antiAliasing;
+        auto frame = Prepare(setting);
+        DrawWater(setting, frame, false);
+        return DrawScene(setting, frame, chosen);
+    };
+    const std::vector<float> images[3]{draw(0), draw(2), draw(3)};
+    for (const auto& image : images)
+        if (image.size() != static_cast<size_t>(kWidth) * kHeight * 4)
+            return 1;
+    const size_t off = HardSteps(images[0]), fxaa = HardSteps(images[1]), smaa = HardSteps(images[2]);
+    std::printf("  Hard steps: %zu with no anti-aliasing, %zu with FXAA High, %zu with SMAA.\n", off, fxaa, smaa);
+    if (folder)
+    {
+        // Each panel a third of the width: the centre of the frame, doubled.
+        constexpr UINT panel = kWidth / 3;
+        std::vector<float> zoomed(static_cast<size_t>(kWidth) * kHeight * 4);
+        for (int k = 0; k < 3; ++k)
+            for (UINT y = 0; y < kHeight; ++y)
+                for (UINT x = 0; x < panel; ++x)
+                {
+                    const UINT sx = kWidth / 2 - panel / 4 + x / 2, sy = kHeight / 4 + y / 2;
+                    std::copy_n(&images[k][(static_cast<size_t>(sy) * kWidth + sx) * 4], 4,
+                        &zoomed[(static_cast<size_t>(y) * kWidth + k * panel + x) * 4]);
+                }
+        WriteImage(std::string(folder) + "/anti-aliasing.bmp", zoomed);
+    }
+    return fxaa < off && smaa < off ? 0 : 1;
+}
+
 /// <summary>A lightning flash in the game's sky reaches the fog and clouds on the same frame: the storm is drawn
 /// once, then again with the sky and light three times brighter, keeping the sky history between.</summary>
 int RenderFlash(const char* folder)
@@ -2355,6 +2406,8 @@ int main(int argc, char** argv)
         return RenderNightClouds(folder) ? 1 : 0;
     if (!std::strcmp(only, "wet"))
         return RenderWetGround(folder) ? 1 : 0;
+    if (!std::strcmp(only, "aa"))
+        return RenderAntiAliasing(folder) ? 1 : 0;
     if (!std::strcmp(only, "bright"))
     {
         int dark = 0;
@@ -2378,6 +2431,7 @@ int main(int argc, char** argv)
     for (const auto& setting : {StormHills(), Dusk(), JungleNoon()})
         failures += RenderBrightness(setting, folder);
     failures += RenderLevels(folder);
+    failures += RenderAntiAliasing(folder);
     failures += RenderFlash(folder);
     failures += Turn(RainOnBeach(), folder) + Turn(Sandstorm(), folder);
     failures += RenderPanau(folder);

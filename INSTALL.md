@@ -28,7 +28,7 @@ The mod passes the choices to JC2 as launch options at startup, the same way Ste
 | Anisotropic Filter | `/aniso` |
 | Texture Shimmer Reduction | None. Adds a mip bias to every mipmapped texture sampler |
 | Sharpening | None. Draws a CAS pass over the 3D scene before the HUD |
-| Post Anti-Aliasing | None. Draws FXAA over the 3D scene before the HUD |
+| Post Anti-Aliasing | None. Draws FXAA or SMAA 1x over the 3D scene before the HUD |
 | Height Fog | None. Draws height fog over the 3D scene before the HUD |
 | Sun Shafts | None. Draws sun rays over the 3D scene before the HUD |
 | Volumetric Clouds | None. Draws a cloud layer over the 3D scene before the HUD and hides the flat cloud layers |
@@ -148,3 +148,4 @@ V-Sync, Film Grain, Screen Edge Fade, Ambient Occlusion, HBAO, Geometric Detail,
 62. MSAA: set 4x with FXAA High. Edges of buildings and wires should look as smooth as with the game's 8x, and the water log line should say 4 samples. Off with FXAA High should say 1 sample. Report a crash at load or a black screen with any MSAA choice.
 63. Rain stopping: after a shower ends and the ground dries, the log's "Drawing precipitation" lines should stop rather than report "rain 0.00 ... 1 rain drops" every 30 s.
 64. Enhanced water with reflections (Water 2) at the coast: reflections of cliffs and boats on calm water should look as before. Report reflections that now cut off closer to the camera.
+65. Post Anti-Aliasing: SMAA. Check "Scene filter shaders ready" in the log and no "Scene filters are off". Compare power lines, roof edges, fences and palm leaves with FXAA High: edges as smooth or smoother, ground and road textures sharper. Try it with MSAA Off and 4x. The GPU line's anti-aliasing time is the cost.

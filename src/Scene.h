@@ -8,7 +8,7 @@ namespace graphics
 {
 /// <summary>Post filters drawn over the finished 3D scene.</summary>
 /// <remarks>
-/// Anti-aliasing is 0 for off, 1 for FXAA Low and 2 for FXAA High. Sharpening strength runs from 0 to 1.
+/// Anti-aliasing is 0 for off, 1 for FXAA Low, 2 for FXAA High and 3 for SMAA. Sharpening strength runs from 0 to 1.
 /// Fog is 0 for off, then Light, Medium and Heavy. Sun shafts are 0 for off, then Low, Medium and High. Clouds are 0
 /// for off, then Scattered, Broken and Overcast.
 /// </remarks>

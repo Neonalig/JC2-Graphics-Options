@@ -2,6 +2,7 @@
 #include "GpuTimer.h"
 #include "JC2Display.h"
 #include "Shaders.h"
+#include "SmaaData.h"
 #include "WaterMap.h"
 #include <d3dcompiler.h>
 #include <wrl/client.h>
@@ -13,6 +14,7 @@
 #include <initializer_list>
 #include <iterator>
 #include <new>
+#include <string>
 
 namespace graphics
 {
@@ -1466,6 +1468,101 @@ float4 GrassPixel(GrassFragment input) : SV_Target
 }
 )";
 
+// SMAA 1x after Jimenez et al., "SMAA: Enhanced Subpixel Morphological Antialiasing" (Eurographics 2012), MIT, vendored
+// in third_party/smaa. Luma edges, then blending weights from the area and search textures, then neighbourhood blending.
+constexpr char kSmaaPrefix[] = R"(
+cbuffer SmaaMetrics : register(b3)
+{
+    float4 smaaMetrics;
+};
+#define SMAA_RT_METRICS smaaMetrics
+#define SMAA_HLSL_4
+#define SMAA_PRESET_HIGH
+#define GAMMA_FOR_EDGE_DETECTION 1.0
+float3 PositivePow(float3 base, float power)
+{
+    return pow(max(abs(base), 1e-30), power);
+}
+SamplerState LinearSampler : register(s0);
+SamplerState PointSampler : register(s1);
+)";
+
+constexpr char kSmaaPasses[] = R"(
+Texture2D colorTex : register(t0);
+Texture2D edgesTex : register(t1);
+Texture2D blendTex : register(t2);
+Texture2D areaTex : register(t3);
+Texture2D searchTex : register(t4);
+
+float2 FullScreen(uint id, out float4 position)
+{
+    float2 uv = float2((id << 1) & 2, id & 2);
+    position = float4(uv * float2(2, -2) + float2(-1, 1), 0, 1);
+    return uv;
+}
+
+struct EdgeVertex
+{
+    float4 position : SV_Position;
+    float2 texcoord : TEXCOORD0;
+    float4 offset[3] : TEXCOORD1;
+};
+
+EdgeVertex SmaaEdgeVertex(uint id : SV_VertexID)
+{
+    EdgeVertex output;
+    output.texcoord = FullScreen(id, output.position);
+    SMAAEdgeDetectionVS(output.texcoord, output.offset);
+    return output;
+}
+
+float2 SmaaEdgePixel(EdgeVertex input) : SV_Target
+{
+    return SMAALumaEdgeDetectionPS(input.texcoord, input.offset, colorTex);
+}
+
+struct WeightVertex
+{
+    float4 position : SV_Position;
+    float2 texcoord : TEXCOORD0;
+    float2 pixcoord : TEXCOORD1;
+    float4 offset[3] : TEXCOORD2;
+};
+
+WeightVertex SmaaWeightVertex(uint id : SV_VertexID)
+{
+    WeightVertex output;
+    output.texcoord = FullScreen(id, output.position);
+    SMAABlendingWeightCalculationVS(output.texcoord, output.pixcoord, output.offset);
+    return output;
+}
+
+float4 SmaaWeightPixel(WeightVertex input) : SV_Target
+{
+    return SMAABlendingWeightCalculationPS(input.texcoord, input.pixcoord, input.offset, edgesTex, areaTex, searchTex, 0);
+}
+
+struct BlendVertex
+{
+    float4 position : SV_Position;
+    float2 texcoord : TEXCOORD0;
+    float4 offset : TEXCOORD1;
+};
+
+BlendVertex SmaaBlendVertex(uint id : SV_VertexID)
+{
+    BlendVertex output;
+    output.texcoord = FullScreen(id, output.position);
+    SMAANeighborhoodBlendingVS(output.texcoord, output.offset);
+    return output;
+}
+
+float4 SmaaBlendPixel(BlendVertex input) : SV_Target
+{
+    return SMAANeighborhoodBlendingPS(input.texcoord, input.offset, colorTex, blendTex);
+}
+)";
+
 struct Target
 {
     ComPtr<ID3D10Texture2D> texture;
@@ -1498,6 +1595,13 @@ struct Resources
     unsigned coverIndex{};
     float coverCentre[2]{};
     bool coverStarted{};
+    // SMAA: edge, weight and blend passes, the area and search lookup textures, the point sampler and the metrics.
+    ComPtr<ID3D10VertexShader> smaaEdgeVertex, smaaWeightVertex, smaaBlendVertex;
+    ComPtr<ID3D10PixelShader> smaaEdge, smaaWeight, smaaBlend;
+    ComPtr<ID3D10ShaderResourceView> smaaArea, smaaSearch;
+    ComPtr<ID3D10SamplerState> pointSampler;
+    ComPtr<ID3D10Buffer> smaaMetrics;
+    Target smaaEdges, smaaWeights;
     ComPtr<ID3D10RasterizerState> raster;
     ComPtr<ID3D10SamplerState> sampler;
     ComPtr<ID3D10BlendState> blend, add, over, multiply;
@@ -1564,6 +1668,66 @@ bool CreatePixel(ID3D10Device* device, const char* entry, const D3D_SHADER_MACRO
     ComPtr<ID3DBlob> code;
     return Compile(entry, "ps_4_0", macros, &code) &&
         SUCCEEDED(device->CreatePixelShader(code->GetBufferPointer(), code->GetBufferSize(), shader));
+}
+
+/// <summary>Creates an immutable single-mip texture and its view from tightly packed rows.</summary>
+bool CreateLookup(ID3D10Device* device, UINT width, UINT height, DXGI_FORMAT format, UINT pixelBytes, const void* data,
+                  ID3D10ShaderResourceView** view)
+{
+    D3D10_TEXTURE2D_DESC desc{};
+    desc.Width = width;
+    desc.Height = height;
+    desc.MipLevels = desc.ArraySize = 1;
+    desc.Format = format;
+    desc.SampleDesc.Count = 1;
+    desc.Usage = D3D10_USAGE_IMMUTABLE;
+    desc.BindFlags = D3D10_BIND_SHADER_RESOURCE;
+    const D3D10_SUBRESOURCE_DATA initial{data, width * pixelBytes, 0};
+    ComPtr<ID3D10Texture2D> texture;
+    return SUCCEEDED(device->CreateTexture2D(&desc, &initial, &texture)) &&
+        SUCCEEDED(device->CreateShaderResourceView(texture.Get(), nullptr, view));
+}
+
+bool CreateSmaa(Resources& next, ID3D10Device* device)
+{
+    std::string source = kSmaaPrefix;
+    source.append(reinterpret_cast<const char*>(kSmaaSource), sizeof(kSmaaSource));
+    source += kSmaaPasses;
+    const auto compile = [&](const char* entry, const char* profile, ComPtr<ID3DBlob>& code) {
+        ComPtr<ID3DBlob> errors;
+        const auto result = D3DCompile(source.data(), source.size(), "SMAA", nullptr, nullptr, entry, profile,
+            D3DCOMPILE_OPTIMIZATION_LEVEL3, 0, &code, &errors);
+        if (FAILED(result) && errors)
+            Write(static_cast<const char*>(errors->GetBufferPointer()));
+        return SUCCEEDED(result);
+    };
+    const auto vertex = [&](const char* entry, ID3D10VertexShader** shader) {
+        ComPtr<ID3DBlob> code;
+        return compile(entry, "vs_4_0", code) &&
+            SUCCEEDED(device->CreateVertexShader(code->GetBufferPointer(), code->GetBufferSize(), shader));
+    };
+    const auto pixel = [&](const char* entry, ID3D10PixelShader** shader) {
+        ComPtr<ID3DBlob> code;
+        return compile(entry, "ps_4_0", code) &&
+            SUCCEEDED(device->CreatePixelShader(code->GetBufferPointer(), code->GetBufferSize(), shader));
+    };
+    D3D10_SAMPLER_DESC point{};
+    point.Filter = D3D10_FILTER_MIN_MAG_MIP_POINT;
+    point.AddressU = point.AddressV = point.AddressW = D3D10_TEXTURE_ADDRESS_CLAMP;
+    point.ComparisonFunc = D3D10_COMPARISON_NEVER;
+    point.MaxLOD = D3D10_FLOAT32_MAX;
+    D3D10_BUFFER_DESC metrics{};
+    metrics.ByteWidth = 16;
+    metrics.Usage = D3D10_USAGE_DYNAMIC;
+    metrics.BindFlags = D3D10_BIND_CONSTANT_BUFFER;
+    metrics.CPUAccessFlags = D3D10_CPU_ACCESS_WRITE;
+    return vertex("SmaaEdgeVertex", &next.smaaEdgeVertex) && vertex("SmaaWeightVertex", &next.smaaWeightVertex) &&
+        vertex("SmaaBlendVertex", &next.smaaBlendVertex) && pixel("SmaaEdgePixel", &next.smaaEdge) &&
+        pixel("SmaaWeightPixel", &next.smaaWeight) && pixel("SmaaBlendPixel", &next.smaaBlend) &&
+        CreateLookup(device, kSmaaAreaWidth, kSmaaAreaHeight, DXGI_FORMAT_R8G8_UNORM, 2, kSmaaArea, &next.smaaArea) &&
+        CreateLookup(device, kSmaaSearchWidth, kSmaaSearchHeight, DXGI_FORMAT_R8_UNORM, 1, kSmaaSearch, &next.smaaSearch) &&
+        SUCCEEDED(device->CreateSamplerState(&point, &next.pointSampler)) &&
+        SUCCEEDED(device->CreateBuffer(&metrics, nullptr, &next.smaaMetrics));
 }
 
 bool CreateTarget(ID3D10Device* device, UINT width, UINT height, DXGI_FORMAT format, bool mips, Target& target)
@@ -1686,7 +1850,8 @@ bool Initialize(Resources& next, ID3D10Device* device)
     particleConstants.ByteWidth = sizeof(PrecipitationConstants);
     if (!Compile("VertexMain", "vs_4_0", macros, &vertexCode) ||
         FAILED(device->CreateVertexShader(vertexCode->GetBufferPointer(), vertexCode->GetBufferSize(), &next.vertex)) ||
-        (filters.antiAliasing > 0 && !CreatePixel(device, "FxaaMain", macros, &next.fxaa)) ||
+        ((filters.antiAliasing == 1 || filters.antiAliasing == 2) && !CreatePixel(device, "FxaaMain", macros, &next.fxaa)) ||
+        (filters.antiAliasing == 3 && !CreateSmaa(next, device)) ||
         (filters.sharpening > 0.0f && !CreatePixel(device, "SharpenMain", macros, &next.sharpen)) ||
         (filters.levels && (!CreatePixel(device, "LevelsMain", macros, &next.levels) ||
             FAILED(device->CreateBuffer(&levelConstants, nullptr, &next.levelConstants)))) ||
@@ -1762,6 +1927,7 @@ bool PrepareCopy(Resources& current, const D3D10_TEXTURE2D_DESC& back)
         target = {};
     current.clouds = {};
     current.bounceLight = {};
+    current.smaaEdges = current.smaaWeights = {};
     desc = {};
     desc.Width = back.Width;
     desc.Height = back.Height;
@@ -1785,7 +1951,11 @@ bool PrepareCopy(Resources& current, const D3D10_TEXTURE2D_DESC& back)
                               std::max(back.Height / CloudDivisor(), 1u),
                               DXGI_FORMAT_R16G16B16A16_FLOAT, false, current.clouds)) ||
         (current.bounce && !CreateTarget(current.device.Get(), std::max(back.Width / 4, 1u), std::max(back.Height / 4, 1u),
-                               DXGI_FORMAT_R16G16B16A16_FLOAT, true, current.bounceLight)))
+                               DXGI_FORMAT_R16G16B16A16_FLOAT, true, current.bounceLight)) ||
+        (current.smaaEdge && (!CreateTarget(current.device.Get(), back.Width, back.Height, DXGI_FORMAT_R8G8_UNORM, false,
+                                  current.smaaEdges) ||
+                              !CreateTarget(current.device.Get(), back.Width, back.Height, DXGI_FORMAT_R8G8B8A8_UNORM, false,
+                                  current.smaaWeights))))
     {
         current.copy.Reset();
         current.view.Reset();
@@ -2711,6 +2881,42 @@ AtmosphereConstants MakeAtmosphere(const View& view, const SceneFilters& filters
     return constants;
 }
 
+namespace scene
+{
+/// <summary>Draws SMAA 1x over the back buffer: edges and blending weights into their targets, then the blend into
+/// target.</summary>
+void DrawSmaa(Resources& current, ID3D10RenderTargetView* target, ID3D10Texture2D* back, const D3D10_TEXTURE2D_DESC& backDesc)
+{
+    auto* device = current.device.Get();
+    CopyBack(current, back, backDesc);
+    const float width = static_cast<float>(backDesc.Width), height = static_cast<float>(backDesc.Height);
+    const float metrics[4]{1.0f / width, 1.0f / height, width, height};
+    void* data{};
+    if (SUCCEEDED(current.smaaMetrics->Map(D3D10_MAP_WRITE_DISCARD, 0, &data)))
+    {
+        std::memcpy(data, metrics, sizeof(metrics));
+        current.smaaMetrics->Unmap();
+    }
+    ID3D10Buffer* const buffer = current.smaaMetrics.Get();
+    device->VSSetConstantBuffers(3, 1, &buffer);
+    device->PSSetConstantBuffers(3, 1, &buffer);
+    ID3D10SamplerState* const linearAndPoint[2]{current.sampler.Get(), current.pointSampler.Get()};
+    device->PSSetSamplers(0, 2, linearAndPoint);
+    const float clear[4]{};
+    device->ClearRenderTargetView(current.smaaEdges.target.Get(), clear);
+    device->VSSetShader(current.smaaEdgeVertex.Get());
+    Pass(device, current.smaaEdge.Get(), current.smaaEdges.target.Get(), backDesc.Width, backDesc.Height, nullptr,
+        {current.view.Get()});
+    device->VSSetShader(current.smaaWeightVertex.Get());
+    Pass(device, current.smaaWeight.Get(), current.smaaWeights.target.Get(), backDesc.Width, backDesc.Height, nullptr,
+        {nullptr, current.smaaEdges.view.Get(), nullptr, current.smaaArea.Get(), current.smaaSearch.Get()});
+    device->VSSetShader(current.smaaBlendVertex.Get());
+    Pass(device, current.smaaBlend.Get(), target, backDesc.Width, backDesc.Height, nullptr,
+        {current.view.Get(), nullptr, current.smaaWeights.view.Get()});
+    device->VSSetShader(current.vertex.Get());
+}
+}
+
 bool scene::Draw(ID3D10Device* device, ID3D10Texture2D* back, const View* view)
 {
     if (failed)
@@ -2781,6 +2987,12 @@ bool scene::Draw(ID3D10Device* device, ID3D10Texture2D* back, const View* view)
     {
         gpu::Begin(device, gpu::kAntiAliasing);
         Apply(current, current.fxaa.Get(), back, backDesc);
+        gpu::End(device, gpu::kAntiAliasing);
+    }
+    if (current.smaaEdge)
+    {
+        gpu::Begin(device, gpu::kAntiAliasing);
+        DrawSmaa(current, rtv, back, backDesc);
         gpu::End(device, gpu::kAntiAliasing);
     }
     if (current.sharpen)

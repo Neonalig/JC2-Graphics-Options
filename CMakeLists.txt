@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.22)
-project(GraphicsOptions VERSION 0.14.16 LANGUAGES CXX)
+project(GraphicsOptions VERSION 0.14.17 LANGUAGES CXX)
 if(NOT MSVC OR NOT CMAKE_SIZEOF_VOID_P EQUAL 4)
     message(FATAL_ERROR "Build with MSVC for Win32.")
 endif()
@@ -9,6 +9,19 @@ set(CMAKE_CXX_STANDARD 17)
 add_compile_options(/W4 /WX /permissive-)
 add_compile_definitions(WIN32_LEAN_AND_MEAN NOMINMAX MOD_VERSION="${PROJECT_VERSION}")
 add_library(${PROJECT_NAME} MODULE src/Plugin.cpp src/Device.cpp src/Scene.cpp src/World.cpp src/Wake.cpp src/Ocean.cpp src/Shaders.cpp src/WaterMap.cpp src/WaterTextures.cpp src/GpuTimer.cpp)
+find_package(Python3 3.10 REQUIRED COMPONENTS Interpreter)
+# SMAA shader source and lookup textures, vendored in third_party/smaa.
+set(smaa_header "${CMAKE_BINARY_DIR}/generated/SmaaData.h")
+add_custom_command(OUTPUT "${smaa_header}"
+    COMMAND "${Python3_EXECUTABLE}" -B "${CMAKE_CURRENT_SOURCE_DIR}/tools/Build-SmaaHeader.py"
+        "${CMAKE_CURRENT_SOURCE_DIR}/third_party/smaa" "${smaa_header}"
+    DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/tools/Build-SmaaHeader.py" "${CMAKE_CURRENT_SOURCE_DIR}/third_party/smaa/SMAA.hlsl"
+        "${CMAKE_CURRENT_SOURCE_DIR}/third_party/smaa/AreaTex.tga" "${CMAKE_CURRENT_SOURCE_DIR}/third_party/smaa/SearchTex.tga"
+    COMMENT "Generating the SMAA header")
+add_custom_target(SmaaHeader DEPENDS "${smaa_header}")
+include_directories("${CMAKE_BINARY_DIR}/generated")
+add_dependencies(${PROJECT_NAME} SmaaHeader)
+target_include_directories(${PROJECT_NAME} PRIVATE "${CMAKE_BINARY_DIR}/generated")
 include("${JC2_COMPOSITION_SDK}/JC2Logging.cmake")
 set_target_properties(${PROJECT_NAME} PROPERTIES SUFFIX ".asi")
 target_link_libraries(${PROJECT_NAME} PRIVATE d3d10 d3dcompiler delayimp)
@@ -19,7 +32,6 @@ include("${JC2_COMPOSITION_SDK}/JC2Settings.cmake")
 jc2_install_settings("${CMAKE_CURRENT_SOURCE_DIR}/jc2.graphics-options.jc2settings.json")
 install(FILES LICENSE DESTINATION . RENAME ${PROJECT_NAME}-License.txt)
 # Texture Mips ships as asset deltas against the installed game, so staging reads the retail archives.
-find_package(Python3 3.10 REQUIRED COMPONENTS Interpreter)
 set(JC2_GAME_PATH "" CACHE PATH "Just Cause 2 folder for the texture mip deltas. Empty finds it through Steam.")
 # The Base water texture pack, generated from fixed seeds.
 install(CODE "execute_process(COMMAND \"${Python3_EXECUTABLE}\" -B \"${CMAKE_CURRENT_SOURCE_DIR}/textures/Build-WaterTextures.py\"
@@ -32,6 +44,7 @@ if(BUILD_TESTING)
     add_executable(Smoke tests/Smoke.cpp)
     target_include_directories(Smoke PRIVATE "${JC2_COMPOSITION_SDK}")
     target_link_libraries(Smoke PRIVATE d3d10 d3d10_1 d3dcompiler)
+    add_dependencies(Smoke SmaaHeader)
     add_test(NAME Smoke COMMAND Smoke)
     # The Base water texture pack, generated from fixed seeds.
     set(water_base "${CMAKE_BINARY_DIR}/WaterTextures/Base")
@@ -56,6 +69,7 @@ if(BUILD_TESTING)
     target_compile_definitions(Showcase PRIVATE WATER_TEXTURES_BASE=L"${water_base}" JC2_GAME=L"${parity_game}")
     target_include_directories(Showcase PRIVATE "${JC2_COMPOSITION_SDK}")
     target_link_libraries(Showcase PRIVATE d3d10 d3d10_1 d3dcompiler)
+    add_dependencies(Showcase SmaaHeader)
     add_test(NAME Showcase COMMAND Showcase)
     add_test(NAME TextureMips COMMAND Python3::Interpreter -B "${CMAKE_CURRENT_SOURCE_DIR}/tools/Build-TextureMips.py" --self-test)
     add_executable(Parity tests/Parity.cpp)
@@ -63,5 +77,6 @@ if(BUILD_TESTING)
     target_include_directories(Parity PRIVATE "${JC2_COMPOSITION_SDK}")
     target_compile_definitions(Parity PRIVATE WATER_TEXTURES_BASE=L"${water_base}")
     target_link_libraries(Parity PRIVATE d3d10 d3d10_1 d3dcompiler)
+    add_dependencies(Parity SmaaHeader)
     add_test(NAME Parity COMMAND Parity "${parity_game}/DX10_Shaders_F.shader_bundle")
 endif()

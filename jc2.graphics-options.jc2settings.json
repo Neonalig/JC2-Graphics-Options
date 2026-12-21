@@ -888,7 +888,7 @@
       "default": "0",
       "group": "Textures",
       "apply": "restart",
-      "description": "FXAA over the 3D scene, drawn before the HUD so text stays crisp. Smooths the edges MSAA misses, such as foliage and fences.",
+      "description": "FXAA or SMAA over the 3D scene, drawn before the HUD so text stays crisp. Smooths the edges MSAA misses, such as foliage and fences. Works with any MSAA setting.",
       "choices": [
         {
           "value": "0",
@@ -906,6 +906,11 @@
           "label": "FXAA High",
           "chip": "Recommended",
           "description": "Longer edge search and more subpixel smoothing. Smoother edges, slightly softer textures."
+        },
+        {
+          "value": "3",
+          "label": "SMAA",
+          "description": "Finds edge shapes and blends along them. Sharper textures than FXAA, slightly higher cost."
         }
       ]
     },
