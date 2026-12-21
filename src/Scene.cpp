@@ -3950,7 +3950,9 @@ void __cdecl BeforeHud(ID3D10Device* device, ID3D10Texture2D* sceneImage)
 
 using ProjectionFn = void(__thiscall*)(float* matrix, float fieldOfView, float aspect, float nearPlane, float farPlane);
 ProjectionFn buildProjection{};
-unsigned jitterIndex{};
+std::atomic<unsigned> jitterIndex{};
+using MatrixMultiplyFn = void(__cdecl*)(const float*, const float*, float*);
+MatrixMultiplyFn multiplyShadowMatrix{};
 
 float Halton(unsigned index, unsigned base)
 {
@@ -3972,10 +3974,58 @@ void __fastcall JitteredProjection(float* matrix, void*, float fieldOfView, floa
     const UINT width = renderWidth.load(std::memory_order_relaxed), height = renderHeight.load(std::memory_order_relaxed);
     if (!width || !height)
         return;
-    const unsigned index = jitterIndex++ % 8 + 1;
+    const unsigned index = jitterIndex.fetch_add(1, std::memory_order_relaxed) % 8 + 1;
     // Row-vector clip x gains z * P[8] over w = -z, so the image moves by -P[8] in NDC; NDC y runs up.
     matrix[8] = -2.0f * (Halton(index, 2) - 0.5f) / static_cast<float>(width);
     matrix[9] = 2.0f * (Halton(index, 3) - 0.5f) / static_cast<float>(height);
+}
+
+void JitterShadowSnap(float* snap, unsigned index, unsigned resolution)
+{
+    const float scale = 2.0f / resolution;
+    snap[12] += (Halton(index, 2) - 0.5f) * scale;
+    snap[13] += (Halton(index, 3) - 0.5f) * scale;
+}
+
+// The same snapped matrix feeds both the shadow draw and its projection into the atlas. TAA averages different
+// subtexel samples of thin casters across frames, so edges need not live on the very same texel boundary every frame.
+void __cdecl JitteredShadowProjection(const float* viewProjection, const float* snapTranslation, float* result)
+{
+    const auto resolution = ShadowMapResolution();
+    const auto phase = jitterIndex.load(std::memory_order_relaxed);
+    if (!temporalResolving.load(std::memory_order_relaxed) || !resolution || !phase)
+        return multiplyShadowMatrix(viewProjection, snapTranslation, result);
+    float snap[16];
+    std::memcpy(snap, snapTranslation, sizeof(snap));
+    JitterShadowSnap(snap, (phase - 1) % 8 + 1, resolution);
+    multiplyShadowMatrix(viewProjection, snap, result);
+    static std::atomic<bool> logged{};
+    if (!logged.load(std::memory_order_relaxed) && !logged.exchange(true, std::memory_order_relaxed))
+    {
+        char line[120];
+        std::snprintf(line, sizeof(line), "Jittering the sun shadow cascades at %u texels per side for TAA.", resolution);
+        Write(line);
+    }
+}
+
+bool HookShadowProjection()
+{
+    auto* call = gameImage + kShadowSnapCall;
+    LONG relative{};
+    std::memcpy(&relative, call + 1, sizeof(relative));
+    if (*call != 0xE8 || call + 5 + relative != gameImage + kShadowMatrixMultiply)
+        return false;
+    multiplyShadowMatrix = reinterpret_cast<MatrixMultiplyFn>(gameImage + kShadowMatrixMultiply);
+    DWORD previous{};
+    if (!VirtualProtect(call, 5, PAGE_EXECUTE_READWRITE, &previous))
+        return false;
+    relative = static_cast<LONG>(reinterpret_cast<BYTE*>(&JitteredShadowProjection) - (call + 5));
+    std::memcpy(call + 1, &relative, sizeof(relative));
+    DWORD unused{};
+    VirtualProtect(call, 5, previous, &unused);
+    FlushInstructionCache(GetCurrentProcess(), call, 5);
+    Write("Hooked the shadow projection for TAA jitter.");
+    return true;
 }
 
 bool HookProjection()
@@ -4029,6 +4079,8 @@ bool InstallSceneFilters(BYTE* image, const SceneFilters& options, LogLine logLi
     scene::Write("Subscribed to the HUD pass.");
     if (options.antiAliasing == 4 && !scene::HookProjection())
         return false;
+    if (options.antiAliasing == 4 && !scene::HookShadowProjection())
+        scene::Write("Could not hook the shadow projection for TAA jitter.");
     return scene::HookSlot(kEngineScenePasses, reinterpret_cast<void*>(&scene::ScenePasses), scene::scenePasses,
         "the scene passes");
 }

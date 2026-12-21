@@ -58,6 +58,8 @@ EXPECTED = {
     "kEngineScenePasses": text_slot,
     "kProjectionCall": None,  # Checked with kProjectionBuilder below.
     "kProjectionBuilder": lambda rva: section_of(rva) == ".text",
+    "kShadowSnapCall": None,  # Checked with kShadowMatrixMultiply below.
+    "kShadowMatrixMultiply": code("538bdc83ec0883e4f0"),
     "kCameraWorld": data(),
     "kGameWorld": data(),
     "kPlayerManager": data(),
@@ -74,6 +76,7 @@ EXPECTED = {
 
 sites = {name: int(value, 16) for name, value in re.findall(r"\b(k\w+) = (0x[0-9A-Fa-f]+)", HEADER.read_text())}
 EXPECTED["kProjectionCall"] = call_to(sites["kProjectionBuilder"])
+EXPECTED["kShadowSnapCall"] = call_to(sites["kShadowMatrixMultiply"])
 EXPECTED["kLodSelectCall"] = EXPECTED["kLodSelectOtherCall"] = call_to(sites["kLodSelect"])
 failures = [name for name in sites if name not in EXPECTED or not EXPECTED[name](sites[name])]
 failures += [f"{name} (not in GameSites.h)" for name in EXPECTED if name not in sites]

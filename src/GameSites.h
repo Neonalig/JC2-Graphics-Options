@@ -35,6 +35,10 @@ inline constexpr DWORD kEngineScenePasses = 0xB22BB0;
 // far; ret 0x10), which writes the camera's row-vector projection at camera+0x2A4.
 inline constexpr DWORD kProjectionCall = 0x5678E4, kProjectionBuilder = 0xD0870;
 
+// Cascade setup multiplies the shadow view-projection by a translation snapping it to the shadow texel grid.
+// The cdecl matrix multiply takes (viewProjection, snapTranslation, result).
+inline constexpr DWORD kShadowSnapCall = 0x56C4D4, kShadowMatrixMultiply = 0x91E50;
+
 // The camera manager pointer. Its current camera getter (0x942830) returns the override camera at +0xC when set, else
 // the active camera at +0x10.
 inline constexpr DWORD kCameraWorld = 0xD919F4;

@@ -985,6 +985,30 @@ float SingleDepthMain(float4 position : SV_Position) : SV_Target { return 7.0; }
     if (casters.draws[0] != 4 || casters.draws[1] != 4 || casters.draws[2] != 3 || casters.stillChanges[0] ||
         casters.stillChanges[1] || casters.stillChanges[2] != 1 || casters.stillChangedFrames[2] != 1)
         return 117;
+    if (graphics::ShadowMapResolution() != 16)
+        return 118;
+    using namespace graphics::scene;
+    // The game multiply reads the snap translation; the wrapper must keep the original intact.
+    multiplyShadowMatrix = [](const float*, const float* snap, float* result) { std::memcpy(result, snap, 16 * sizeof(float)); };
+    const float matrix[16]{1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0.1f, 0.2f, 0, 1};
+    float result[16]{};
+    temporalResolving = false;
+    jitterIndex = 1;
+    JitteredShadowProjection(matrix, matrix, result);
+    if (std::memcmp(result, matrix, sizeof(result)))
+        return 119;
+    temporalResolving = true;
+    for (unsigned phase = 1; phase <= 8; ++phase)
+    {
+        jitterIndex = phase;
+        JitteredShadowProjection(matrix, matrix, result);
+        const float x = std::fabs(result[12] - matrix[12]), y = std::fabs(result[13] - matrix[13]);
+        if (!(x <= 1.0f / 16.0f && y <= 1.0f / 16.0f && y > 0) ||
+            std::memcmp(result, matrix, 12 * sizeof(float)) || result[14] != matrix[14] || result[15] != matrix[15])
+            return 121;
+    }
+    temporalResolving = false;
+    jitterIndex = 0;
     return 0;
 }
 

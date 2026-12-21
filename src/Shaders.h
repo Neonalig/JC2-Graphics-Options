@@ -54,6 +54,9 @@ ID3D10ShaderResourceView* SceneDepth();
 /// frame.</remarks>
 unsigned SceneDepthDraws();
 
+/// <summary>Width of one sun shadow cascade, or zero until its atlas is seen.</summary>
+unsigned ShadowMapResolution();
+
 /// <summary>Closes the shadow caster count for a 3D frame and logs the per-cascade totals every minute.</summary>
 /// <remarks>Render thread only, once per 3D frame after the shadow passes. Compares each cascade's caster draws with
 /// that cascade's last drawn frame. cameraStill marks frames where the camera held its position and direction, so a

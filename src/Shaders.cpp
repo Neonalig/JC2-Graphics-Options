@@ -11,6 +11,7 @@
 #include <d3dcompiler.h>
 #include <wrl/client.h>
 #include <algorithm>
+#include <atomic>
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
@@ -231,6 +232,7 @@ struct ShadowCasters
     unsigned long long colourDraws{}, depthOnlyDraws{};
     ULONGLONG nextLog{};
 } shadowCasters;
+std::atomic<UINT> shadowResolution{};
 
 // The sun shadow atlas is a depth-only target three cascades tall.
 void WatchShadowAtlas(UINT count, ID3D10RenderTargetView* const* targets, ID3D10DepthStencilView* depth)
@@ -255,6 +257,8 @@ void WatchShadowAtlas(UINT count, ID3D10RenderTargetView* const* targets, ID3D10
         }
     }
     casters.atlasHeight = casters.lastHeight;
+    if (casters.atlasHeight)
+        shadowResolution.store(casters.atlasHeight / 3, std::memory_order_relaxed);
 }
 
 // Keys a shadow draw by its mesh range. Copies of one mesh share a key, so the count is of net changes per mesh.
@@ -1254,6 +1258,11 @@ ID3D10ShaderResourceView* SceneDepth()
 unsigned SceneDepthDraws()
 {
     return shaders::depthDraws;
+}
+
+unsigned ShadowMapResolution()
+{
+    return shaders::shadowResolution.load(std::memory_order_relaxed);
 }
 
 void CountShadowCasterFrame(bool cameraStill)
