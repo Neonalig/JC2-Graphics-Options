@@ -1594,7 +1594,7 @@ float4 FarMain(float4 position : SV_Position, float4 v1 : TEXCOORD0, float4 v2 :
 // Paved roads, the stock "splineroad" pixel shader, and dirt roads, "dirtroad" in DirtMain. Two road surfaces from an atlas strip blended along the spline,
 // world detail, lane markings, rotated crack stamps from a 2 x 2 atlas placed per cell by a lookup table, sun shadows
 // from three cascades (soft with a blocker search when cb4[3].y is set), sky, sun specular and up to four point lights.
-// ROAD 1 slides the surface strip along the road by two noise-chosen offsets, picks crack stamps by a hash of the cell
+// ROAD 1 warps the surface strip along the road by smooth noise, picks crack stamps by a hash of the cell
 // instead of a table that repeats every eight cells, and fades both towards their average colour with distance.
 // Without ROAD the stock shader compiles.
 constexpr char kRoad[] = R"(
@@ -1637,18 +1637,22 @@ float RoadHash(float2 p)
     return frac((p.x + p.y) * p.x);
 }
 
-// Surface colour of both road kinds with each repeat of the strip along the road shifted by its own random phase,
-// cross-fading into the next repeat's phase over the last fifth so no seam shows. Past 25 m the strip fades to a coarse
-// mip, and past 90 m to its average along the road.
+// Offset along the road strip from smooth 1D value noise with one random value per repeat, within +-0.25 repeats.
+// Its slope stays above -0.75, so the warped strip only stretches or squeezes and never shows a feature twice.
+float RoadWarp(float v)
+{
+    float index = floor(v);
+    float a = RoadHash(float2(index, 11.9)), b = RoadHash(float2(index + 1.0, 11.9));
+    return (lerp(a, b, smoothstep(0.0, 1.0, v - index)) - 0.5) * 0.5;
+}
+
+// Surface colour of both road kinds with the strip warped along the road, so each repeat shifts and stretches by its
+// own amount without a seam. Past 25 m the strip fades to a coarse mip, and past 90 m to its average along the road.
 float4 RoadSurface(float4 uv, float blend, float reach)
 {
-    float index = floor(uv.y), part = frac(uv.y);
-    float2 first = float2(0.0, RoadHash(float2(index, 11.9))), second = float2(0.0, RoadHash(float2(index + 1.0, 11.9)));
-    float mix = smoothstep(0.8, 1.0, part);
-    float4 a = lerp(t0.Sample(s0, uv.xy + first), t0.Sample(s0, uv.xy + second), mix);
-    float4 b = lerp(t0.Sample(s0, uv.zw + first), t0.Sample(s0, uv.zw + second), mix);
-    float4 near = lerp(a, b, blend);
-    float4 coarse = lerp(t0.SampleBias(s0, uv.xy + first, 3.0), t0.SampleBias(s0, uv.zw + first, 3.0), blend);
+    float2 warp = float2(0.0, RoadWarp(uv.y));
+    float4 near = lerp(t0.Sample(s0, uv.xy + warp), t0.Sample(s0, uv.zw + warp), blend);
+    float4 coarse = lerp(t0.SampleBias(s0, uv.xy + warp, 3.0), t0.SampleBias(s0, uv.zw + warp, 3.0), blend);
     return lerp(near, coarse, smoothstep(25.0, 90.0, reach));
 }
 #endif

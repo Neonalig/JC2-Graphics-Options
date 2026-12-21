@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.22)
-project(GraphicsOptions VERSION 0.14.26 LANGUAGES C CXX)
+project(GraphicsOptions VERSION 0.14.27 LANGUAGES C CXX)
 if(NOT MSVC OR NOT CMAKE_SIZEOF_VOID_P EQUAL 4)
     message(FATAL_ERROR "Build with MSVC for Win32.")
 endif()

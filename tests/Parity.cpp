@@ -914,7 +914,7 @@ int TerrainZones(std::vector<float> globals, const char* folder)
 
 /// <summary>Shades a 32 x 512 strip of paved road, 16 repeats of a surface texture with one dark crack across it,
 /// lit from above with the camera at the strip's start, stock and with road anti-tiling. Anti-tiling must cut the
-/// correlation between points one repeat apart by a third. Writes both strips side by side to road-repetition.pgm in
+/// correlation between points one repeat apart by a third, and show every crack once at full strength. Writes both strips side by side to road-repetition.pgm in
 /// the folder given, if any.</summary>
 int RoadRepetition(const char* folder)
 {
@@ -952,31 +952,50 @@ int RoadRepetition(const char* folder)
         {"TEXCOORD", 7, {}, {}}, {"TEXCOORD", 8, {}, {}}};
     constexpr int kWide = 32, kLong = 512;
     constexpr float kMetres = 6.0f; // One surface repeat.
-    std::vector<std::vector<float>> luma;
-    for (const char* level : {"0", "1"})
-    {
-        const auto road = Compile(graphics::sources::kRoad, "main", "ps_4_0", {{"ROAD", level}});
-        std::vector<float> strip(kWide * kLong);
-        for (int part = 0; part < kWide * kLong / static_cast<int>(kPoints); ++part)
+    // Luma at strip points (u across, v along in repeats), in batches of kPoints.
+    const auto shadeStrip = [&](ID3DBlob* road, const std::vector<std::pair<float, float>>& points) {
+        std::vector<float> values;
+        for (size_t first = 0; first < points.size(); first += kPoints)
         {
             std::vector<float> inputs;
-            for (int i = 0; i < static_cast<int>(kPoints); ++i)
+            for (size_t i = first; i < first + kPoints; ++i)
             {
-                const int index = part * static_cast<int>(kPoints) + i, x = index % kWide, z = index / kWide;
-                const float u = (x + 0.5f) / kWide, v = (z + 0.5f) / kWide;
+                const auto [u, v] = points[std::min(i, points.size() - 1)];
                 inputs.insert(inputs.end(), {0.5f, 0.5f, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
                     u * 8.0f, 0.0f, v * kMetres, 1.0f, 0.0f, v, 0.0f, 0.0f, u * 0.25f, v, u * 0.25f, v,
                     u * 4.0f, v * 3.0f, 0.0f, 0.0f, 0.0f, 1.0f, 0.0f, 0.0f});
             }
-            const auto shaded = Shade(road.Get(), attributes, inputs, {{0, Constants(globals)}, {1, Constants(material)},
+            const auto shaded = Shade(road, attributes, inputs, {{0, Constants(globals)}, {1, Constants(material)},
                 {4, Constants(shadows)}}, textures);
             if (shaded.size() != kPoints * 4)
-                return 1;
-            for (int i = 0; i < static_cast<int>(kPoints); ++i)
-                strip[part * kPoints + i] = 0.3f * shaded[i * 4] + 0.6f * shaded[i * 4 + 1] + 0.1f * shaded[i * 4 + 2];
+                return std::vector<float>{};
+            for (size_t i = 0; i < kPoints && first + i < points.size(); ++i)
+                values.push_back(0.3f * shaded[i * 4] + 0.6f * shaded[i * 4 + 1] + 0.1f * shaded[i * 4 + 2]);
         }
-        luma.push_back(strip);
+        return values;
+    };
+    // The strip one point per pixel, and lengthwise lines 8 points per pixel for the crack check.
+    constexpr int kFine = 8, kLines = 4;
+    std::vector<std::pair<float, float>> pixels, fine;
+    for (int z = 0; z < kLong; ++z)
+        for (int x = 0; x < kWide; ++x)
+            pixels.push_back({(x + 0.5f) / kWide, (z + 0.5f) / kWide});
+    for (int line = 0; line < kLines; ++line)
+        for (int z = 0; z < kLong * kFine; ++z)
+            fine.push_back({(line + 0.5f) / kLines, (z + 0.5f) / (kWide * kFine)});
+    std::vector<std::vector<float>> luma;
+    std::vector<float> lines;
+    for (const char* level : {"0", "1"})
+    {
+        const auto road = Compile(graphics::sources::kRoad, "main", "ps_4_0", {{"ROAD", level}});
+        luma.push_back(shadeStrip(road.Get(), pixels));
+        if (luma.back().size() != pixels.size())
+            return 1;
+        if (level[0] == '1')
+            lines = shadeStrip(road.Get(), fine);
     }
+    if (lines.size() != fine.size())
+        return 1;
     samplers[0] = nullptr;
     device->PSSetSamplers(0, 1, samplers);
     // Correlation between each point and the point one repeat further along, in the first 30 m.
@@ -992,8 +1011,41 @@ int RoadRepetition(const char* folder)
         return cov / std::sqrt((saa / n - sa / n * sa / n) * (sbb / n - sb / n * sb / n) + 1e-12);
     };
     const double stock = correlation(luma[0]), detail = correlation(luma[1]);
-    std::printf("  Road repetition: points one road surface repeat apart correlate %.2f stock, %.2f with anti-tiling.\n",
-        stock, detail);
+    // Along each finely shaded line of the anti-tiled strip: every dip below 85% of the surface is a full-strength crack
+    // (below 45%), and cracks stay at least 0.4 repeats apart.
+    int ghosts = 0, doubled = 0;
+    float closest = static_cast<float>(kLong);
+    constexpr int kSteps = kLong * kFine, kRepeat = kWide * kFine;
+    for (int line = 0; line < kLines; ++line)
+    {
+        const float* values = lines.data() + line * kSteps;
+        std::vector<float> sorted(values, values + kSteps);
+        std::nth_element(sorted.begin(), sorted.begin() + kSteps / 2, sorted.end());
+        const float surface = sorted[kSteps / 2];
+        // Each run of points below 85% of the surface is one dip, at its darkest point.
+        int last = -kSteps;
+        for (int z = 0; z < kSteps;)
+        {
+            if (values[z] >= 0.85f * surface)
+            {
+                ++z;
+                continue;
+            }
+            int darkest = z;
+            for (; z < kSteps && values[z] < 0.85f * surface; ++z)
+                darkest = values[z] < values[darkest] ? z : darkest;
+            if (values[darkest] > 0.45f * surface)
+                ++ghosts;
+            else
+            {
+                closest = std::min(closest, static_cast<float>(darkest - last) / kRepeat);
+                doubled += darkest - last < 0.4f * kRepeat;
+                last = darkest;
+            }
+        }
+    }
+    std::printf("  Road repetition: points one road surface repeat apart correlate %.2f stock, %.2f with anti-tiling; "
+        "cracks at least %.2f repeats apart, %d doubled, %d faint.\n", stock, detail, closest, doubled, ghosts);
     if (folder)
     {
         std::ofstream image(std::filesystem::path(folder) / "road-repetition.pgm", std::ios::binary);
@@ -1008,7 +1060,7 @@ int RoadRepetition(const char* folder)
                         image.put(static_cast<char>(255));
             }
     }
-    return stock > 0.9 && detail < stock * 0.67 ? 0 : 1;
+    return stock > 0.9 && detail < stock * 0.67 && !doubled && !ghosts ? 0 : 1;
 }
 
 /// <summary>Shades random road points through the stock paved road pixel shader and the translation, with shadows
