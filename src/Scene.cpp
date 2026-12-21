@@ -4,6 +4,7 @@
 #include "Shaders.h"
 #include "SmaaData.h"
 #include "WaterMap.h"
+#include "Lights.h"
 #include <d3dcompiler.h>
 #include <wrl/client.h>
 #include <algorithm>
@@ -39,6 +40,18 @@ constexpr float kGrassSpacing = 1.0f, kGrassFirstBand = 48.0f, kGrassHeight = 0.
 constexpr float kGrassFadeIn[2] = {30.0f, 45.0f};
 constexpr int kGrassBands[] = {0, 3, 4, 5};
 constexpr ULONGLONG kGrassLogInterval = 30000;
+
+/// <summary>Constants for the distant lights, laid out as the Lights constant buffer.</summary>
+struct alignas(16) LightConstants
+{
+    float look[4];
+};
+
+// Distant lights fade in past the game's own light glow, from 100 to 250 m, and show from when the sun is 7 degrees above
+// the horizon until it is 1 degree below. Strength per setting.
+constexpr float kLightFadeIn[2] = {100.0f, 250.0f};
+constexpr float kLightDusk[2] = {0.12f, -0.02f};
+constexpr float kLightStrength[] = {0.0f, 0.6f, 1.0f};
 
 /// <summary>Constants for the TAA resolve, laid out as the Temporal constant buffer.</summary>
 struct alignas(16) TemporalConstants
@@ -1483,6 +1496,101 @@ float4 GrassPixel(GrassFragment input) : SV_Target
     float3 color = input.color.rgb * tint * lerp(0.78, 1.2, rise);
     return float4(color, cover * visible * input.color.a);
 }
+)" R"(
+// Distant lights, after the far light sprites of Just Cause 3: each placed light of the world draws as a glowing point
+// past the reach of the game's own light glow. A point keeps at least a pixel across like a real distant lamp, fades in
+// at dusk and hides behind anything nearer.
+cbuffer Lights : register(b1)
+{
+    float4 lightLook; // fade-in start and end in metres, strength, night from 0 to 1
+};
+
+struct LightPoint
+{
+    float4 position : POSITION0; // world position, radius in metres
+    float4 color : COLOR0;       // diffuse colour times multiplier, seed
+};
+
+struct LightSprite
+{
+    float4 clip : POSITION0;  // clip position of the light
+    float4 color : COLOR0;    // colour at the core, or 0 to hide the light
+    float2 size : TEXCOORD0;  // core and halo radius in pixels
+};
+
+struct LightFragment
+{
+    float4 position : SV_Position;
+    float4 color : COLOR0;
+    float4 shape : TEXCOORD0; // offset from the centre in pixels, core and halo radius in pixels
+};
+
+LightSprite LightVertex(LightPoint input)
+{
+    LightSprite output = (LightSprite)0;
+    float3 world = input.position.xyz;
+    float distance = length(world - cameraOrigin.xyz);
+    float fade = smoothstep(lightLook.x, lightLook.y, distance) * lightLook.w;
+    float4 clip = ToClip(world);
+    float2 ndc = clip.xy / max(clip.w, 1e-3);
+    if (fade <= 0.0 || clip.w < 1.0 || any(abs(ndc) > 1.05))
+        return output;
+    // Five depth taps a pixel and a half apart give the share not hidden behind something nearer. A light sits inside
+    // its lamp, so the fixture around it does not hide it.
+    float2 uv = ndc * float2(0.5, -0.5) + 0.5;
+    float2 texel = 1.5 / sizes.zw;
+    float allowance = 1.5 + 0.01 * clip.w;
+    static const float2 kTaps[5] = {float2(0, 0), float2(1, 0), float2(-1, 0), float2(0, 1), float2(0, -1)};
+    float seen = 0.0;
+    [unroll]
+    for (int i = 0; i < 5; ++i)
+        seen += DepthAt(saturate(uv + kTaps[i] * texel)) + allowance >= clip.w ? 0.2 : 0.0;
+    if (seen <= 0.0)
+        return output;
+    // The colour's hue at full brightness, dimmer for weak lights; bigger lights have bigger bulbs.
+    float peak = max(input.color.r, max(input.color.g, input.color.b));
+    float3 hue = input.color.rgb / max(peak, 1e-3);
+    float power = lerp(0.45, 1.0, saturate(peak / 3.0));
+    float bulb = 0.3 * clamp(sqrt(input.position.w / 8.0), 0.6, 1.6);
+    float pixelsPerMetre = projection.y * sizes.y * 0.5 / clip.w;
+    float core = max(bulb * pixelsPerMetre, 0.8);
+    // A gentle loss over many kilometres; Height Fog adds the haze.
+    float intensity = lightLook.z * fade * seen * power * lerp(1.0, 0.5, saturate(distance / 8000.0));
+    output.clip = clip;
+    output.color = float4(hue * intensity, 1.0);
+    output.size = float2(core, core * 6.0 + 2.0);
+    return output;
+}
+
+[maxvertexcount(4)]
+void LightGeometry(point LightSprite input[1], inout TriangleStream<LightFragment> stream)
+{
+    LightSprite light = input[0];
+    if (light.color.a <= 0.0)
+        return;
+    float halo = light.size.y;
+    float2 toClip = 2.0 / sizes.xy * light.clip.w;
+    static const float2 kCorners[4] = {float2(-1, -1), float2(1, -1), float2(-1, 1), float2(1, 1)};
+    [unroll]
+    for (int i = 0; i < 4; ++i)
+    {
+        float2 offset = kCorners[i] * halo;
+        LightFragment output;
+        output.position = float4(light.clip.xy + offset * toClip * float2(1, -1), 0.5 * light.clip.w, light.clip.w);
+        output.color = light.color;
+        output.shape = float4(offset, light.size);
+        stream.Append(output);
+    }
+}
+
+float4 LightPixel(LightFragment input) : SV_Target
+{
+    float r = length(input.shape.xy);
+    float core = input.shape.z, halo = input.shape.w;
+    float rim = saturate(1.0 - r / halo);
+    float glow = exp2(-2.0 * r * r / (core * core)) + 0.07 * rim * rim;
+    return float4(input.color.rgb * glow, 0.0);
+}
 
 // Temporal anti-aliasing: the game's projection jitters by a Halton (2, 3) offset each frame. Each pixel reprojects the
 // nearest surface in its 3x3 neighbourhood into the last frame with the camera's move, clips the history to the
@@ -1676,6 +1784,12 @@ struct Resources
     ComPtr<ID3D10GeometryShader> grassGeometry;
     ComPtr<ID3D10PixelShader> grassPixel;
     ComPtr<ID3D10Buffer> grassConstants;
+    ComPtr<ID3D10VertexShader> lightVertex;
+    ComPtr<ID3D10GeometryShader> lightGeometry;
+    ComPtr<ID3D10PixelShader> lightPixel;
+    ComPtr<ID3D10InputLayout> lightLayout;
+    ComPtr<ID3D10Buffer> lightConstants, lightPoints;
+    UINT lightCount{};
     // Per in-flight frame: disjoint and two timestamps around the grass draw, and its pipeline statistics.
     struct GrassTiming
     {
@@ -1925,6 +2039,29 @@ bool CreateGrass(Resources& next, ID3D10Device* device, const D3D_SHADER_MACRO* 
     return true;
 }
 
+bool CreateLights(Resources& next, ID3D10Device* device, const D3D_SHADER_MACRO* macros)
+{
+    ComPtr<ID3DBlob> vertexCode, geometryCode;
+    D3D10_BUFFER_DESC constants{};
+    constants.ByteWidth = sizeof(LightConstants);
+    constants.Usage = D3D10_USAGE_DYNAMIC;
+    constants.BindFlags = D3D10_BIND_CONSTANT_BUFFER;
+    constants.CPUAccessFlags = D3D10_CPU_ACCESS_WRITE;
+    const D3D10_INPUT_ELEMENT_DESC layout[]{
+        {"POSITION", 0, DXGI_FORMAT_R32G32B32A32_FLOAT, 0, 0, D3D10_INPUT_PER_VERTEX_DATA, 0},
+        {"COLOR", 0, DXGI_FORMAT_R32G32B32A32_FLOAT, 0, 16, D3D10_INPUT_PER_VERTEX_DATA, 0}};
+    return Compile("LightVertex", "vs_4_0", macros, &vertexCode) &&
+        SUCCEEDED(device->CreateVertexShader(vertexCode->GetBufferPointer(), vertexCode->GetBufferSize(), &next.lightVertex)) &&
+        SUCCEEDED(device->CreateInputLayout(layout, 2, vertexCode->GetBufferPointer(), vertexCode->GetBufferSize(),
+            &next.lightLayout)) &&
+        Compile("LightGeometry", "gs_4_0", macros, &geometryCode) &&
+        SUCCEEDED(device->CreateGeometryShader(geometryCode->GetBufferPointer(), geometryCode->GetBufferSize(),
+            &next.lightGeometry)) &&
+        CreatePixel(device, "LightPixel", macros, &next.lightPixel) &&
+        SUCCEEDED(device->CreateBuffer(&constants, nullptr, &next.lightConstants)) &&
+        (next.add || CreateBlend(device, D3D10_BLEND_ONE, D3D10_BLEND_ONE, &next.add));
+}
+
 /// <summary>The CAS strength to draw: the Sharpening setting, at least 0.35 under TAA to restore its softness.</summary>
 float Sharpening()
 {
@@ -2009,6 +2146,7 @@ bool Initialize(Resources& next, ID3D10Device* device)
              FAILED(device->CreateBuffer(&particleConstants, nullptr, &next.precipitation)))) ||
         (filters.underwater && !CreatePixel(device, "UnderwaterMain", macros, &next.underwater)) ||
         (filters.distantGrass > 0 && !CreateGrass(next, device, macros)) ||
+        (filters.distantLights > 0 && !CreateLights(next, device, macros)) ||
         (filters.Atmosphere() && FAILED(device->CreateBuffer(&constants, nullptr, &next.constants))) ||
         FAILED(device->CreateRasterizerState(&raster, &next.raster)) ||
         FAILED(device->CreateSamplerState(&sampler, &next.sampler)) || FAILED(D3D10StateBlockMaskEnableAll(&mask)) ||
@@ -2566,6 +2704,63 @@ void DrawGrass(Resources& current, const View& view, ID3D10RenderTargetView* bac
     }
 }
 
+/// <summary>Draws the world's lights as distant glowing points over the scene, before the fog.</summary>
+/// <remarks>Needs the scene depth and the atmosphere constants for this frame. Draws nothing until the light bake is
+/// ready.</remarks>
+void DrawLights(Resources& current, const View& view, ID3D10RenderTargetView* back, float night)
+{
+    auto* device = current.device.Get();
+    if (!current.lightPoints)
+    {
+        const auto* set = lights::Ready();
+        if (!set || set->lights.empty())
+            return;
+        const D3D10_BUFFER_DESC desc{static_cast<UINT>(set->lights.size() * sizeof(lights::Light)), D3D10_USAGE_IMMUTABLE,
+            D3D10_BIND_VERTEX_BUFFER, 0, 0};
+        const D3D10_SUBRESOURCE_DATA data{set->lights.data(), 0, 0};
+        if (FAILED(device->CreateBuffer(&desc, &data, &current.lightPoints)))
+            return;
+        current.lightCount = static_cast<UINT>(set->lights.size());
+        char line[128];
+        std::snprintf(line, sizeof(line), "Started drawing %u distant lights.", current.lightCount);
+        Write(line);
+    }
+    const LightConstants constants{{kLightFadeIn[0], kLightFadeIn[1],
+        kLightStrength[std::clamp(filters.distantLights, 0, 2)], night}};
+    void* data{};
+    if (SUCCEEDED(current.lightConstants->Map(D3D10_MAP_WRITE_DISCARD, 0, &data)))
+    {
+        std::memcpy(data, &constants, sizeof(constants));
+        current.lightConstants->Unmap();
+    }
+    ID3D10Buffer* const buffers[] = {current.constants.Get(), current.lightConstants.Get()};
+    device->VSSetConstantBuffers(0, 2, buffers);
+    device->GSSetConstantBuffers(0, 2, buffers);
+    device->PSSetConstantBuffers(0, 2, buffers);
+    ID3D10ShaderResourceView* const inputs[] = {nullptr, view.depth};
+    device->VSSetShaderResources(0, 2, inputs);
+    const UINT stride = sizeof(lights::Light), offset = 0;
+    ID3D10Buffer* const points = current.lightPoints.Get();
+    device->IASetVertexBuffers(0, 1, &points, &stride, &offset);
+    device->IASetInputLayout(current.lightLayout.Get());
+    device->IASetPrimitiveTopology(D3D10_PRIMITIVE_TOPOLOGY_POINTLIST);
+    device->VSSetShader(current.lightVertex.Get());
+    device->GSSetShader(current.lightGeometry.Get());
+    device->PSSetShader(current.lightPixel.Get());
+    device->OMSetRenderTargets(1, &back, nullptr);
+    device->OMSetBlendState(current.add.Get(), nullptr, ~0u);
+    device->Draw(current.lightCount, 0);
+    ID3D10ShaderResourceView* const none[2]{};
+    device->VSSetShaderResources(0, 2, none);
+    ID3D10Buffer* const noBuffer{};
+    device->IASetVertexBuffers(0, 1, &noBuffer, &stride, &offset);
+    device->IASetInputLayout(nullptr);
+    device->GSSetShader(nullptr);
+    device->VSSetShader(current.vertex.Get());
+    device->IASetPrimitiveTopology(D3D10_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+    device->PSSetConstantBuffers(0, 1, buffers);
+}
+
 void DrawAtmosphere(Resources& current, const View& view, ID3D10RenderTargetView* back, ID3D10Texture2D* backTexture,
                     const D3D10_TEXTURE2D_DESC& backDesc)
 {
@@ -2603,6 +2798,17 @@ void DrawAtmosphere(Resources& current, const View& view, ID3D10RenderTargetView
         DrawGrass(current, view, back);
         CopyBack(current, backTexture, backDesc);
         gpu::End(device, gpu::kGrass);
+    }
+    // Lights show from dusk to dawn.
+    const float dusk = std::clamp((view.sun[1] - kLightDusk[0]) / (kLightDusk[1] - kLightDusk[0]), 0.0f, 1.0f);
+    const float night = view.hasSun ? dusk * dusk * (3.0f - 2.0f * dusk) : 1.0f;
+    if (current.lightVertex && view.origin[1] > kSeaLevel && night > 0.0f)
+    {
+        SetConstants(current, constants);
+        gpu::Begin(device, gpu::kLights);
+        DrawLights(current, view, back, night);
+        CopyBack(current, backTexture, backDesc);
+        gpu::End(device, gpu::kLights);
     }
     if (current.bounce)
     {

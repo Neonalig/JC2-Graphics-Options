@@ -8,6 +8,7 @@
 #include "../src/Shaders.cpp"
 #include "../src/WaterMap.cpp"
 #include "../src/WaterTextures.cpp"
+#include "../src/Lights.cpp"
 #include <cmath>
 #include <cstdio>
 #include <fstream>
@@ -1000,6 +1001,10 @@ int main(int argc, char** argv)
     wild.inputSmoothing = -25;
     if (Sanitized(wild).inputSmoothing != 100)
         return 25;
+    wild = {};
+    wild.distantLights = 3;
+    if (Sanitized(wild).distantLights)
+        return 28;
     if (const int result = SharpenOnWarp())
         return result;
     if (const int result = FxaaOnWarp(1))

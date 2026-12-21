@@ -8,6 +8,7 @@
 #include "Scene.h"
 #include "Shaders.h"
 #include "WaterMap.h"
+#include "Lights.h"
 #include "WaterTextures.h"
 #include "JC2Window.h"
 #include "../include/GraphicsOptionsAtmosphere.h"
@@ -110,6 +111,7 @@ graphics::Options ReadOptions(const wchar_t* ini)
     options.sky = Setting(ini, L"Sky", options.sky);
     options.precipitation = Setting(ini, L"Precipitation", options.precipitation);
     options.distantGrass = Setting(ini, L"DistantGrass", options.distantGrass);
+    options.distantLights = Setting(ini, L"DistantLights", options.distantLights);
     options.renderScale = Setting(ini, L"RenderScale", options.renderScale);
     options.nativeHud = Setting(ini, L"HudResolution", 0) == 0;
     options.hdr = Setting(ini, L"Hdr", 0);
@@ -259,7 +261,8 @@ extern "C" __declspec(dllexport) void __cdecl InitializeASI()
     gameImage = image;
     shaderOptions = {kSoftGlowEdge[options.softGlow], options.water, options.sky, options.clouds > 0,
         options.fog > 0 || options.sunShafts > 0 || options.clouds > 0 || options.bounce > 0 || options.precipitation > 0 ||
-            options.skyAmbient > 0 || options.cloudShadows > 0 || options.weatherGrade > 0 || options.distantGrass > 0, true,
+            options.skyAmbient > 0 || options.cloudShadows > 0 || options.weatherGrade > 0 || options.distantGrass > 0 ||
+            options.distantLights > 0, true,
         options.precipitation};
     if ((options.mipBias > 0 || shaderOptions.Any()) &&
         !graphics::WatchDevice(image, options.mipBias / 100.0f, shaderOptions.Any() ? &DeviceCreated : nullptr, &Log))
@@ -273,18 +276,21 @@ extern "C" __declspec(dllexport) void __cdecl InitializeASI()
     }
     if (options.water > 0 || options.distantGrass > 0)
         graphics::watermap::Start(root, &Log);
+    if (options.distantLights > 0)
+        graphics::lights::Start(root, &Log);
     const graphics::SceneFilters filters{options.antiAliasing, options.sharpening / 100.0f, options.fog, options.sunShafts,
         options.clouds, options.bounce, options.precipitation, options.cloudShadows > 0 && options.clouds > 0,
-        options.skyAmbient > 0, options.weatherGrade > 0, options.water > 0, options.distantGrass, true, options.cloudQuality};
+        options.skyAmbient > 0, options.weatherGrade > 0, options.water > 0, options.distantGrass, true, options.cloudQuality,
+        options.distantLights};
     if (filters.antiAliasing > 0 || filters.sharpening > 0.0f || filters.Atmosphere() || options.brightness != 100 ||
         options.gamma != 100)
     {
         char line[320];
         sprintf_s(line, "Scene filters: anti-aliasing %d, sharpening %d%%, height fog %d, sun shafts %d, clouds %d, bounce light %d, "
-            "precipitation %d, cloud shadows %d, sky ambient %d, weather grade %d, underwater %d, distant grass %d.",
+            "precipitation %d, cloud shadows %d, sky ambient %d, weather grade %d, underwater %d, distant grass %d, distant lights %d.",
             options.antiAliasing, options.sharpening, options.fog, options.sunShafts, options.clouds, options.bounce,
             options.precipitation, filters.cloudShadows ? 1 : 0, options.skyAmbient, options.weatherGrade,
-            filters.underwater ? 1 : 0, options.distantGrass);
+            filters.underwater ? 1 : 0, options.distantGrass, options.distantLights);
         Log(line);
         wcscpy_s(settingsPath, ini.c_str());
         graphics::SetFrameCallback(&ReadLevels);

@@ -12,7 +12,9 @@
 #include "../src/Shaders.cpp"
 #include "../src/WaterMap.cpp"
 #include "../src/WaterTextures.cpp"
+#include "../src/Lights.cpp"
 #include <algorithm>
+#include <map>
 #include <cmath>
 #include <cstdio>
 #include <fstream>
@@ -2054,6 +2056,92 @@ int RenderDistantGrass(const char* folder)
     return failures;
 }
 
+/// <summary>Bakes the world's lights from the installed game once and publishes them to the scene.</summary>
+bool BakeLights(std::vector<graphics::lights::Light>& out)
+{
+    static graphics::lights::Set set;
+    if (set.lights.empty())
+    {
+        std::string error;
+        if (!graphics::lights::Bake(JC2_GAME, set, error))
+        {
+            std::printf("  Could not bake the distant lights: %s.\n", error.c_str());
+            return false;
+        }
+        std::printf("  Baked %zu distant lights from %d location files in %.1f s.\n", set.lights.size(), set.files,
+            set.seconds);
+        graphics::lights::Publish(set);
+    }
+    out = set.lights;
+    return true;
+}
+
+/// <summary>Distant lights glow over a lit town seen from a hill at night and draw nothing by day. Writes each shot
+/// without and with the lights side by side.</summary>
+/// <remarks>The bake must find thousands of lights, most within 30 m of the ground under them. The shots look at the
+/// densest 500 m square of lights from 1.5 km away and 300 m up. At night the lights must brighten pixels past 250 m and
+/// none nearer than 100 m; at midday they may change no pixel.</remarks>
+int RenderDistantLights(const char* folder)
+{
+    std::vector<graphics::lights::Light> found;
+    if (!BakePanau() || !BakeLights(found))
+        return 1;
+    int failures = found.size() > 2000 ? 0 : 1;
+    // The lights sit on the terrain the water map baked.
+    size_t grounded = 0;
+    std::map<std::pair<int, int>, int> cells;
+    for (const auto& light : found)
+    {
+        grounded += std::fabs(light.position[1] - PanauHeight(light.position[0], light.position[2])) < 30.0f;
+        ++cells[{static_cast<int>(std::floor(light.position[0] / 500.0f)), static_cast<int>(std::floor(light.position[2] / 500.0f))}];
+    }
+    const float onGround = static_cast<float>(grounded) / found.size();
+    const auto densest = std::max_element(cells.begin(), cells.end(), [](auto& a, auto& b) { return a.second < b.second; });
+    const Float3 town{densest->first.first * 500.0f + 250.0f, 0, densest->first.second * 500.0f + 250.0f};
+    std::printf("  %.0f%% of the lights sit within 30 m of the ground; the densest square holds %d at %.0f, %.0f.\n",
+        onGround * 100.0f, densest->second, town.x, town.z);
+    failures += onGround > 0.6f ? 0 : 1;
+    const Float3 target{town.x, PanauHeight(town.x, town.z), town.z};
+    // Stand off to the south east on whichever side is higher ground.
+    Float3 eye{town.x + 1060.0f, 0, town.z + 1060.0f};
+    eye.y = std::max(PanauHeight(eye.x, eye.z), target.y) + 300.0f;
+    graphics::SetCloudClock(37.0f);
+    for (const char* light : {"night", "midday"})
+    {
+        const auto setting = Panau("lights", eye, target, light);
+        graphics::SceneFilters chosen{};
+        chosen.fog = 2;
+        auto plain = Prepare(setting);
+        DrawWater(setting, plain, false);
+        const auto before = DrawScene(setting, plain, chosen);
+        chosen.distantLights = 2;
+        auto lit = Prepare(setting);
+        DrawWater(setting, lit, false);
+        const auto after = DrawScene(setting, lit, chosen);
+        if (before.empty() || after.size() != before.size())
+        {
+            ++failures;
+            continue;
+        }
+        const auto depth = Read(plain.linear.texture.Get());
+        size_t distant = 0, close = 0;
+        for (size_t i = 0; i < before.size() / 4; ++i)
+        {
+            const bool brighter = Luma(&after[i * 4]) > Luma(&before[i * 4]) + 0.01f;
+            distant += brighter && depth[i] > 250.0f;
+            close += brighter && depth[i] < 100.0f;
+        }
+        std::printf("  %s: distant lights brighten %zu pixels past 250 m and %zu nearer than 100 m.\n", setting.name, distant,
+            close);
+        const bool night = !std::strcmp(light, "night");
+        failures += (night ? distant > 200 : distant == 0) && close == 0 ? 0 : 1;
+        if (folder)
+            WritePair(std::string(folder) + "/lights-" + light + ".bmp", before, after, kWidth / 3, kHeight / 3);
+    }
+    graphics::SetCloudClock(-1.0f);
+    return failures;
+}
+
 /// <summary>Looking up from under the sea with the sea surface drawn, as the game draws it over the scene.</summary>
 /// <remarks>Writes each view with its contrast boosted. No five rows' medians may all be darker than both rows 16 px
 /// beyond them by more than 12% of their mean: a dark band across the view. A view drawn while the game skips its depth pass
@@ -2529,6 +2617,8 @@ int main(int argc, char** argv)
     GetEnvironmentVariableA("SHOWCASE_ONLY", only, sizeof(only));
     if (!std::strcmp(only, "grass"))
         return RenderDistantGrass(folder) ? 1 : 0;
+    if (!std::strcmp(only, "lights"))
+        return RenderDistantLights(folder) ? 1 : 0;
     if (!std::strcmp(only, "under"))
         return RenderUnderwaterUp(folder) ? 1 : 0;
     if (!std::strcmp(only, "night"))
@@ -2569,6 +2659,7 @@ int main(int argc, char** argv)
     failures += Turn(RainOnBeach(), folder) + Turn(Sandstorm(), folder);
     failures += RenderPanau(folder);
     failures += RenderDistantGrass(folder);
+    failures += RenderDistantLights(folder);
     failures += RenderUnderwaterUp(folder);
     failures += RenderNightClouds(folder);
     failures += RenderWetGround(folder);

@@ -1299,6 +1299,32 @@
       ]
     },
     {
+      "key": "DistantLights",
+      "label": "Distant Lights",
+      "default": "0",
+      "group": "Distance",
+      "apply": "restart",
+      "description": "The world's lamps, windows and road lights as glowing points past the game's own light range at night, as in Just Cause 3. Fog covers them.",
+      "choices": [
+        {
+          "value": "0",
+          "label": "Off",
+          "chip": "Vanilla",
+          "description": "Lights end at the game's range."
+        },
+        {
+          "value": "1",
+          "label": "Dim",
+          "description": "Faint distant lights."
+        },
+        {
+          "value": "2",
+          "label": "Bright",
+          "description": "Bright distant lights."
+        }
+      ]
+    },
+    {
       "key": "Logging",
       "label": "Diagnostic Logging",
       "description": "Record diagnostic information in the mod log.",

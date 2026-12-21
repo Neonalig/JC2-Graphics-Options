@@ -10,6 +10,7 @@ enum Section : int
     kScene,
     kWater,
     kGrass,
+    kLights,
     kBounce,
     kSky,
     kShade,

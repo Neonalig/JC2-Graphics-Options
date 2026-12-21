@@ -28,11 +28,12 @@ struct SceneFilters
     int distantGrass{};  // 0 off, then grass tufts to 200, 400 and 800 m.
     bool levels{};       // Brightness and gamma, set at any time with SetLevels.
     int cloudQuality{2}; // Volumetric cloud detail: 1 Low, 2 Medium, 3 High.
+    int distantLights{}; // 0 off, 1 Dim, 2 Bright: the world's lights as glowing points at night.
 
     bool Atmosphere() const
     {
         return fog > 0 || sunShafts > 0 || clouds > 0 || bounce > 0 || precipitation > 0 || cloudShadows || skyAmbient ||
-            weatherGrade || underwater || distantGrass > 0;
+            weatherGrade || underwater || distantGrass > 0 || distantLights > 0;
     }
 };
 
