@@ -26,7 +26,6 @@
             "MipBias": "0",
             "Sharpening": "0",
             "RoadMips": "0",
-            "AntiAliasing": "0",
             "HeightFog": "0",
             "SunShafts": "0",
             "VolumetricClouds": "0",
@@ -38,7 +37,7 @@
             "SkyAmbient": "0",
             "WeatherGrade": "0",
             "CloudQuality": "2",
-            "Msaa": "-1"
+            "AntiAliasingMode": "0"
           }
         },
         {
@@ -53,7 +52,6 @@
             "MipBias": "50",
             "Sharpening": "50",
             "RoadMips": "2",
-            "AntiAliasing": "2",
             "HeightFog": "2",
             "SunShafts": "2",
             "VolumetricClouds": "2",
@@ -65,13 +63,13 @@
             "SkyAmbient": "1",
             "WeatherGrade": "1",
             "CloudQuality": "2",
-            "Msaa": "4"
+            "AntiAliasingMode": "204"
           }
         },
         {
           "value": "2",
           "label": "Extreme",
-          "description": "Recommended with double shadow distance, water reflections and heavier sun shafts and clouds.",
+          "description": "Recommended with SMAA, double shadow distance, water reflections and heavier sun shafts and clouds.",
           "sets": {
             "ShadowDistance": "200",
             "ShadowResolution": "1",
@@ -79,7 +77,6 @@
             "MipBias": "50",
             "Sharpening": "50",
             "RoadMips": "2",
-            "AntiAliasing": "2",
             "HeightFog": "2",
             "SunShafts": "3",
             "VolumetricClouds": "3",
@@ -91,7 +88,7 @@
             "SkyAmbient": "1",
             "WeatherGrade": "1",
             "CloudQuality": "3",
-            "Msaa": "8"
+            "AntiAliasingMode": "304"
           }
         },
         {
@@ -883,75 +880,58 @@
       ]
     },
     {
-      "key": "AntiAliasing",
-      "label": "Post Anti-Aliasing",
+      "key": "AntiAliasingMode",
+      "label": "Anti-Aliasing",
       "default": "0",
       "group": "Textures",
       "apply": "restart",
-      "description": "FXAA or SMAA over the 3D scene, drawn before the HUD so text stays crisp. Smooths the edges MSAA misses, such as foliage and fences. Works with any MSAA setting.",
+      "description": "Smooths jagged edges. MSAA is the game's own; FXAA, SMAA and TAA are drawn before the HUD so text stays crisp.",
       "choices": [
         {
           "value": "0",
-          "label": "Off",
-          "chip": "Vanilla",
-          "description": "No post anti-aliasing."
-        },
-        {
-          "value": "1",
-          "label": "FXAA Low",
-          "description": "Fast FXAA. Smooths strong edges and keeps most texture detail."
-        },
-        {
-          "value": "2",
-          "label": "FXAA High",
-          "chip": "Recommended",
-          "description": "Longer edge search and more subpixel smoothing. Smoother edges, slightly softer textures."
-        },
-        {
-          "value": "3",
-          "label": "SMAA",
-          "description": "Finds edge shapes and blends along them. Sharper textures than FXAA, slightly higher cost."
-        },
-        {
-          "value": "4",
-          "label": "TAA",
-          "description": "Jitters the camera and blends recent frames. Smoothest edges and least shimmer, softer in motion. Adds light sharpening."
-        }
-      ]
-    },
-    {
-      "key": "Msaa",
-      "label": "MSAA",
-      "default": "-1",
-      "group": "Textures",
-      "apply": "restart",
-      "description": "The game's multisample anti-aliasing, set here in place of the game's own Anti-aliasing menu option. With FXAA on, 4x looks the same as 8x for much less GPU time.",
-      "choices": [
-        {
-          "value": "-1",
           "label": "Game Setting",
           "chip": "Vanilla",
-          "description": "Use the value saved in the game's own settings."
+          "description": "The MSAA saved in the game's own settings."
         },
         {
           "value": "1",
           "label": "Off",
-          "description": "No MSAA. Use with FXAA for the lowest cost."
-        },
-        {
-          "value": "2",
-          "label": "2x"
+          "description": "No anti-aliasing."
         },
         {
           "value": "4",
-          "label": "4x",
-          "chip": "Recommended",
-          "description": "With FXAA, edges as smooth as 8x."
+          "label": "MSAA 4x"
         },
         {
           "value": "8",
-          "label": "8x",
+          "label": "MSAA 8x",
           "description": "The game's highest setting."
+        },
+        {
+          "value": "201",
+          "label": "FXAA",
+          "description": "Fast. Smooths most edges, slightly softer textures."
+        },
+        {
+          "value": "204",
+          "label": "FXAA + MSAA 4x",
+          "chip": "Recommended",
+          "description": "Edges as smooth as MSAA 8x for less GPU time."
+        },
+        {
+          "value": "301",
+          "label": "SMAA",
+          "description": "Sharper textures than FXAA, slightly higher cost."
+        },
+        {
+          "value": "304",
+          "label": "SMAA + MSAA 4x",
+          "description": "Sharp textures and smooth geometry edges."
+        },
+        {
+          "value": "401",
+          "label": "TAA",
+          "description": "Blends recent frames. Smoothest edges and least shimmer, softer in motion."
         }
       ]
     },

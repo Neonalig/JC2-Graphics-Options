@@ -56,6 +56,21 @@ int Setting(const wchar_t* ini, const wchar_t* key, int fallback)
 
 graphics::Options ReadOptions(const wchar_t* ini);
 
+/// <summary>Replaces the older Post Anti-Aliasing and MSAA keys with the Anti-Aliasing choice they map to.</summary>
+void MigrateAntiAliasing(const wchar_t* ini)
+{
+    if (Setting(ini, L"AntiAliasingMode", -1) != -1)
+        return;
+    const int post = Setting(ini, L"AntiAliasing", 0), msaa = Setting(ini, L"Msaa", graphics::kGameSetting);
+    const int choice = graphics::AntiAliasingFromLegacy(post, msaa);
+    WritePrivateProfileStringW(L"General", L"AntiAliasingMode", std::to_wstring(choice).c_str(), ini);
+    WritePrivateProfileStringW(L"General", L"AntiAliasing", nullptr, ini);
+    WritePrivateProfileStringW(L"General", L"Msaa", nullptr, ini);
+    char line[128];
+    sprintf_s(line, "Anti-Aliasing set to %d from Post Anti-Aliasing %d and MSAA %d.", choice, post, msaa);
+    Log(line);
+}
+
 jc2::LiveSettings liveSettings{"jc2.graphics-options"};
 wchar_t settingsPath[MAX_PATH]{};
 
@@ -96,10 +111,11 @@ graphics::Options ReadOptions(const wchar_t* ini)
     options.swapChainBuffers = Setting(ini, L"SwapChainBuffers", options.swapChainBuffers);
     options.mipBias = Setting(ini, L"MipBias", options.mipBias);
     options.sharpening = Setting(ini, L"Sharpening", options.sharpening);
-    options.antiAliasing = Setting(ini, L"AntiAliasing", options.antiAliasing);
+    const int antiAliasing = Setting(ini, L"AntiAliasingMode", 0);
+    options.antiAliasing = antiAliasing / 100;
+    options.msaa = antiAliasing % 100 == 0 ? graphics::kGameSetting : antiAliasing % 100;
     options.brightness = Setting(ini, L"Brightness", options.brightness);
     options.cloudQuality = Setting(ini, L"CloudQuality", options.cloudQuality);
-    options.msaa = Setting(ini, L"Msaa", options.msaa);
     options.gamma = Setting(ini, L"Gamma", options.gamma);
     options.fog = Setting(ini, L"HeightFog", options.fog);
     options.sunShafts = Setting(ini, L"SunShafts", options.sunShafts);
@@ -341,6 +357,7 @@ extern "C" __declspec(dllexport) void __cdecl InitializeASI()
         Log("Graphics Options " MOD_VERSION " loaded.");
     }
 
+    MigrateAntiAliasing(ini.c_str());
     const auto options = ReadOptions(ini.c_str());
     jc2::DisplayOptionsV1 display{};
     display.renderScale = static_cast<unsigned>(options.renderScale);

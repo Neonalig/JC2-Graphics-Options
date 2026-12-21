@@ -20,7 +20,7 @@ enum class WindowMode { Game, Fullscreen, Windowed, Borderless };
 /// Swap chain buffers is the DXGI back buffer count, 1 to 3. Zero leaves the game's choice.
 /// Input smoothing is a percentage of the game's /inputsmoothing exponent, 100 for stock.
 /// Mip bias is in hundredths of a mip level and sharpening in hundredths of full strength. Anti-aliasing is 0 for off,
-/// 1 for FXAA Low, 2 for FXAA High, 3 for SMAA and 4 for TAA. Fog, sun shafts and clouds are 0 for off, then three strengths; clouds scale the weather's coverage. None of these
+/// 1 for FXAA Low, 2 for FXAA High, 3 for SMAA and 4 for TAA; the menu offers FXAA High only. Fog, sun shafts and clouds are 0 for off, then three strengths; clouds scale the weather's coverage. None of these
 /// six is a launch option.
 /// Render scale is the 3D resolution in percent of the window, 50 to 200. Native HUD draws the HUD at the window
 /// resolution. HDR paper white and peak are in nits; zero peak uses the display's own. Asset Composition applies these
@@ -87,6 +87,26 @@ constexpr int Within(int value, int low, int high, int fallback)
 {
     return value >= low && value <= high ? value : fallback;
 }
+
+/// <summary>Anti-Aliasing menu choice: the post anti-aliasing mode times 100 plus the MSAA sample count.</summary>
+/// <remarks>An MSAA count of 0 keeps the game's saved MSAA.</remarks>
+constexpr int AntiAliasingChoice(int post, int msaa)
+{
+    return post * 100 + (msaa == kGameSetting ? 0 : msaa);
+}
+
+/// <summary>Maps the separate Post Anti-Aliasing and MSAA settings of 0.14.29 and earlier to an Anti-Aliasing choice.</summary>
+constexpr int AntiAliasingFromLegacy(int post, int msaa)
+{
+    if (post <= 0 || post > 4)
+        return AntiAliasingChoice(0, msaa == 1 || msaa == 8 ? msaa : msaa == 2 || msaa == 4 ? 4 : kGameSetting);
+    if (post == 1)
+        post = 2; // FXAA Low became FXAA.
+    return AntiAliasingChoice(post, post == 4 || msaa == 1 ? 1 : 4);
+}
+static_assert(AntiAliasingFromLegacy(4, 1) == 401 && AntiAliasingFromLegacy(2, 4) == 204 && AntiAliasingFromLegacy(0, -1) == 0 &&
+    AntiAliasingFromLegacy(1, 8) == 204 && AntiAliasingFromLegacy(0, 2) == 4 && AntiAliasingFromLegacy(3, -1) == 304 &&
+    AntiAliasingFromLegacy(4, 8) == 401, "Old anti-aliasing settings map to the nearest Anti-Aliasing choice.");
 
 /// <summary>Returns the options with every value inside the range the game accepts.</summary>
 inline Options Sanitized(Options options)
