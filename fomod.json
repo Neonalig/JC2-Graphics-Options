@@ -1,6 +1,6 @@
 {
   "requires": {
-    "Asset Composition": ">=0.27.3"
+    "Asset Composition": ">=0.27.8"
   },
   "category": "Visuals and Graphics",
   "description": "Borderless window, render scale, HDR, frame rate limit, field of view, anisotropic filtering, texture shimmer reduction, sharpening, FXAA, SMAA, TAA, MSAA, brightness and gamma, height fog, sun shafts, volumetric clouds, enhanced water and sky, distant grass, soft light glow, texture mips, quality presets, input smoothing, ambient occlusion and other display options from the in-game Mods menu.",

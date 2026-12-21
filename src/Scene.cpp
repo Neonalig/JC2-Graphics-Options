@@ -2,6 +2,7 @@
 #include "GameSites.h"
 #include "GpuTimer.h"
 #include "JC2Display.h"
+#include "JC2Loading.h"
 #include "Shaders.h"
 #include "SmaaData.h"
 #include "WaterMap.h"
@@ -15,6 +16,8 @@
 #include <cstdio>
 #include <cstring>
 #include <initializer_list>
+#include <map>
+#include <mutex>
 #include <iterator>
 #include <new>
 #include <string>
@@ -2038,14 +2041,45 @@ bool Fail(const char* message)
     return false;
 }
 
+// Compiled filter shaders by source, entry, profile and macros. The startup job fills it for the chosen settings and
+// later setting changes add to it.
+std::map<std::string, ComPtr<ID3DBlob>> compiledShaders;
+std::mutex compiledLock;
+// True while the startup job compiles the filter shaders.
+std::atomic<bool> compilingFilters{};
+
+bool CompileCached(const char* name, const char* source, size_t size, const D3D_SHADER_MACRO* macros, const char* entry,
+    const char* profile, ID3DBlob** output)
+{
+    std::string key = std::string(name) + '|' + entry + '|' + profile;
+    for (auto* macro = macros; macro && macro->Name; ++macro)
+        key = key + '|' + macro->Name + '=' + macro->Definition;
+    {
+        std::lock_guard<std::mutex> lock(compiledLock);
+        if (const auto found = compiledShaders.find(key); found != compiledShaders.end())
+        {
+            *output = found->second.Get();
+            (*output)->AddRef();
+            return true;
+        }
+    }
+    ComPtr<ID3DBlob> code, errors;
+    if (FAILED(D3DCompile(source, size, name, macros, nullptr, entry, profile, D3DCOMPILE_OPTIMIZATION_LEVEL3, 0, &code,
+            &errors)))
+    {
+        if (errors)
+            Write(static_cast<const char*>(errors->GetBufferPointer()));
+        return false;
+    }
+    std::lock_guard<std::mutex> lock(compiledLock);
+    compiledShaders[key] = code;
+    *output = code.Detach();
+    return true;
+}
+
 bool Compile(const char* entry, const char* profile, const D3D_SHADER_MACRO* macros, ID3DBlob** output)
 {
-    ComPtr<ID3DBlob> errors;
-    const auto result = D3DCompile(kShaders, sizeof(kShaders) - 1, "Scene", macros, nullptr, entry, profile,
-        D3DCOMPILE_OPTIMIZATION_LEVEL3, 0, output, &errors);
-    if (FAILED(result) && errors)
-        Write(static_cast<const char*>(errors->GetBufferPointer()));
-    return SUCCEEDED(result);
+    return CompileCached("Scene", kShaders, sizeof(kShaders) - 1, macros, entry, profile, output);
 }
 
 bool CreatePixel(ID3D10Device* device, const char* entry, const D3D_SHADER_MACRO* macros, ID3D10PixelShader** shader)
@@ -2079,12 +2113,7 @@ bool CreateSmaa(Resources& next, ID3D10Device* device)
     source.append(reinterpret_cast<const char*>(kSmaaSource), sizeof(kSmaaSource));
     source += kSmaaPasses;
     const auto compile = [&](const char* entry, const char* profile, ComPtr<ID3DBlob>& code) {
-        ComPtr<ID3DBlob> errors;
-        const auto result = D3DCompile(source.data(), source.size(), "SMAA", nullptr, nullptr, entry, profile,
-            D3DCOMPILE_OPTIMIZATION_LEVEL3, 0, &code, &errors);
-        if (FAILED(result) && errors)
-            Write(static_cast<const char*>(errors->GetBufferPointer()));
-        return SUCCEEDED(result);
+        return CompileCached("SMAA", source.data(), source.size(), nullptr, entry, profile, code.ReleaseAndGetAddressOf());
     };
     const auto vertex = [&](const char* entry, ID3D10VertexShader** shader) {
         ComPtr<ID3DBlob> code;
@@ -3654,9 +3683,32 @@ void DrawSmaa(Resources& current, ID3D10RenderTargetView* target, ID3D10Texture2
 }
 }
 
+namespace scene
+{
+/// <summary>Compiles the filter shaders for the chosen settings by building them once on a WARP device.</summary>
+bool CompileFilters()
+{
+    const ULONGLONG started = GetTickCount64();
+    ComPtr<ID3D10Device> device;
+    bool compiled = SUCCEEDED(D3D10CreateDevice(nullptr, D3D10_DRIVER_TYPE_WARP, nullptr, 0, D3D10_SDK_VERSION, &device));
+    if (compiled)
+    {
+        Resources scratch;
+        compiled = Initialize(scratch, device.Get());
+    }
+    char line[96];
+    std::snprintf(line, sizeof(line), compiled ? "Compiled the scene filter shaders in %.1f s."
+                                               : "Could not compile the scene filter shaders ahead (%.1f s).",
+        (GetTickCount64() - started) / 1000.0);
+    Write(line);
+    compilingFilters = false;
+    return compiled;
+}
+}
+
 bool scene::Draw(ID3D10Device* device, ID3D10Texture2D* back, const View* view)
 {
-    if (failed)
+    if (failed || compilingFilters)
         return false;
     if (!resources || resources->device.Get() != device)
     {
@@ -3933,6 +3985,12 @@ bool InstallSceneFilters(BYTE* image, const SceneFilters& options, LogLine logLi
     scene::filters = options;
     scene::log = logLine;
     scene::gameImage = image;
+    scene::compilingFilters = true;
+    if (!jc2::QueueLoadingJob(jc2::LoadingPhase::Startup, "GraphicsOptions::CompileSceneFilters", &scene::CompileFilters))
+    {
+        scene::compilingFilters = false;
+        scene::Write("Could not queue the scene filter compile. The filters compile on the first frame.");
+    }
     if (!jc2::SubscribeBeforeHud("GraphicsOptions::SceneFilters", &scene::BeforeHud))
         return false;
     scene::Write("Subscribed to the HUD pass.");

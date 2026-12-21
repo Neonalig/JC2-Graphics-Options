@@ -1,4 +1,5 @@
 #include "WaterMap.h"
+#include "JC2Loading.h"
 
 #include <atomic>
 #include <chrono>
@@ -384,6 +385,13 @@ void Start(const std::filesystem::path& game, LogLine write)
     gamePath = game;
     logLine = write;
     loading = true;
+    if (jc2::QueueLoadingJob(jc2::LoadingPhase::Startup, "GraphicsOptions::BakeWaterMap", [] {
+            Load();
+            return baked.load();
+        }))
+        return;
+    if (logLine)
+        logLine("Could not queue the water map bake. Baking it on a thread.");
     std::thread(Load).detach();
 }
 

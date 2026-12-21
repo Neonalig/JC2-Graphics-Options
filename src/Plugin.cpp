@@ -455,6 +455,8 @@ extern "C" __declspec(dllexport) void __cdecl InitializeASI()
             options.skyAmbient > 0 || options.cloudShadows > 0 || options.weatherGrade > 0 || options.distantGrass > 0 ||
             options.distantLights > 0 || options.farTraffic > 0, true,
         options.precipitation, options.terrainDetail, options.terrainSmoothing};
+    if (shaderOptions.Any())
+        graphics::QueueShaderCompile(shaderOptions, &Log);
     if ((options.mipBias > 0 || shaderOptions.Any()) &&
         !graphics::WatchDevice(image, options.mipBias / 100.0f, shaderOptions.Any() ? &DeviceCreated : nullptr, &Log))
         Log("Could not watch device creation. Mip bias and shader swaps are off.");

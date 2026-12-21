@@ -38,6 +38,11 @@ struct ShaderOptions
 /// </remarks>
 bool InstallShaderSwaps(ID3D10Device* device, const ShaderOptions& options, const BYTE* image, ShaderLog logger);
 
+/// <summary>Compiles the shader swaps for options in an Asset Composition startup loading job.</summary>
+/// <remarks>InstallShaderSwaps waits for the job and uses its shaders when given the same options. Returns false when the
+/// job could not be queued; InstallShaderSwaps then compiles them itself.</remarks>
+bool QueueShaderCompile(const ShaderOptions& options, ShaderLog logger);
+
 /// <summary>Returns the game's linear depth target, or null before the game first draws it.</summary>
 /// <remarks>
 /// Render thread only. R32_FLOAT distances along the camera axis in metres at the render size, filled during each 3D

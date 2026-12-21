@@ -1,4 +1,5 @@
 #include "Lights.h"
+#include "JC2Loading.h"
 
 #include "../third_party/zlib/zlib.h"
 #include <algorithm>
@@ -469,6 +470,13 @@ void Start(const std::filesystem::path& game, LogLine write)
 {
     gamePath = game;
     logLine = write;
+    if (jc2::QueueLoadingJob(jc2::LoadingPhase::Startup, "GraphicsOptions::BakeDistantLights", [] {
+            Load();
+            return true;
+        }))
+        return;
+    if (logLine)
+        logLine("Could not queue the distant light bake. Baking it on a thread.");
     std::thread(Load).detach();
 }
 

@@ -1183,8 +1183,26 @@ int main(int argc, char** argv)
         return result;
     if (const int result = WakeTrail())
         return result;
-    // Every swap compiles with all options on.
-    if (!graphics::shaders::Compile({0.5f, 2, 2, true, true, true, 1, 1, 1}))
-        return 54;
+    // Every swap compiles with all options on, in the startup job, and the job signals the device hook.
+    {
+        using namespace graphics::shaders;
+        queuedOptions = {0.5f, 2, 2, true, true, true, 1, 1, 1};
+        queuedDone = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+        if (!CompileJob() || WaitForSingleObject(queuedDone, 0) != WAIT_OBJECT_0)
+            return 54;
+        CloseHandle(queuedDone);
+        queuedDone = nullptr;
+    }
+    // The scene filter job leaves every filter shader in the cache, so the game's device compiles none of them again.
+    {
+        using namespace graphics::scene;
+        compilingFilters = true;
+        if (!CompileFilters() || compilingFilters || compiledShaders.empty())
+            return 55;
+        const auto cached = compiledShaders.size();
+        if (!CompileFilters() || compiledShaders.size() != cached)
+            return 56;
+        std::printf("  Loading jobs: shader swaps compiled, %zu scene filter shaders cached.\n", cached);
+    }
     return AtmosphereOnWarp(argc > 1 ? argv[1] : nullptr);
 }

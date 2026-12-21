@@ -1,4 +1,5 @@
 #include "Shaders.h"
+#include "JC2Loading.h"
 #include "GpuTimer.h"
 #include "Ocean.h"
 #include "Scene.h"
@@ -1205,11 +1206,45 @@ bool Compile(const ShaderOptions& options)
     return compiled;
 }
 
+// The startup compile job: its options, its result, and an event set when it is done. No event while no job is queued.
+ShaderOptions queuedOptions{};
+bool queuedResult{};
+HANDLE queuedDone{};
+
+bool CompileJob()
+{
+    const ULONGLONG started = GetTickCount64();
+    queuedResult = Compile(queuedOptions);
+    char line[96];
+    std::snprintf(line, sizeof(line), "Compiled the shader swaps in %.1f s.", (GetTickCount64() - started) / 1000.0);
+    Write(line);
+    SetEvent(queuedDone);
+    return queuedResult;
+}
+
+bool Queue(const ShaderOptions& options, ShaderLog logger)
+{
+    logLine = logger;
+    queuedOptions = options;
+    queuedDone = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+    if (queuedDone && jc2::QueueLoadingJob(jc2::LoadingPhase::Startup, "GraphicsOptions::CompileShaderSwaps", &CompileJob))
+        return true;
+    if (queuedDone)
+        CloseHandle(queuedDone);
+    queuedDone = nullptr;
+    Write("Could not queue the shader swap compile. The swaps compile when the game creates its device.");
+    return false;
+}
+
 bool Install(ID3D10Device* device, const ShaderOptions& options, const BYTE* image, ShaderLog logger)
 {
     logLine = logger;
     gameImage = image;
-    if (!device || !options.Any() || !Compile(options))
+    if (!device || !options.Any())
+        return false;
+    if (queuedDone)
+        WaitForSingleObject(queuedDone, INFINITE);
+    if (queuedDone ? !queuedResult : !Compile(options))
         return false;
     smoothTerrain = options.smoothing > 0;
     if (smoothTerrain && !heightSampler)
@@ -1251,6 +1286,11 @@ bool Install(ID3D10Device* device, const ShaderOptions& options, const BYTE* ima
     Write(line);
     return true;
 }
+}
+
+bool QueueShaderCompile(const ShaderOptions& options, ShaderLog logger)
+{
+    return shaders::Queue(options, logger);
 }
 
 bool InstallShaderSwaps(ID3D10Device* device, const ShaderOptions& options, const BYTE* image, ShaderLog logger)
