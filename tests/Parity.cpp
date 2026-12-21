@@ -1066,6 +1066,113 @@ int RoadParity()
     return failures;
 }
 
+/// <summary>Shades a 1.6 km square over a 150 m hill lit by a low sun from +x, through the near and far terrain shaders,
+/// stock and with Terrain Smoothing. Smoothed near shading must follow the hill's true sun angle (correlation above
+/// 0.95), and the smoothed far shader must match the stock far shader given the same hill's exact slope map within 3%.
+/// Writes near stock, near smoothed and far smoothed side by side to terrain-smoothing.pgm in the folder given, if
+/// any.</summary>
+int TerrainSmoothing(std::vector<float> globals, const char* folder)
+{
+    for (int i = 0; i < 4; ++i)
+    {
+        globals[3 * 4 + i] = 1.0f;
+        globals[4 * 4 + i] = i == 0 ? -0.6f : i == 1 ? -0.8f : 0.0f;
+        globals[10 * 4 + i] = 0.0f;
+        globals[11 * 4 + i] = 0.0f;
+        globals[13 * 4 + i] = 0.0f;
+    }
+    globals[0] = globals[1] = 0.0f;
+    globals[2] = 1.0f;
+    globals[8 * 4] = 0.0f;
+    globals[8 * 4 + 1] = -100.0f;
+    constexpr float kSigma = 300.0f, kRise = 150.0f, kSpacing = 25.0f;
+    const auto height = [&](float x, float z) { return 200.0f + kRise * std::exp(-(x * x + z * z) / (2 * kSigma * kSigma)); };
+    // The 16 m height map, flat at 200 m away from the hill.
+    constexpr UINT kMap = 2048;
+    std::vector<float> map(kMap * kMap, 200.0f);
+    for (UINT z = 900; z < 1148; ++z)
+        for (UINT x = 900; x < 1148; ++x)
+            map[z * kMap + x] = height((x + 0.5f) * 16.0f - 16384.0f, (z + 0.5f) * 16.0f - 16384.0f);
+    const D3D10_TEXTURE2D_DESC desc{kMap, kMap, 1, 1, DXGI_FORMAT_R32_FLOAT, {1, 0}, D3D10_USAGE_DEFAULT,
+        D3D10_BIND_SHADER_RESOURCE, 0, 0};
+    const D3D10_SUBRESOURCE_DATA data{map.data(), kMap * 4, 0};
+    ComPtr<ID3D10Texture2D> texture;
+    ComPtr<ID3D10ShaderResourceView> heights;
+    device->CreateTexture2D(&desc, &data, &texture);
+    device->CreateShaderResourceView(texture.Get(), nullptr, &heights);
+    using Texel = std::array<float, 4>;
+    // The far shader's world slope map: the hill's gradient / 4.263 over 64 texels of 25 m, as the shader reads it.
+    const auto slopeMap = FilledTexture([&](int x, int z) {
+        const float wx = (x - 32 + 0.5f) * kSpacing, wz = (z - 32 + 0.5f) * kSpacing, e = 0.5f;
+        const float gx = (height(wx + e, wz) - height(wx - e, wz)) / (2 * e), gz = (height(wx, wz + e) - height(wx, wz - e)) / (2 * e);
+        return Texel{gx / 4.263371f * 0.5f + 0.5f, gz / 4.263371f * 0.5f + 0.5f, 0, 1};
+    });
+    const std::vector<std::pair<UINT, ComPtr<ID3D10ShaderResourceView>>> textures{{24u, heights}, {0u, slopeMap},
+        {1u, ConstantTexture(0.5f, 0.5f, 0.5f)}, {2u, ConstantTexture(0.5f, 0.5f, 0.5f)}, {6u, ConstantTexture(0, 0, 0)},
+        {7u, ConstantTexture(0, 0, 0)}, {8u, ConstantTexture(0.5f, 0.5f, 0.5f)}, {9u, ConstantTexture(0, 0, 0)},
+        {11u, ConstantTexture(1, 1, 1)}, {10u, LightGrid()}};
+    const std::vector<Attribute> attributes{{"TEXCOORD", 0, {}, {}}, {"TEXCOORD", 1, {}, {}}, {"TEXCOORD", 2, {}, {}}};
+    const auto constants = Constants(globals);
+    std::vector<std::vector<float>> luma;
+    std::vector<float> truth(kPoints);
+    for (const auto& [entry, smooth] : {std::pair{"main", "0"}, std::pair{"main", "1"}, std::pair{"FarMain", "0"},
+             std::pair{"FarMain", "1"}})
+    {
+        const auto shader = Compile(graphics::sources::kTerrain, entry, "ps_4_0", {{"SMOOTH", smooth}});
+        std::vector<float> inputs;
+        for (int i = 0; i < static_cast<int>(kPoints); ++i)
+        {
+            const float wx = (i % 64 - 32 + 0.5f) * kSpacing, wz = (i / 64 - 32 + 0.5f) * kSpacing;
+            // Slope map texel centres for the far shader: the map's 64 texels span the square.
+            const float u = (i % 64 + 0.5f) / 64.0f, v = (i / 64 + 0.5f) / 64.0f;
+            inputs.insert(inputs.end(), {0.5f, 0.5f, u, v, wx, height(wx, wz), wz, 0.0f, 0.0f, -1.0f, 1.0f, 0.0f});
+            const float e = 0.5f;
+            const float gx = (height(wx + e, wz) - height(wx - e, wz)) / (2 * e), gz = (height(wx, wz + e) - height(wx, wz - e)) / (2 * e);
+            const float n[3]{-gx, 1.0f, -gz}, length = std::sqrt(n[0] * n[0] + 1.0f + n[2] * n[2]);
+            truth[i] = std::max(0.0f, (n[0] * 0.6f + n[1] * 0.8f) / length);
+        }
+        const auto shaded = Shade(shader.Get(), attributes, inputs, {{0, constants}}, textures);
+        if (shaded.size() != kPoints * 4)
+            return 1;
+        std::vector<float> values(kPoints);
+        for (UINT i = 0; i < kPoints; ++i)
+            values[i] = 0.3f * shaded[i * 4] + 0.6f * shaded[i * 4 + 1] + 0.1f * shaded[i * 4 + 2];
+        luma.push_back(values);
+    }
+    const auto correlation = [&](const std::vector<float>& a) {
+        double sa = 0, sb = 0, saa = 0, sbb = 0, sab = 0;
+        for (UINT i = 0; i < kPoints; ++i)
+            sa += a[i], sb += truth[i], saa += a[i] * a[i], sbb += truth[i] * truth[i], sab += a[i] * truth[i];
+        const double n = kPoints, cov = sab / n - sa / n * sb / n;
+        return cov / std::sqrt(std::max((saa / n - sa / n * sa / n) * (sbb / n - sb / n * sb / n), 0.0) + 1e-12);
+    };
+    double worst = 0.0;
+    for (UINT i = 0; i < kPoints; ++i)
+        worst = std::max(worst, std::fabs(static_cast<double>(luma[3][i]) - luma[2][i]) / std::max(luma[2][i], 0.05f));
+    const double stock = correlation(luma[0]), smooth = correlation(luma[1]);
+    std::printf("  Terrain smoothing: near shading follows the hill's sun angle %.2f stock, %.2f smoothed; smoothed far "
+        "shading within %.1f%% of the stock far shader on the exact slope map.\n", stock, smooth, worst * 100.0);
+    if (folder)
+    {
+        float top = 0.0f;
+        for (const auto& values : luma)
+            for (float value : values)
+                top = std::max(top, value);
+        std::ofstream image(std::filesystem::path(folder) / "terrain-smoothing.pgm", std::ios::binary);
+        image << "P5 " << 64 * 3 + 8 << " 64 255\n";
+        for (int z = 63; z >= 0; --z)
+            for (int side : {0, 1, 3})
+            {
+                for (int x = 0; x < 64; ++x)
+                    image.put(static_cast<char>(std::clamp(luma[side][z * 64 + x] / top * 255.0f, 0.0f, 255.0f)));
+                if (side != 3)
+                    for (int gap = 0; gap < 4; ++gap)
+                        image.put(static_cast<char>(255));
+            }
+    }
+    return smooth > 0.95 && worst < 0.03 ? 0 : 1;
+}
+
 /// <summary>Shades random terrain points through the stock near terrain pixel shader and the translation, then runs
 /// random grid vertices through both vertex shaders. Terrain Detail must differ, which proves the check bites.</summary>
 int TerrainParity(const char* folder)
@@ -1129,7 +1236,8 @@ int TerrainParity(const char* folder)
             failures += detail ? farDiffer == 0 : farDiffer;
         }
     }
-    return failures + TerrainRepetition(globals, folder) + TerrainZones(globals, folder);
+    return failures + TerrainRepetition(globals, folder) + TerrainZones(globals, folder) +
+        TerrainSmoothing(globals, folder);
 }
 
 int main(int argc, char** argv)

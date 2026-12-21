@@ -1144,7 +1144,8 @@ float4 main(float4 position : SV_Position) : SV_Target
 // the tiers by radial instead of square distance. BlendMain and FarMain are the mid-distance and far terrain pixel
 // shaders: flat colours of the two strongest painted materials, from the patch maps fading into the world maps.
 // TERRAIN 1 gives every terrain shader the same macro colour variation and bends the 512 m texture zone borders with
-// world noise. Without TERRAIN the stock shaders compile.
+// world noise. SMOOTH 1 lights every terrain shader with the slope of a B-spline smoothed height map in place of the
+// near shader's fixed slope and the far shaders' 32 m slope map. Without TERRAIN and SMOOTH the stock shaders compile.
 constexpr char kTerrain[] = R"(
 #ifndef TERRAIN
 #define TERRAIN 0
@@ -1283,6 +1284,36 @@ float3 MacroTint(float2 world)
 #endif
 
 
+#ifndef SMOOTH
+#define SMOOTH 0
+#endif
+#if SMOOTH
+// GO's 16 m terrain height map over the whole world, x in metres.
+Texture2D heights : register(t24);
+SamplerState heightSampler : register(s13);
+
+// Terrain height in metres smoothed by a cubic B-spline through the 16 m height map, from four bilinear taps.
+float SmoothHeight(float2 world)
+{
+    float2 texel = (world + 16384.0) / 16.0 - 0.5;
+    float2 base = floor(texel), f = texel - base;
+    float2 w0 = (1.0 - f) * (1.0 - f) * (1.0 - f) / 6.0, w1 = (4.0 - 6.0 * f * f + 3.0 * f * f * f) / 6.0;
+    float2 w3 = f * f * f / 6.0, w2 = 1.0 - w0 - w1 - w3;
+    float2 g0 = w0 + w1, g1 = w2 + w3;
+    float2 p0 = (base - 0.5 + w1 / g0) / 2048.0, p1 = (base + 1.5 + w3 / g1) / 2048.0;
+    return g0.y * (g0.x * heights.SampleLevel(heightSampler, p0, 0).x + g1.x * heights.SampleLevel(heightSampler, float2(p1.x, p0.y), 0).x) +
+        g1.y * (g0.x * heights.SampleLevel(heightSampler, float2(p0.x, p1.y), 0).x + g1.x * heights.SampleLevel(heightSampler, p1, 0).x);
+}
+
+// Downhill slope of the smoothed terrain in the stock slope encoding, gradient / 4.263.
+float2 SmoothLean(float2 world)
+{
+    float h = SmoothHeight(world);
+    return (h - float2(SmoothHeight(world + float2(2.0, 0.0)), SmoothHeight(world + float2(0.0, 2.0)))) *
+        (0.5 / asfloat(0x40886d88));
+}
+#endif
+
 // Texture zone id from 0 to 7 at a world position, one per 512 m patch.
 float ZoneAt(float2 uv, float2 world)
 {
@@ -1375,6 +1406,9 @@ float4 FarShade(float3 albedo, float3 shape, float strength, float2 lean, float4
     albedo *= MacroTint(v2.xz);
 #endif
     float cavity = 1.0 - strength * shape.z * asfloat(0x3f19999a);
+#if SMOOTH
+    lean = SmoothLean(v2.xz);
+#endif
     float2 tilt = (strength * 1.5 * shape.xy + lean) * asfloat(0x40886d88);
     float rise = rsqrt(dot(tilt, tilt) + 1.0);
     float3 n = float3(tilt.x * rise, rise, tilt.y * rise);
@@ -1430,7 +1464,11 @@ float4 main(float4 position : SV_Position, float4 v1 : TEXCOORD0, float4 v2 : TE
     float2 variants = float2(part < 1.0 - part ? low : low + 1.0, 1.0 - part < part ? low + 1.0 : low);
     float weight = max(1.0 - part, part);
     weight = weight / dot(float2(weight, weight), float2(1.0, 1.0));
+#if SMOOTH
+    float2 normal = strength * slope + SmoothLean(v2.xz);
+#else
     float2 normal = strength * slope + 1.0;
+#endif
     float2 at = variants * asfloat(0x3d842108);
     float4 lookA = t6.Sample(s6, float2(at.x, row));
     float4 lookB = t6.Sample(s6, float2(at.y, row));

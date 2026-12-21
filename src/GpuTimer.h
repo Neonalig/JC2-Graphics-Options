@@ -14,6 +14,7 @@ enum Section : int
     kTraffic,
     kTerrain,
     kRoads,
+    kSmoothing,
     kBounce,
     kSky,
     kShade,

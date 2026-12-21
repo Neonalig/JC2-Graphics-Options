@@ -1014,7 +1014,8 @@ int main(int argc, char** argv)
     wild.distantLights = 3;
     wild.farTraffic = 2;
     wild.terrainDetail = 2;
-    if (Sanitized(wild).distantLights || Sanitized(wild).farTraffic || Sanitized(wild).terrainDetail)
+    wild.terrainSmoothing = 2;
+    if (Sanitized(wild).distantLights || Sanitized(wild).farTraffic || Sanitized(wild).terrainDetail || Sanitized(wild).terrainSmoothing)
         return 28;
     if (const int result = SharpenOnWarp())
         return result;
@@ -1043,7 +1044,7 @@ int main(int argc, char** argv)
     if (const int result = WakeTrail())
         return result;
     // Every swap compiles with all options on.
-    if (!graphics::shaders::Compile({0.5f, 2, 2, true, true, true, 1, 1}))
+    if (!graphics::shaders::Compile({0.5f, 2, 2, true, true, true, 1, 1, 1}))
         return 54;
     return AtmosphereOnWarp(argc > 1 ? argv[1] : nullptr);
 }

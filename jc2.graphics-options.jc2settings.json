@@ -1399,6 +1399,27 @@
       ]
     },
     {
+      "key": "TerrainSmoothing",
+      "label": "Terrain Smoothing",
+      "default": "0",
+      "group": "Distance",
+      "apply": "restart",
+      "description": "Lights the ground by its true, smoothed slope, so hills near you take sun and shade like distant ones.",
+      "choices": [
+        {
+          "value": "0",
+          "label": "Off",
+          "chip": "Vanilla",
+          "description": "The game's terrain lighting."
+        },
+        {
+          "value": "1",
+          "label": "Normals",
+          "description": "Light the ground by a smoothed slope."
+        }
+      ]
+    },
+    {
       "key": "Logging",
       "label": "Diagnostic Logging",
       "description": "Record diagnostic information in the mod log.",
