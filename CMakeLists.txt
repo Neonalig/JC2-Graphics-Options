@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.22)
-project(GraphicsOptions VERSION 0.14.28 LANGUAGES C CXX)
+project(GraphicsOptions VERSION 0.14.29 LANGUAGES C CXX)
 if(NOT MSVC OR NOT CMAKE_SIZEOF_VOID_P EQUAL 4)
     message(FATAL_ERROR "Build with MSVC for Win32.")
 endif()
@@ -79,6 +79,9 @@ if(BUILD_TESTING)
     # The LOD Distance patch sites hold the Ultra branch loads it redirects.
     add_test(NAME LodSites COMMAND Python3::Interpreter -B "${CMAKE_CURRENT_SOURCE_DIR}/tools/Inspect-Executable.py"
         "assert read(0x612241, 8).hex() == 'f30f1005d43ae200' and read(0x612249, 6).hex() == 'd905f0dce200'")
+    # Terrain Mesh Distance sets the terrain node in-window flag and redirects the two morph start loads.
+    add_test(NAME TerrainSites COMMAND Python3::Interpreter -B "${CMAKE_CURRENT_SOURCE_DIR}/tools/Inspect-Executable.py"
+        "assert read(0xA6781D, 4).hex() == 'c645ff00' and read(0xA578AC, 8).hex() == 'f30f590508a1e400' and read(0xA7DA26, 8).hex() == 'f30f590508a1e400' and struct.unpack('<f', read(0xE4A108, 4))[0] == 2.25")
     add_test(NAME TextureMips COMMAND Python3::Interpreter -B "${CMAKE_CURRENT_SOURCE_DIR}/tools/Build-TextureMips.py" --self-test)
     add_executable(Parity tests/Parity.cpp)
     add_dependencies(Parity WaterTexturesBase)

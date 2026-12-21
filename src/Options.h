@@ -67,6 +67,7 @@ struct Options
     int farTraffic{};    // 0 off, 1 on.
     int terrainDetail{}; // 0 stock terrain, 1 detail noise.
     int terrainSmoothing{}; // 0 off, 1 smoothed normals.
+    int terrainDistance{};  // 0 stock terrain mesh rings, 1 extended.
     int renderScale{100};
     bool nativeHud{true};
     int hdr{}; // 0 off, 1 HDR10, 2 scRGB.
@@ -140,6 +141,7 @@ inline Options Sanitized(Options options)
     options.farTraffic = Within(options.farTraffic, 0, 1, 0);
     options.terrainDetail = Within(options.terrainDetail, 0, 1, 0);
     options.terrainSmoothing = Within(options.terrainSmoothing, 0, 1, 0);
+    options.terrainDistance = Within(options.terrainDistance, 0, 1, 0);
     options.hdrPaperWhite = options.hdrPaperWhite == 0 ? 0 : Within(options.hdrPaperWhite, 80, 500, 0);
     options.hdrContrast = Within(options.hdrContrast, 50, 200, 115);
     options.hdrSaturation = Within(options.hdrSaturation, 0, 200, 110);

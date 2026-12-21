@@ -1015,7 +1015,9 @@ int main(int argc, char** argv)
     wild.farTraffic = 2;
     wild.terrainDetail = 2;
     wild.terrainSmoothing = 2;
-    if (Sanitized(wild).distantLights || Sanitized(wild).farTraffic || Sanitized(wild).terrainDetail || Sanitized(wild).terrainSmoothing)
+    wild.terrainDistance = 2;
+    if (Sanitized(wild).distantLights || Sanitized(wild).farTraffic || Sanitized(wild).terrainDetail || Sanitized(wild).terrainSmoothing ||
+        Sanitized(wild).terrainDistance)
         return 28;
     if (const int result = SharpenOnWarp())
         return result;

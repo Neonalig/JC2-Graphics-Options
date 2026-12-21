@@ -117,6 +117,7 @@ graphics::Options ReadOptions(const wchar_t* ini)
     options.farTraffic = Setting(ini, L"FarTraffic", options.farTraffic);
     options.terrainDetail = Setting(ini, L"TerrainDetail", options.terrainDetail);
     options.terrainSmoothing = Setting(ini, L"TerrainSmoothing", options.terrainSmoothing);
+    options.terrainDistance = Setting(ini, L"TerrainDistance", options.terrainDistance);
     options.renderScale = Setting(ini, L"RenderScale", options.renderScale);
     options.nativeHud = Setting(ini, L"HudResolution", 0) == 0;
     options.hdr = Setting(ini, L"Hdr", 0);
@@ -244,27 +245,79 @@ void WatchMemory()
     }
 }
 
+/// <summary>Overwrites game code at an image offset.</summary>
+bool WriteCode(BYTE* image, DWORD rva, const void* bytes, size_t size)
+{
+    DWORD previous{}, unused{};
+    if (!VirtualProtect(image + rva, size, PAGE_EXECUTE_READWRITE, &previous))
+        return false;
+    std::memcpy(image + rva, bytes, size);
+    VirtualProtect(image + rva, size, previous, &unused);
+    FlushInstructionCache(GetCurrentProcess(), image + rva, size);
+    return true;
+}
+
+/// <summary>Writes a float's address into an instruction's memory operand.</summary>
+bool PointAt(BYTE* image, DWORD rva, const float* value)
+{
+    const auto address = static_cast<DWORD>(reinterpret_cast<UINT_PTR>(value));
+    return WriteCode(image, rva, &address, sizeof(address));
+}
+
+void StartMemoryWatch()
+{
+    static std::atomic<bool> started{};
+    if (*logPath && !started.exchange(true))
+        std::thread(WatchMemory).detach();
+}
+
 /// <summary>Scales the Ultra LOD distances to percent of the game's.</summary>
 bool ExtendLodDistance(BYTE* image, int percent)
 {
     lodScale = kUltraScale * static_cast<float>(percent) / 100.0f;
     lodInverse = 1.0f / lodScale;
-    for (const auto& [rva, value] : {std::pair{kUltraScaleLoad, &lodScale}, std::pair{kUltraInverseLoad, &lodInverse}})
-    {
-        DWORD previous{}, unused{};
-        if (!VirtualProtect(image + rva, 4, PAGE_EXECUTE_READWRITE, &previous))
-            return false;
-        const auto address = static_cast<DWORD>(reinterpret_cast<UINT_PTR>(value));
-        std::memcpy(image + rva, &address, sizeof(address));
-        VirtualProtect(image + rva, 4, previous, &unused);
-    }
-    FlushInstructionCache(GetCurrentProcess(), image + kUltraScaleLoad - 4, 16);
+    if (!PointAt(image, kUltraScaleLoad, &lodScale) || !PointAt(image, kUltraInverseLoad, &lodInverse))
+        return false;
     char line[160];
     sprintf_s(line, "LOD distance %d%% of Ultra: LOD scale %.2f, inverse %.3f (Ultra 3.00, 0.333).", percent, lodScale,
         lodInverse);
     Log(line);
-    if (*logPath)
-        std::thread(WatchMemory).detach();
+    StartMemoryWatch();
+    return true;
+}
+
+// Terrain mesh levels 4 to 14 have nodes of 2^level m, 16 x 16 cells each, kept in an 8 x 8 ring per level around the
+// node corner nearest the camera (update 0xA67610). Stock draws the 7 x 7 window around the camera's node (the byte at
+// 0xA67820 clears the in-window flag outside it) and morphs each level onto the next coarser one from 2.25 to 2.75 node
+// sizes, Chebyshev, before the window's nearest edge at 3. Drawing the whole ring moves that edge to 3.5 node sizes. The
+// constant writers 0xA57870 (near levels) and 0xA7D96C (far levels) set the morph for every terrain pass, shadows included.
+constexpr DWORD kOutsideWindowFlag = 0x267820, kNearMorphLoad = 0x2578B0, kFarMorphLoad = 0x27DA2A;
+constexpr float kStockMorphStart = 2.25f, kExtendedMorphStart = 2.75f;
+// Each level reaches the coarser surface before its ring's nearest edge, and the coarser level starts morphing past the
+// finer ring's far corner at 4.5 finer node sizes.
+static_assert(kExtendedMorphStart + 0.5f < 3.5f && 2.0f * kExtendedMorphStart >= 4.5f,
+    "The terrain morph must end inside the ring.");
+
+/// <summary>Draws every resident terrain mesh node and moves the level morph out to match.</summary>
+bool ExtendTerrainDistance(BYTE* image)
+{
+    const BYTE inside = 1;
+    if (!WriteCode(image, kOutsideWindowFlag, &inside, 1) || !PointAt(image, kNearMorphLoad, &kExtendedMorphStart) ||
+        !PointAt(image, kFarMorphLoad, &kExtendedMorphStart))
+        return false;
+    char line[400];
+    int length = sprintf_s(line, "Terrain mesh distance Extended: 8 x 8 mesh nodes per level, morph %.2f-%.2f node sizes "
+        "(stock 7 x 7, %.2f-%.2f). Full detail ends, then morph ends, per mesh spacing:", kExtendedMorphStart,
+        kExtendedMorphStart + 0.5f, kStockMorphStart, kStockMorphStart + 0.5f);
+    for (int spacing = 1; spacing <= 32; spacing *= 2)
+    {
+        const float node = 16.0f * static_cast<float>(spacing);
+        length += sprintf_s(line + length, sizeof(line) - length, " %d m %.0f-%.0f (stock %.0f-%.0f)%s", spacing,
+            kExtendedMorphStart * node, (kExtendedMorphStart + 0.5f) * node, kStockMorphStart * node,
+            (kStockMorphStart + 0.5f) * node, spacing < 32 ? "," : ".");
+    }
+    Log(line);
+    StartMemoryWatch();
     return true;
 }
 
@@ -314,6 +367,8 @@ extern "C" __declspec(dllexport) void __cdecl InitializeASI()
     gameImage = image;
     if (options.lodDistance > 100 && !ExtendLodDistance(image, options.lodDistance))
         Log("Could not extend the LOD distance.");
+    if (options.terrainDistance > 0 && !ExtendTerrainDistance(image))
+        Log("Could not extend the terrain mesh distance.");
     shaderOptions = {kSoftGlowEdge[options.softGlow], options.water, options.sky, options.clouds > 0,
         options.fog > 0 || options.sunShafts > 0 || options.clouds > 0 || options.bounce > 0 || options.precipitation > 0 ||
             options.skyAmbient > 0 || options.cloudShadows > 0 || options.weatherGrade > 0 || options.distantGrass > 0 ||

@@ -1399,6 +1399,27 @@
       ]
     },
     {
+      "key": "TerrainDistance",
+      "label": "Terrain Mesh Distance",
+      "default": "0",
+      "group": "Distance",
+      "apply": "restart",
+      "description": "Keeps the finer ground mesh further out, so hills keep their shape further away. Draws more terrain triangles.",
+      "choices": [
+        {
+          "value": "0",
+          "label": "Stock",
+          "chip": "Vanilla",
+          "description": "The game's terrain mesh rings."
+        },
+        {
+          "value": "1",
+          "label": "Extended",
+          "description": "Each mesh level reaches 22% further."
+        }
+      ]
+    },
+    {
       "key": "TerrainSmoothing",
       "label": "Terrain Smoothing",
       "default": "0",
