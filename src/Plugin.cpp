@@ -468,6 +468,11 @@ extern "C" __declspec(dllexport) void __cdecl InitializeASI()
 
     MigrateAntiAliasing(ini.c_str());
     auto options = ReadOptions(ini.c_str());
+    if (options.hdr && (GetAsyncKeyState(VK_SHIFT) & 0x8000))
+    {
+        options.hdr = 0;
+        Log("Shift held at startup. HDR disabled for this session.");
+    }
     options.frameLimit = FrameLimit(jc2::PageFile(root, "jc2.graphics-options", "FRAME_LIMIT"));
     jc2::DisplayOptionsV1 display{};
     display.renderScale = static_cast<unsigned>(options.renderScale);

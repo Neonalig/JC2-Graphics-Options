@@ -1,8 +1,12 @@
 # Graphics Options
 
+For a black screen with HDR enabled, hold Shift while launching JC2 until Loading Mods closes. This skips HDR for one session and keeps your saved settings.
+
 Install [Asset Composition](https://github.com/Neonalig/JC2-Asset-Composition) 1.30.0 or later and deploy the ZIP through Vortex. Set Frame Rate Cap in **Resolution Settings**. Off leaves the game uncapped by this mod. V-Sync and driver limits still apply. Set other options in **Mods > Graphics Options**. Accept changes and restart JC2. Settings are saved per profile.
 
-**Quality Preset** uses SMAA + MSAA 4x on Recommended and TAA with 50% sharpening on Extreme. Vanilla keeps the game's anti-aliasing. Existing profiles keep their settings and may show Custom after an update. Select a preset again to apply its new settings.
+**Quality Preset** uses SMAA + MSAA 4x on Recommended. Extreme sets TAA, High sharpening, Cinematic Bokeh, 400% shadow distance, 300% LOD distance, Horizon grass and the highest lighting, water, sky and terrain settings. High Texture Shimmer Reduction softens distant textures. Far Traffic needs Living Panau with Far Traffic enabled.
+
+Vanilla restores the game defaults for all preset controls. Presets leave display settings, HDR, brightness, camera controls, film grain, screen edge fade and water texture packs alone. Existing profiles keep their settings and may show Custom after an update. Select a preset again to apply its new settings.
 
 **TAA** uses the game's Motion Blur data to follow moving objects. Enable Motion Blur in JC2 for the best coverage. Without valid motion data, TAA follows the camera alone. Selecting Extreme leaves Motion Blur unchanged.
 
@@ -50,7 +54,7 @@ The mod passes the choices to JC2 as launch options at startup, the same way Ste
 | Terrain Mesh Distance | None. Draws every terrain mesh node the game keeps loaded (8 x 8 per level instead of 7 x 7) and moves each level's blend to the next coarser one out to match |
 | Distant Lights | None. Draws the world's placed lights as glowing points past 100 m at night before the HUD |
 | Texture Mips | None. Asset Composition rebuilds every texture with a short mip chain from the game archives, or from a loose texture mod over it |
-| Quality Preset | None. Sets the shadow, texture, anti-aliasing and atmosphere rows together |
+| Quality Preset | None. Sets effects, textures, atmosphere and draw distances together |
 | Render Scale | None. Asset Composition renders the 3D scene at 50% to 200% of the window and scales it to fit |
 | HUD Resolution | None. Native draws the HUD at the window resolution when Render Scale or HDR is on |
 | HDR, HDR Paper White, HDR Peak Brightness, HDR Contrast, HDR Saturation, HDR Highlights | None. Asset Composition presents an HDR10 or scRGB swap chain and expands highlights |
@@ -99,7 +103,7 @@ V-Sync, Film Grain, Screen Edge Fade, Ambient Occlusion, HBAO, Geometric Detail,
 38. If DXVK is installed, check HDR in the same way. The log should list the DXGI path from the game folder.
 39. Shadow Resolution: High. Shadow edges on the ground, under cars and from palm leaves should be sharper and shimmer less than Standard. A saved Very High from an older version shows as High.
 40. Shadow Distance 200% with Shadow Resolution High: distant shadows should reach further and keep their edges.
-41. Pick Recommended and check Anti-Aliasing shows SMAA + MSAA 4x. Pick Extreme and check Anti-Aliasing shows TAA and Sharpening shows Medium (50%). Change Height Fog and check the preset shows Custom. Pick Vanilla and check Anti-Aliasing returns to Game Setting.
+41. Pick Recommended and check Anti-Aliasing shows SMAA + MSAA 4x. Pick Extreme and check TAA, High sharpening, 400% Shadow Distance and Horizon grass. Change Height Fog and check the preset shows Custom. Pick Vanilla and check Anti-Aliasing returns to Game Setting, Shadow Distance to 100% and Distant Grass to Off.
 42. With the [Enhanced Edition](https://github.com/Neonalig/JC2-Enhanced-Edition-FOMOD) road textures deployed and Texture Mips Fade Detail, check `AssetComposition.log` has "base_atlas_dif.dds mip chain rebuilt from a loose asset" and the roads keep the Enhanced Edition look up close.
 43. Soft Light Glow: Soft. Check the log has "Shader swaps installed: soft light glow fades over 50% of each glow's radius", "Found the 4x linear depth shader." with 4x MSAA (1x, 2x or 8x for the other modes), "Replaced the soft light glow vertex shader." and "Replaced the soft light glow shader." and, once in the world, "Captured WxH scene depth" once at the render size, repeated only after a resolution change. Report any "draws at another size" line. Stand near red alarm lights and lamps on walls: the glow should keep the size and brightness it has with Off and fade out where it meets the wall and ledge instead of ending in a hard line. Try Softer: the fade should be wider, the brightness the same. Check glows in water reflections, through windows and at a distance still show, and report any glow that vanishes or flickers.
 44. Select Enhanced Water. Check GraphicsOptions.log for "Replaced the standard water shader." and "Replaced the standard water vertex shader." With NVIDIA GPU Water Simulation on, both lines omit "standard". Look for "Started drawing the sea" in gameplay. Compare with Vanilla at the same spots.
