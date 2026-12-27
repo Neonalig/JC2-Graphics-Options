@@ -1353,6 +1353,40 @@ Shot RainOnBeach()
     return setting;
 }
 
+/// <summary>A 15 m/s crosswind carries rain 9 m sideways for every 9 m fallen at every distance.</summary>
+int RainDirection(const char* folder)
+{
+    auto setting = RainOnBeach();
+    setting.forward = {0, 0, 1};
+    setting.wind = 15.0f;
+    auto frame = Prepare(setting);
+    const float sky[]{0.1f, 0.1f, 0.1f, 1.0f}, farDepth[]{50000.0f, 0, 0, 0};
+    device->ClearRenderTargetView(frame.color.target.Get(), sky);
+    device->ClearRenderTargetView(frame.linear.target.Get(), farDepth);
+    sentWeather.windDirection[0] = 1.0f;
+    sentWeather.windDirection[1] = 0.0f;
+    shotWetness = 0.0f;
+    const auto image = DrawPrecipitation(setting, frame);
+    sentWeather = {};
+    shotWetness = -1.0f;
+    if (image.empty())
+        return 1;
+    if (folder)
+        WriteImage(std::string(folder) + "/rain-crosswind.bmp", image);
+    double along = 0, across = 0;
+    for (UINT y = 0; y + 1 < kHeight; ++y)
+        for (UINT x = 1; x + 1 < kWidth; ++x)
+        {
+            const auto* p = &image[(y * kWidth + x) * 4];
+            const auto a = Luma(p) - Luma(p + (kWidth + 1) * 4);
+            const auto b = Luma(p) - Luma(p + (kWidth - 1) * 4);
+            along += a * a;
+            across += b * b;
+        }
+    std::printf("  Crosswind rain: variation along streaks %.3f, across %.3f.\n", along, across);
+    return across > 0 && along < 0.35 * across ? 0 : 1;
+}
+
 Shot RainAtNight()
 {
     auto setting = RainOnBeach();
@@ -2372,6 +2406,48 @@ int SurfaceReflection(Float3 eye)
     return peak > 0.001f;
 }
 
+/// <summary>A displaced geometry edge must follow the swimmer in the final colour image.</summary>
+int SwimmerEdge(Float3 eye)
+{
+    const auto shot = Panau("swimmer-edge", eye, eye + Float3{40, 0, 30}, "midday");
+    graphics::SceneFilters chosen{};
+    chosen.underwater = true;
+    chosen.fog = 1;
+    const auto render = [&](int offset) {
+        auto frame = Prepare(shot);
+        std::vector<float> pixels(kWidth * kHeight * 4, 0.08f);
+        std::vector<float> depth(kWidth * kHeight, 2.0f);
+        for (int y = 0; y < int(kHeight); ++y)
+        {
+            const int mid = y * kWidth + kWidth / 2;
+            std::fill_n(pixels.begin() + mid * 4, kWidth * 2, 0.32f);
+            std::fill_n(depth.begin() + mid + offset, kWidth / 2 - offset, 45.0f);
+        }
+        device->UpdateSubresource(frame.color.texture.Get(), 0, nullptr, pixels.data(), kWidth * 16, 0);
+        device->UpdateSubresource(frame.linear.texture.Get(), 0, nullptr, depth.data(), kWidth * 4, 0);
+        return DrawScene(shot, frame, chosen);
+    };
+    const auto aligned = render(0);
+    if (aligned.empty())
+        return 1;
+    double error = 0;
+    for (int offset : {-2, 2})
+    {
+        const auto shifted = render(offset);
+        if (shifted.empty())
+            return 1;
+        for (int y = kHeight / 3; y < int(kHeight * 2 / 3); ++y)
+            for (int x = -2; x < 2; ++x)
+            {
+                const int blue = (y * kWidth + kWidth / 2 + x) * 4 + 2;
+                error += std::fabs(aligned[blue] - shifted[blue]);
+            }
+    }
+    error /= 8 * (kHeight / 3);
+    std::printf("  Swimmer outline mean blue error %.5f.\n", error);
+    return error > 0.01;
+}
+
 /// <summary>Looking up from under the sea with the sea surface drawn, as the game draws it over the scene.</summary>
 /// <remarks>Writes each view with its contrast boosted. No five rows' medians may all be darker than both rows 16 px
 /// beyond them by more than 12% of their mean: a dark band across the view. A view drawn while the game skips its depth pass
@@ -2386,6 +2462,7 @@ int RenderUnderwaterUp(const char* folder)
     while (deep.x > island.x - 6000 && PanauHeight(deep.x, deep.z) > 165.0f)
         deep.x -= 100;
     graphics::SetCloudClock(37.0f);
+    failures += SwimmerEdge({deep.x, 196.0f, deep.z});
     failures += SurfaceReflection({deep.x, 199.4f, deep.z});
     for (const char* light : {"midday", "sunset", "night"})
         for (const float pitch : {0.15f, 0.5f, 1.2f})
@@ -3248,6 +3325,8 @@ int main(int argc, char** argv)
         return RenderStars(folder);
     if (!std::strcmp(only, "wet"))
         return RenderWetGround(folder) ? 1 : 0;
+    if (!std::strcmp(only, "rain"))
+        return RainDirection(folder) + Turn(RainOnBeach(), folder) ? 1 : 0;
     if (!std::strcmp(only, "aa"))
         return RenderAntiAliasing(folder) + RenderTemporal(folder) ? 1 : 0;
     if (!std::strcmp(only, "clear"))
@@ -3270,6 +3349,7 @@ int main(int argc, char** argv)
         failures += RenderWater(setting, folder);
     for (const auto& setting : {RainOnBeach(), RainAtNight(), SnowOnHills(), Sandstorm()})
         failures += RenderPrecipitation(setting, folder);
+    failures += RainDirection(folder);
     for (const auto& setting : {StormHills(), Dusk(), Desert(), DesertSandstorm(), JungleNoon()})
         failures += RenderLook(setting, folder);
     for (const auto& setting : {StormHills(), Dusk(), JungleNoon()})

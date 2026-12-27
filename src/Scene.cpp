@@ -1129,8 +1129,7 @@ float4 WetMain(float4 position : SV_Position) : SV_Target
     return float4(base * lerp(1.0, 0.65, wet) + reflection * fresnel * wet * lerp(0.5, 1.0, puddle), 1.0);
 }
 
-// Rain beyond the particles: streak sheets on three cylinders around the camera, snow as falling dots, and blowing
-// dust as wisps that drift with the wind. particleBox holds rain, snow and dust intensity, particleMotion the wind.
+// Three cylinders carry distant precipitation. The rain cylinders lean along the same velocity as nearby drops.
 float4 SheetMain(float4 position : SV_Position) : SV_Target
 {
     float2 uv = position.xy / sizes.xy;
@@ -1143,6 +1142,11 @@ float4 SheetMain(float4 position : SV_Position) : SV_Target
     float angle = atan2(ray.z, ray.x);
     float2 tangent = float2(-sin(angle), cos(angle));
     float windAround = dot(particleMotion.xy, tangent);
+    // At any height along a drop's path, its horizontal intercept at camera height is constant.
+    // Measuring azimuth there keeps a projected streak straight even when looking into a gale.
+    float2 intercept = ray.xz + ray.y * particleMotion.xy * particleMotion.z;
+    float radius = length(intercept);
+    float rainAngle = radius > 0.1 ? atan2(intercept.y, intercept.x) : 0.0;
     float pixel = 2.0 / (projection.y * sizes.y);
     float3 light = ParticleLight(ray);
     float3 sum = 0;
@@ -1157,19 +1161,21 @@ float4 SheetMain(float4 position : SV_Position) : SV_Target
         float around = angle * distance;
         float width = pixel * reach;
         float a = 0.0;
+        float rain = 0.0;
         float3 c = light;
         if (particleBox.x > 0.0)
         {
-            // Streaks lie along their fall: 9 m/s down and the wind around the cylinder.
-            float spacing = 0.009 * distance, cell = 30.0 * spacing;
-            float2 coord = float2(around + height * windAround / 9.0, height + particleLift.y + i * 3.1);
+            float rainReach = distance / max(radius, 1e-3);
+            float fade = smoothstep(0.1, 0.4, radius) * saturate((sceneDistance - rainReach) / (0.3 * rainReach));
+            float spacing = (kTau / 700.0) * distance, cell = 30.0 * spacing;
+            float2 coord = float2(rainAngle * distance, ray.y * rainReach + particleLift.y + i * 3.1);
             float column = floor(coord.x / spacing);
             float offset = Hash(float3(column, i, 1.0)), start = Hash(float3(column, i, 2.0));
             float x = (frac(coord.x / spacing) - 0.2 - 0.6 * offset) * spacing;
-            float thickness = max(0.002, width * 0.7);
+            float thickness = max(0.002, pixel * rainReach * 0.7);
             float segment = frac(coord.y / cell + start);
             float streak = saturate(1.0 - abs(segment - 0.5) / (0.36 / cell));
-            a += exp(-x * x / (thickness * thickness)) * streak * (0.003 / thickness) * particleBox.x * 1.6;
+            rain = exp(-x * x / (thickness * thickness)) * streak * (0.003 / thickness) * particleBox.x * 1.6 * fade;
         }
         if (particleBox.y > 0.0)
         {
@@ -1193,7 +1199,7 @@ float4 SheetMain(float4 position : SV_Position) : SV_Target
             c = lerp(c, particleTint.rgb * light, saturate(dust / max(a + dust, 1e-4)));
             a += dust;
         }
-        a = saturate(a * visible);
+        a = saturate(a * visible + rain);
         sum = sum * (1.0 - a) + c * a;
         alpha = alpha * (1.0 - a) + a;
     }
@@ -1281,12 +1287,39 @@ float UnderwaterDepth(float2 uv)
     return abs((depthTerms.z - z * depthTerms.w) / (z * depthTerms.y - depthTerms.x));
 }
 
+// Geometry precedes the game's image effects. At a silhouette the final colour can
+// belong to the other side of the depth edge. Only move depth with a clear colour match.
+float SwimmerDepth(float2 uv, float3 color, float depth)
+{
+    float best = 0.0, result = depth;
+    float2 stepSize = max(4.0, 0.005 * sizes.y) / sizes.xy;
+    [unroll]
+    for (int axis = 0; axis < 2; ++axis)
+    {
+        float2 offset = axis == 0 ? float2(stepSize.x, 0) : float2(0, stepSize.y);
+        float a = UnderwaterDepth(uv - offset), b = UnderwaterDepth(uv + offset);
+        float nearDepth = min(a, b);
+        if (nearDepth > 10.0 || abs(a - b) < max(0.75, nearDepth * 0.4))
+            continue;
+        float3 left = image.SampleLevel(linearClamp, uv - offset, 0).rgb - color;
+        float3 right = image.SampleLevel(linearClamp, uv + offset, 0).rgb - color;
+        float l = dot(left, left), r = dot(right, right);
+        float match = (max(l, r) - min(l, r) * 4.0) / (max(l, r) + 0.003);
+        if (match > best && min(l, r) < 0.008)
+        {
+            best = match;
+            result = l < r ? a : b;
+        }
+    }
+    return result;
+}
+
 float4 UnderwaterMain(float4 position : SV_Position) : SV_Target
 {
     float2 uv = position.xy / sizes.xy;
     float3 color = image.Load(int3(position.xy, 0)).rgb;
     bool hasDepth = passTerms.x > 0.5;
-    float depth = hasDepth ? UnderwaterDepth(uv) : cameraOrigin.w;
+    float depth = hasDepth ? SwimmerDepth(uv, color, UnderwaterDepth(uv)) : cameraOrigin.w;
     float3 ray = ViewRay(uv);
     float sceneDistance = IsSky(depth) ? 1e6 : length(ViewOffset(uv, depth));
     float3 eye = cameraOrigin.xyz;
@@ -1350,9 +1383,13 @@ float4 UnderwaterMain(float4 position : SV_Position) : SV_Target
         // Caustics on the bed, focused by the waves above it and fading out by 15 m down.
         float3 here = ViewOffset(uv, depth);
         float2 texel = 2.0 / sizes.zw;
-        float3 across = ViewOffset(uv + float2(texel.x, 0.0), UnderwaterDepth(uv + float2(texel.x, 0.0))) - here;
-        float3 down = ViewOffset(uv + float2(0.0, texel.y), UnderwaterDepth(uv + float2(0.0, texel.y))) - here;
-        float3 normal = normalize(cross(across, down));
+        float2 right = uv + float2(texel.x, 0.0), lower = uv + float2(0.0, texel.y);
+        float xDepth = UnderwaterDepth(right), yDepth = UnderwaterDepth(lower);
+        float3 across = ViewOffset(right, xDepth) - here;
+        float3 down = ViewOffset(lower, yDepth) - here;
+        // A triangle spanning the swimmer and the seabed has no meaningful lighting normal.
+        float discontinuity = max(abs(xDepth - depth), abs(yDepth - depth));
+        float3 normal = discontinuity < 0.1 * depth ? normalize(cross(across, down)) : 0.0;
         normal *= normal.y < 0.0 ? -1.0 : 1.0;
         float3 spot = eye + here;
         float overhead = max(sea - spot.y, 0.0);
@@ -2893,7 +2930,8 @@ void DrawPrecipitation(Resources& current, const View& view, ID3D10RenderTargetV
     device->PSSetConstantBuffers(0, 2, buffers);
     if (state.wetness > 0.0f)
         UpdateCover(current, view, seconds);
-    PrecipitationConstants sheet{{rain, snow, dust, state.wetness}, {0.0f, 0.0f, 0.0f, clock}, {wind[0], wind[1], 0.0f, 0.0f},
+    PrecipitationConstants sheet{{rain, snow, dust, state.wetness}, {0.0f, 0.0f, 0.0f, clock},
+        {wind[0], wind[1], kKinds[0].windShare / kKinds[0].fall, 0.0f},
         {current.coverCentre[0], current.coverCentre[1], kCoverCell, static_cast<float>(kCoverCells)},
         {kKinds[2].albedo[0], kKinds[2].albedo[1], kKinds[2].albedo[2], 0.0f},
         {0.0f, static_cast<float>(state.sheets[0]), static_cast<float>(state.sheets[1]), static_cast<float>(state.sheets[2])}};
