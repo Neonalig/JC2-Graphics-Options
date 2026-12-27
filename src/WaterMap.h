@@ -34,7 +34,7 @@ struct Map
 };
 
 /// <summary>Bakes the map from the terrain patches in the archives_win32 tables of the game in folder game.</summary>
-/// <remarks>Returns false and fills error when the tables hold no terrain. Reads about 120 MB.</remarks>
+/// <remarks>Returns false and fills error if any terrain patch is missing or unreadable.</remarks>
 bool Bake(const std::filesystem::path& game, Map& map, std::string& error);
 
 /// <summary>Fills the map's texels from terrain heights in metres, kSize x kSize from the -x, -z corner.</summary>

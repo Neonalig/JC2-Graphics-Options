@@ -1984,8 +1984,19 @@ bool BakePanau()
     if (!panau.texels.empty())
         return true;
     std::string error;
-    if (graphics::watermap::Bake(JC2_GAME, panau, error))
-        return true;
+    using namespace graphics::watermap;
+    if (Bake(JC2_GAME, panau, error))
+    {
+        // Stock heights on a flat patch and the isolated ridge that shared edges could not place.
+        const auto height = [](int x, int z) { return panau.texels[(z * kSize + x) * 4]; };
+        if (panau.patches == 4096 &&
+            std::abs(height(10 * 32, 17 * 32) - Metres(5053)) < 0.001f &&
+            std::abs(height(18 * 32, 32 * 32) - Metres(4888)) < 0.001f &&
+            std::abs(height(18 * 32 + 4, 32 * 32 + 17) - Metres(5289)) < 0.01f)
+            return true;
+        panau.texels.clear();
+        error = "unexpected stock terrain heights or patch count";
+    }
     std::printf("  Could not bake the water map: %s.\n", error.c_str());
     return false;
 }
