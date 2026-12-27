@@ -4,6 +4,7 @@
 #include "JC2Display.h"
 #include "JC2Loading.h"
 #include "Shaders.h"
+#include "ShaderCache.h"
 #include "SmaaData.h"
 #include "WaterMap.h"
 #include "Lights.h"
@@ -2234,8 +2235,7 @@ bool CompileCached(const char* name, const char* source, size_t size, const D3D_
         }
     }
     ComPtr<ID3DBlob> code, errors;
-    if (FAILED(D3DCompile(source, size, name, macros, nullptr, entry, profile, D3DCOMPILE_OPTIMIZATION_LEVEL3, 0, &code,
-            &errors)))
+    if (FAILED(shadercache::Compile(source, size, name, macros, entry, profile, &code, &errors)))
     {
         if (errors)
             Write(static_cast<const char*>(errors->GetBufferPointer()));
@@ -3917,7 +3917,8 @@ namespace scene
 /// <summary>Compiles the filter shaders for the chosen settings by building them once on a WARP device.</summary>
 bool CompileFilters()
 {
-    jc2::SetLoadingProgress(-1, "Compiling Scene Filters");
+    jc2::SetLoadingProgress(-1, "Loading Scene Filters");
+    shadercache::counts = {};
     const ULONGLONG started = GetTickCount64();
     ComPtr<ID3D10Device> device;
     bool compiled = SUCCEEDED(D3D10CreateDevice(nullptr, D3D10_DRIVER_TYPE_WARP, nullptr, 0, D3D10_SDK_VERSION, &device));
@@ -3931,6 +3932,7 @@ bool CompileFilters()
                                                : "Could not compile the scene filter shaders ahead (%.1f s).",
         (GetTickCount64() - started) / 1000.0);
     Write(line);
+    shadercache::Report("Scene filter", &Write);
     compilingFilters = false;
     return compiled;
 }

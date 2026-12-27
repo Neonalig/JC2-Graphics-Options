@@ -8,6 +8,7 @@
 #include "Options.h"
 #include "Scene.h"
 #include "Shaders.h"
+#include "ShaderCache.h"
 #include "WaterMap.h"
 #include "Lights.h"
 #include "WaterTextures.h"
@@ -567,6 +568,7 @@ extern "C" __declspec(dllexport) void __cdecl InitializeASI()
         Log("Could not extend the terrain mesh distance.");
     shaderOptions = {kSoftGlowEdge[options.softGlow], options.water, options.sky, options.clouds > 0,
         true, true, options.precipitation, options.terrainDetail, *logPath != L'\0', true};
+    graphics::shadercache::Initialize(root);
     if (shaderOptions.Any())
         graphics::QueueShaderCompile(shaderOptions, &Log);
     if ((options.mipBias > 0 || shaderOptions.Any()) &&

@@ -1,4 +1,5 @@
 #include "Shaders.h"
+#include "ShaderCache.h"
 #include "JC2Loading.h"
 #include "GpuTimer.h"
 #include "Ocean.h"
@@ -1488,8 +1489,8 @@ bool CompileCode(const char* name, bool vertex, const char* source, const char* 
     std::vector<D3D_SHADER_MACRO> defines(macros);
     defines.push_back({});
     ComPtr<ID3DBlob> errors;
-    if (FAILED(D3DCompile(source, std::strlen(source), name, defines.data(), nullptr, entry, vertex ? "vs_4_0" : "ps_4_0",
-            D3DCOMPILE_OPTIMIZATION_LEVEL3, 0, &code, &errors)))
+    if (FAILED(shadercache::Compile(source, std::strlen(source), name, defines.data(), entry,
+            vertex ? "vs_4_0" : "ps_4_0", &code, &errors)))
     {
         char line[96];
         std::snprintf(line, sizeof(line), "Could not compile the %s shader.", name);
@@ -1567,12 +1568,14 @@ HANDLE queuedDone{};
 
 bool CompileJob()
 {
-    jc2::SetLoadingProgress(-1, "Compiling Shader Swaps");
+    jc2::SetLoadingProgress(-1, "Loading Shader Swaps");
+    shadercache::counts = {};
     const ULONGLONG started = GetTickCount64();
     queuedResult = Compile(queuedOptions);
     char line[96];
     std::snprintf(line, sizeof(line), "Compiled the shader swaps in %.1f s.", (GetTickCount64() - started) / 1000.0);
     Write(line);
+    shadercache::Report("Shader swap", &Write);
     SetEvent(queuedDone);
     return queuedResult;
 }

@@ -1,4 +1,5 @@
 #include "Lights.h"
+#include "GeneratedCache.h"
 #include "JC2Loading.h"
 
 #include "../third_party/zlib/zlib.h"
@@ -348,11 +349,15 @@ bool ReadAt(std::ifstream& archive, std::uint32_t offset, std::size_t count, Byt
 
 /// <summary>Collects the lights of every permanent location file in a compressed bundle.</summary>
 /// <remarks>Returns the number of location files read.</remarks>
-int ReadBundle(std::ifstream& archive, std::uint32_t offset, std::uint32_t size, std::vector<Light>& lights)
+int ReadBundle(std::ifstream& archive, std::uint32_t offset, std::uint32_t size, std::vector<Light>& lights, bool& complete)
 {
     Bytes packed;
-    if (!ReadAt(archive, offset, std::min<std::size_t>(size, kHeadBytes), packed) || packed.size() < 2 ||
-        packed[0] != 0x78 || (packed[0] * 256 + packed[1]) % 31)
+    if (!ReadAt(archive, offset, std::min<std::size_t>(size, kHeadBytes), packed))
+    {
+        complete = false;
+        return 0;
+    }
+    if (packed.size() < 2 || packed[0] != 0x78 || (packed[0] * 256 + packed[1]) % 31)
         return 0;
     std::vector<Member> members;
     {
@@ -370,7 +375,10 @@ int ReadBundle(std::ifstream& archive, std::uint32_t offset, std::uint32_t size,
     if (!end || size > kLargestBundle)
         return 0;
     if (packed.size() < size && !ReadAt(archive, offset, size, packed))
+    {
+        complete = false;
         return 0;
+    }
     Inflater whole(packed);
     whole.Fill(end);
     int files = 0;
@@ -399,41 +407,128 @@ std::mutex readyLock;
 std::unique_ptr<Set> ready;
 std::atomic<const Set*> published{};
 
+using Tables = std::vector<std::filesystem::path>;
+
+Tables TablesIn(const std::filesystem::path& game, std::error_code& code)
+{
+    Tables archiveTables;
+    for (std::filesystem::directory_iterator it(game / "archives_win32", code), end; !code && it != end; it.increment(code))
+    {
+        const auto& path = it->path();
+        if (path.filename().wstring().rfind(L"pc", 0) == 0 && path.extension() == L".tab")
+            archiveTables.push_back(path);
+    }
+    // Asset Composition's order: the highest numbered table wins a key.
+    std::sort(archiveTables.rbegin(), archiveTables.rend());
+    return archiveTables;
+}
+
+// A new high-priority table can replace any bundle. Include every pair in lookup order.
+Bytes LightKey(const Tables& archiveTables)
+{
+    Bytes key{1}; // Bump when the light selection or vertex layout changes.
+    const auto append = [&](const auto& value) {
+        const auto* bytes = reinterpret_cast<const std::uint8_t*>(&value);
+        key.insert(key.end(), bytes, bytes + sizeof(value));
+    };
+    for (const auto& table : archiveTables)
+    {
+        const auto name = table.filename().wstring();
+        for (wchar_t c : name)
+            append(c);
+        append(L'\0');
+        for (const auto& path : {table, std::filesystem::path(table).replace_extension(L".arc")})
+        {
+            HANDLE file = CreateFileW(path.c_str(), FILE_READ_ATTRIBUTES, FILE_SHARE_READ | FILE_SHARE_WRITE |
+                FILE_SHARE_DELETE, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+            if (file == INVALID_HANDLE_VALUE)
+                return {};
+            BY_HANDLE_FILE_INFORMATION info{};
+            FILE_BASIC_INFO basic{};
+            const bool ok = GetFileInformationByHandle(file, &info) &&
+                GetFileInformationByHandleEx(file, FileBasicInfo, &basic, sizeof(basic));
+            CloseHandle(file);
+            if (!ok || (info.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY))
+                return {};
+            append(info.dwVolumeSerialNumber);
+            append(info.nFileIndexHigh);
+            append(info.nFileIndexLow);
+            append(info.nFileSizeHigh);
+            append(info.nFileSizeLow);
+            append(info.ftLastWriteTime);
+            append(basic.ChangeTime);
+        }
+    }
+    return archiveTables.empty() ? Bytes{} : key;
+}
+
+bool ReadLights(const std::filesystem::path& file, const Bytes& key, Set& set)
+{
+    Bytes bytes;
+    if (!cache::Load(file, key, bytes) || bytes.size() <= sizeof(int) || (bytes.size() - sizeof(int)) % sizeof(Light))
+        return false;
+    std::memcpy(&set.files, bytes.data(), sizeof(int));
+    if (set.files <= 0)
+        return false;
+    set.lights.resize((bytes.size() - sizeof(int)) / sizeof(Light));
+    std::memcpy(set.lights.data(), bytes.data() + sizeof(int), bytes.size() - sizeof(int));
+    return true;
+}
+
+bool WriteLights(const std::filesystem::path& file, const Bytes& key, const Set& set)
+{
+    Bytes bytes(sizeof(int) + sizeof(Light) * set.lights.size());
+    std::memcpy(bytes.data(), &set.files, sizeof(int));
+    std::memcpy(bytes.data() + sizeof(int), set.lights.data(), bytes.size() - sizeof(int));
+    return cache::Store(file, key, bytes);
+}
+
+bool BakeTables(const Tables& archiveTables, Set& set);
+
+bool LoadLights(const std::filesystem::path& game, const std::filesystem::path& file, Set& set)
+{
+    std::error_code code;
+    const auto archiveTables = TablesIn(game, code);
+    const auto key = code ? Bytes{} : LightKey(archiveTables);
+    if (!key.empty() && ReadLights(file, key, set))
+        return true;
+    jc2::SetLoadingProgress(-1, "Baking Distant Lights");
+    if (!BakeTables(archiveTables, set) || set.lights.empty() || key.empty())
+        return false;
+    // Don't persist an incomplete set if the archive list changed during the bake.
+    const auto current = TablesIn(game, code);
+    if (!code && key == LightKey(current) && !WriteLights(file, key, set) && logLine)
+        logLine("Could not save the distant lights cache.");
+    return false;
+}
+
 void Load()
 {
-    jc2::SetLoadingProgress(-1, "Baking Distant Lights");
+    jc2::SetLoadingProgress(-1, "Loading Distant Lights");
+    const auto start = std::chrono::steady_clock::now();
     Set set;
-    std::string error;
-    if (!Bake(gamePath, set, error))
+    const bool hit = LoadLights(gamePath, cache::Folder(gamePath) / L"DistantLights.bin", set);
+    set.seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
+    if (set.lights.empty())
     {
         if (logLine)
-            logLine(("Could not bake the distant lights: " + error + ".").c_str());
+            logLine("Could not find distant lights in archives_win32.");
         return;
     }
     if (logLine)
     {
         char line[200];
-        std::snprintf(line, sizeof(line), "Baked %zu distant lights from %d location files in %.1f s.", set.lights.size(),
-            set.files, set.seconds);
+        std::snprintf(line, sizeof(line), "%s %zu distant lights from %d location files in %.3f s.",
+            hit ? "Loaded from cache:" : "Baked", set.lights.size(), set.files, set.seconds);
         logLine(line);
     }
     Publish(std::move(set));
 }
-}
 
-bool Bake(const std::filesystem::path& game, Set& set, std::string& error)
+bool BakeTables(const Tables& tableFiles, Set& set)
 {
-    const auto started = std::chrono::steady_clock::now();
-    std::vector<std::filesystem::path> tableFiles;
-    std::error_code code;
-    for (const auto& entry : std::filesystem::directory_iterator(game / "archives_win32", code))
-    {
-        const auto name = entry.path().filename().wstring();
-        if (name.rfind(L"pc", 0) == 0 && entry.path().extension() == L".tab")
-            tableFiles.push_back(entry.path());
-    }
-    // Asset Composition's order: the highest numbered table wins a key.
-    std::sort(tableFiles.rbegin(), tableFiles.rend());
+    bool complete = true;
+    set.files = 0;
     std::unordered_set<std::uint32_t> seen;
     std::vector<Light> lights;
     for (const auto& table : tableFiles)
@@ -441,13 +536,19 @@ bool Bake(const std::filesystem::path& game, Set& set, std::string& error)
         std::ifstream index(table, std::ios::binary);
         std::ifstream archive(std::filesystem::path(table).replace_extension(L".arc"), std::ios::binary);
         if (!index || !archive)
+        {
+            complete = false;
             continue;
+        }
         std::uint32_t alignment{};
-        index.read(reinterpret_cast<char*>(&alignment), 4);
+        if (!index.read(reinterpret_cast<char*>(&alignment), 4))
+            complete = false;
         std::uint32_t row[3];
         while (index.read(reinterpret_cast<char*>(row), sizeof(row)))
             if (seen.insert(row[0]).second && row[2] >= 16)
-                set.files += ReadBundle(archive, row[1], row[2], lights);
+                set.files += ReadBundle(archive, row[1], row[2], lights, complete);
+        if (!index.eof() || index.gcount() != 0)
+            complete = false;
     }
     // A light placed twice, in a world cell and a town file, draws once.
     std::unordered_set<std::uint64_t> places;
@@ -461,6 +562,15 @@ bool Bake(const std::filesystem::path& game, Set& set, std::string& error)
         light.seed = static_cast<float>((key * 0x9E3779B97F4A7C15ull) >> 40) / 16777216.0f;
         set.lights.push_back(light);
     }
+    return complete;
+}
+}
+
+bool Bake(const std::filesystem::path& game, Set& set, std::string& error)
+{
+    const auto started = std::chrono::steady_clock::now();
+    std::error_code code;
+    BakeTables(TablesIn(game, code), set);
     set.seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - started).count();
     if (set.lights.empty())
         error = "found no lights in " + (game / "archives_win32").string();
