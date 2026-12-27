@@ -60,6 +60,12 @@ ID3D10ShaderResourceView* SceneDepth();
 /// frame.</remarks>
 unsigned SceneDepthDraws();
 
+/// <summary>Tracks full-resolution geometry depth for submerged cameras while JC2 skips linear depth.</summary>
+void BeginSubmergedDepth(bool capture);
+
+/// <summary>Ends capture and returns this frame's reversed hardware depth snapshot, or null without a matching geometry pass.</summary>
+ID3D10ShaderResourceView* SubmergedDepth();
+
 /// <summary>Starts a scene with no object motion. TAA requests the next resolved velocity buffer.</summary>
 void BeginMotionFrame(bool capture);
 

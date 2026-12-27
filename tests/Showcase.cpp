@@ -1279,6 +1279,8 @@ std::vector<float> DrawScene(const Shot& setting, Frame& frame, const graphics::
     view.hasSun = true;
     view.depth = frame.linear.view.Get();
     view.depthCurrent = !staleDepth;
+    if (staleDepth)
+        view.submergedDepth = graphics::SubmergedDepth();
     const float total = setting.rain + setting.snow + setting.dust;
     view.precipitation = total;
     graphics::AtmosphereOverride weather = sentWeather;
@@ -1287,7 +1289,8 @@ std::vector<float> DrawScene(const Shot& setting, Frame& frame, const graphics::
     weather.dustShare = total > 0.0f ? setting.dust / total : 0.0f;
     weather.windSpeed = setting.wind;
     // The clouds the game's weather would show: broken when dry, overcast in heavy rain.
-    weather.cloudCoverage = 0.6f + 0.35f * setting.rain;
+    if (weather.cloudCoverage < 0.0f)
+        weather.cloudCoverage = 0.6f + 0.35f * setting.rain;
     graphics::SetAtmosphereOverride(&weather, true);
     using namespace graphics::scene;
     if (shotWetness >= 0.0f)
@@ -1646,6 +1649,38 @@ Shot Waterfront()
             Noise(x, z) * 2.0f;
     };
     return setting;
+}
+
+/// <summary>Overcast haze corrects a blue ridge without recolouring a blue object near the camera.</summary>
+int RenderOvercastDistance()
+{
+    auto setting = ClearCoast();
+    setting.forward = {0, 0, 1};
+    auto frame = Prepare(setting);
+    const float blue[]{0.07f, 0.25f, 0.48f, 1.0f};
+    device->ClearRenderTargetView(frame.color.target.Get(), blue);
+    std::vector<float> depth(kWidth * kHeight, 1800.0f);
+    for (UINT y = 0; y < kHeight; ++y)
+        std::fill_n(depth.begin() + y * kWidth, kWidth / 2, 5.0f);
+    device->UpdateSubresource(frame.linear.texture.Get(), 0, nullptr, depth.data(), kWidth * sizeof(float), 0);
+    sentWeather = {};
+    sentWeather.cloudCoverage = 0.8f;
+    sentWeather.fogDensity = 2.2f;
+    sentWeather.fogColor[0] = 0.52f, sentWeather.fogColor[1] = 0.55f, sentWeather.fogColor[2] = 0.58f;
+    sentWeather.fogColorWeight = 0.45f;
+    graphics::SceneFilters chosen{};
+    chosen.fog = 3;
+    const auto picture = DrawScene(setting, frame, chosen);
+    sentWeather = {};
+    if (picture.empty())
+        return 1;
+    const auto cast = [&](UINT x) {
+        const auto i = (kHeight / 2 * kWidth + x) * 4;
+        return picture[i + 2] - picture[i];
+    };
+    const float closeBlue = cast(kWidth / 2 - 10), farBlue = cast(kWidth / 2 + 10);
+    std::printf("  Overcast blue minus red: nearby %.3f, ridge %.3f.\n", closeBlue, farBlue);
+    return closeBlue > 0.39f && farBlue > 0.0f && farBlue < 0.17f ? 0 : 1;
 }
 
 /// <summary>Height Fog Medium on a clear day keeps the far land and sea in colour: the chroma of the band around the
@@ -2300,6 +2335,17 @@ int RenderFarTraffic(const char* folder)
     return failures;
 }
 
+void CaptureGeometry(const Frame& frame)
+{
+    graphics::BeginSubmergedDepth(true);
+    auto& capture = graphics::shaders::submerged;
+    graphics::shaders::depthWidth = kWidth;
+    graphics::shaders::depthHeight = kHeight;
+    capture.Bind(device.Get(), frame.depthView.Get());
+    capture.draws = 100;
+    capture.Bind(device.Get(), nullptr);
+}
+
 /// <summary>Looking up from under the sea with the sea surface drawn, as the game draws it over the scene.</summary>
 /// <remarks>Writes each view with its contrast boosted. No five rows' medians may all be darker than both rows 16 px
 /// beyond them by more than 12% of their mean: a dark band across the view. A view drawn while the game skips its depth pass
@@ -2333,13 +2379,55 @@ int RenderUnderwaterUp(const char* folder)
                     DrawScene(above, primed, chosen, true);
                     auto frame = Prepare(shot);
                     DrawWater(shot, frame, false);
+                    if (stale)
+                    {
+                        CaptureGeometry(frame);
+                        failures += !graphics::SubmergedDepth();
+                        device->ClearDepthStencilView(frame.depthView.Get(), D3D10_CLEAR_DEPTH, 0.0f, 0);
+                    }
                     staleDepth = stale;
                     auto drawn = DrawScene(shot, frame, chosen, true);
                     staleDepth = false;
+                    graphics::BeginSubmergedDepth(false);
+                    failures += graphics::SubmergedDepth() != nullptr;
                     delete graphics::scene::resources;
                     graphics::scene::resources = nullptr;
                     return drawn;
                 };
+                if (down == 4.0f && !std::strcmp(light, "midday"))
+                {
+                    // A two-tone swimmer spans the centre of the view, in front of the surface.
+                    for (bool recover : {false, true})
+                    {
+                        auto frame = Prepare(shot);
+                        const UINT mid = kWidth / 2;
+                        std::vector<float> bands(kWidth * kHeight * 4);
+                        for (UINT y = 0; y < kHeight; ++y)
+                            for (UINT x = 0; x < kWidth; ++x)
+                                std::fill_n(&bands[(y * kWidth + x) * 4], 4, x < mid ? 0.1f : 0.7f);
+                        device->UpdateSubresource(frame.color.texture.Get(), 0, nullptr, bands.data(), kWidth * 16, 0);
+                        device->ClearDepthStencilView(frame.depthView.Get(), D3D10_CLEAR_DEPTH, kNear / 2.0f - kFarTerm, 0);
+                        if (recover)
+                            CaptureGeometry(frame);
+                        staleDepth = true;
+                        const auto result = DrawScene(shot, frame, chosen);
+                        staleDepth = false;
+                        graphics::BeginSubmergedDepth(false);
+                        if (result.empty())
+                        {
+                            ++failures;
+                            continue;
+                        }
+                        for (UINT y = kHeight / 4; y < kHeight * 3 / 4; y += 8)
+                        {
+                            float contrast = 0;
+                            for (UINT x = 1; x <= 32; ++x)
+                                contrast += Luma(&result[(y * kWidth + mid + x) * 4]) -
+                                    Luma(&result[(y * kWidth + mid - x) * 4]);
+                            failures += contrast / 32 < 0.25f;
+                        }
+                    }
+                }
                 const auto image = render(false);
                 if (image.empty())
                 {
@@ -2368,8 +2456,7 @@ int RenderUnderwaterUp(const char* folder)
                         worst = dip / std::max(around, 1e-4f), band = static_cast<int>(y);
                 }
                 const auto guessed = render(true);
-                // Medians, so the bright window to the sky above, which a scene without depth places a little
-                // differently, does not swing the comparison.
+                // Medians keep isolated glints and specks from dominating the comparison.
                 const auto median = [](const std::vector<float>& pixels) {
                     std::vector<float> lumas(pixels.size() / 4);
                     for (size_t i = 0; i < lumas.size(); ++i)
@@ -2379,7 +2466,7 @@ int RenderUnderwaterUp(const char* folder)
                 };
                 const double fresh = median(image);
                 const double ratio = fresh > 0 && guessed.size() == image.size() ? median(guessed) / fresh : 0;
-                std::printf("  %s: %s; without the game's depth %.0f%% as bright.\n", shot.name,
+                std::printf("  %s: %s; recovered depth %.0f%% as bright.\n", shot.name,
                     band < 0 ? "no dark band" : "a dark band", ratio * 100.0);
                 failures += ratio > 0.67 && ratio < 1.5 ? 0 : 1;
                 if (band >= 0)
@@ -3137,7 +3224,7 @@ int main(int argc, char** argv)
     if (!std::strcmp(only, "aa"))
         return RenderAntiAliasing(folder) + RenderTemporal(folder) ? 1 : 0;
     if (!std::strcmp(only, "clear"))
-        return RenderClearDistance(ClearCoast(), folder) + RenderClearDistance(Waterfront(), folder) ? 1 : 0;
+        return RenderOvercastDistance() + RenderClearDistance(ClearCoast(), folder) + RenderClearDistance(Waterfront(), folder) ? 1 : 0;
     if (!std::strcmp(only, "bright"))
     {
         int dark = 0;
@@ -3164,6 +3251,7 @@ int main(int argc, char** argv)
     failures += RenderAntiAliasing(folder);
     failures += RenderTemporal(folder);
     failures += RenderClearDistance(ClearCoast(), folder) + RenderClearDistance(Waterfront(), folder);
+    failures += RenderOvercastDistance();
     failures += RenderFlash(folder);
     failures += Turn(RainOnBeach(), folder) + Turn(Sandstorm(), folder);
     failures += RenderPanau(folder);

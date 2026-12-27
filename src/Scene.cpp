@@ -379,7 +379,10 @@ float4 SkyMain(float4 position : SV_Position) : SV_Target
         for (int i = 0; i < 4; ++i)
         {
             float2 uv = (floor(position.xy) + (float2(i, j) + 0.5) / 4.0) / passTerms.zw;
-            float band = saturate(1.0 - abs(ViewRay(uv).y) * 20.0);
+            // A ridge can hide the entire horizon. Sample higher under overcast skies.
+            float elevation = ViewRay(uv).y;
+            float band = saturate(1.0 - abs(elevation) * (elevation > 0.0 ?
+                lerp(20.0, 3.0, smoothstep(0.6, 0.8, weatherTerms.w)) : 20.0));
             float weight = IsSky(DepthAt(uv)) ? band : 0.0;
             float3 color = image.Load(int3(clamp(int2(uv * sizes.xy), 0, last), 0)).rgb;
             sum += float4(color * weight, weight);
@@ -464,8 +467,24 @@ float4 FogMain(float4 position : SV_Position) : SV_Target
     float horizon = smoothstep(cameraOrigin.w * 0.6, cameraOrigin.w, distance) *
         saturate(1.0 - abs(ray.y) * (IsSky(depth) && ray.y >= 0.0 ? 40.0 : 12.0));
     float total = 1.0 - (1.0 - amount) * (1.0 - horizon);
-    color = (color * amount + haze * horizon * (1.0 - amount)) / max(total, 1e-4);
-    return float4(color, total);
+    float3 scatter = color * amount + haze * horizon * (1.0 - amount);
+    // JC2 has already tinted distant terrain blue. Under cloud cover, bring that tint towards the
+    // haze at the terrain's own brightness so the mountain retains its detail.
+    if (!IsSky(depth) && distance < SeaDistance(ray) && weatherTerms.w > 0.6)
+    {
+        float3 land = image.Load(int3(position.xy, 0)).rgb;
+        float light = Luma(land);
+        float3 tint = haze / max(Luma(haze), 1e-3);
+        float blue = (land.b - land.r) / max(light, 0.05) - (tint.b - tint.r);
+        float overcast = smoothstep(0.6, 0.8, weatherTerms.w) * sunDirection.w;
+        overcast *= 1.0 - smoothstep(cloudTerms.x - 300.0, cloudTerms.x,
+            max(cameraOrigin.y, pointHeight + fogTerms.z));
+        float weight = (1.0 - total) * overcast * smoothstep(0.0, 0.6, blue) *
+            smoothstep(150.0, 1200.0, distance) * smoothstep(0.0, 0.1, amount);
+        scatter += tint * light * weight;
+        total += weight;
+    }
+    return float4(scatter / max(total, 1e-4), total);
 }
 
 float ShaftMaskMain(float4 position : SV_Position) : SV_Target
@@ -1252,34 +1271,22 @@ float3 Specks(float3 eye, float3 ray, float reach, float pixel, float share, flo
     return sum;
 }
 
-// The scene depth under the sea. When the game skipped its depth pass this frame, passTerms.x is 0 and the depth is
-// found along the view ray against the terrain of the world water map instead, so an older frame's depth never shows.
 float UnderwaterDepth(float2 uv)
 {
-    if (passTerms.x > 0.5)
-        return DepthAt(uv);
-    float3 ray = ViewRay(uv);
-    float3 eye = cameraOrigin.xyz;
-    float t = 0.0, step = 0.5;
-    [loop]
-    for (int i = 0; i < 32; ++i)
-    {
-        float3 p = eye + ray * (t + step);
-        if (p.y >= fogTerms.z)
-            break;
-        if (p.y <= SeaMap(p.xz).x)
-            return (t + step * 0.5) * dot(ray, -cameraBack.xyz);
-        t += step;
-        step *= 1.2;
-    }
-    return cameraOrigin.w;
+    float depth = DepthAt(uv);
+    if (passTerms.x < 1.5)
+        return depth;
+    // JC2 reverses hardware Z after building the camera projection.
+    float z = 1.0 - depth;
+    return abs((depthTerms.z - z * depthTerms.w) / (z * depthTerms.y - depthTerms.x));
 }
 
 float4 UnderwaterMain(float4 position : SV_Position) : SV_Target
 {
     float2 uv = position.xy / sizes.xy;
     float3 color = image.Load(int3(position.xy, 0)).rgb;
-    float depth = UnderwaterDepth(uv);
+    bool hasDepth = passTerms.x > 0.5;
+    float depth = hasDepth ? UnderwaterDepth(uv) : cameraOrigin.w;
     float3 ray = ViewRay(uv);
     float sceneDistance = IsSky(depth) ? 1e6 : length(ViewOffset(uv, depth));
     float3 eye = cameraOrigin.xyz;
@@ -1301,7 +1308,13 @@ float4 UnderwaterMain(float4 position : SV_Position) : SV_Target
     float exit = ray.y > 1e-4 ? below / ray.y : 1e9;
     float path = min(sceneDistance, exit);
     float3 radiance = color * color;
-    if (sceneDistance >= exit - 0.5)
+    if (!hasDepth)
+    {
+        // Without geometry the native image already includes the surface and distant water.
+        // Limit scattering to the first few metres so it cannot hide nearby swimmers.
+        path = min(path, 4.0);
+    }
+    else if (sceneDistance >= exit - 0.5)
     {
         // The surface from below, tilted by the waves. Past the critical angle it mirrors the water under it, brightest
         // at the window's rim where the reflection turns total.
@@ -3307,7 +3320,7 @@ void DrawAtmosphere(Resources& current, const View& view, ID3D10RenderTargetView
         CopyBack(current, backTexture, backDesc);
         gpu::End(device, gpu::kTraffic);
     }
-    if (current.bounce)
+    if (current.bounce && view.depthCurrent)
     {
         // Bounce strength per setting.
         constexpr float kBounce[] = {0.0f, 0.25f, 0.45f};
@@ -3377,7 +3390,7 @@ void DrawAtmosphere(Resources& current, const View& view, ID3D10RenderTargetView
         {
             gpu::Begin(device, gpu::kFog);
             Pass(device, current.fog.Get(), back, backDesc.Width, backDesc.Height, current.blend.Get(),
-                {nullptr, view.depth, next.view.Get()});
+                {image, view.depth, next.view.Get()});
             gpu::End(device, gpu::kFog);
         }
     }
@@ -3439,11 +3452,12 @@ void DrawAtmosphere(Resources& current, const View& view, ID3D10RenderTargetView
     {
         gpu::Begin(device, gpu::kUnderwater);
         CopyBack(current, backTexture, backDesc);
-        constants.pass[0] = view.depthCurrent ? 1.0f : 0.0f;
+        const auto hardware = view.depthCurrent ? nullptr : view.submergedDepth;
+        constants.pass[0] = view.depthCurrent ? 1.0f : hardware ? 2.0f : 0.0f;
         SetConstants(current, constants);
         watermap::Bind(device);
         Pass(device, current.underwater.Get(), back, backDesc.Width, backDesc.Height, nullptr,
-            {image, view.depth, current.horizon[current.historyIndex].view.Get()});
+            {image, hardware ? hardware : view.depth, current.horizon[current.historyIndex].view.Get()});
         gpu::End(device, gpu::kUnderwater);
     }
     if (submerged != wasSubmerged)
@@ -4058,6 +4072,7 @@ namespace scene
 {
 void __fastcall ScenePasses(void* renderEngine, void*)
 {
+    BeginSubmergedDepth(filters.underwater && !depthWasCurrent);
     BeginMotionFrame(filters.antiAliasing == 4);
     BeginShadowCasterFrame();
     auto* device = resources ? resources->device.Get() : nullptr;
@@ -4089,13 +4104,22 @@ void __cdecl BeforeHud(ID3D10Device* device, ID3D10Texture2D* sceneImage)
         const unsigned depthDraws = SceneDepthDraws();
         view.depthCurrent = depthDraws != lastDepthDraws;
         lastDepthDraws = depthDraws;
+        view.submergedDepth = SubmergedDepth();
+        static bool usingHardware{};
+        const bool recovered = !view.depthCurrent && view.submergedDepth && view.origin[1] < kSeaLevel;
+        if (usingHardware != recovered)
+        {
+            usingHardware = recovered;
+            Write(recovered ? "Underwater geometry uses recovered hardware depth." :
+                "Stopped using recovered underwater depth.");
+        }
         if (view.depth && view.depthCurrent != depthWasCurrent)
         {
             depthWasCurrent = view.depthCurrent;
             char line[200];
             std::snprintf(line, sizeof(line), view.depthCurrent ? "The game drew its scene depth again, at %.1f m above "
-                "the sea." : "The game skipped its scene depth pass at %.1f m above the sea; the underwater view finds "
-                "depths from the water map while it does.", view.origin[1] - kSeaLevel);
+                "the sea." : "The game skipped its scene depth pass at %.1f m above the sea; the underwater view uses "
+                "hardware depth when available.", view.origin[1] - kSeaLevel);
             Write(line);
         }
         hasView = status == ViewStatus::Ready && view.depth;

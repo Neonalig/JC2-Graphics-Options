@@ -217,6 +217,74 @@ bool loggedWakeStart{};
 UINT depthWidth{}, depthHeight{};
 bool loggedMismatch{}, loggedSky{};
 
+// The HUD reuses full-size depth. Snapshot the busiest geometry pass when its depth target is unbound.
+struct SubmergedCapture
+{
+    bool active{};
+    UINT draws{}, best{};
+    ComPtr<ID3D10DepthStencilView> bound;
+    ComPtr<ID3D10Texture2D> copy;
+    ComPtr<ID3D10ShaderResourceView> view;
+
+    void Bind(ID3D10Device* device, ID3D10DepthStencilView* next)
+    {
+        if (bound.Get() == next)
+            return;
+        if (bound && draws > best && draws >= 32)
+            Save(device);
+        bound = next;
+        draws = 0;
+    }
+
+    void Save(ID3D10Device* device)
+    {
+        ComPtr<ID3D10Resource> resource;
+        ComPtr<ID3D10Texture2D> texture;
+        bound->GetResource(&resource);
+        if (FAILED(resource.As(&texture)))
+            return;
+        D3D10_TEXTURE2D_DESC d{};
+        texture->GetDesc(&d);
+        if (d.Width != depthWidth || d.Height != depthHeight || d.SampleDesc.Count != 1 ||
+            d.ArraySize != 1 || d.MipLevels != 1)
+            return;
+        D3D10_SHADER_RESOURCE_VIEW_DESC srv{};
+        srv.ViewDimension = D3D10_SRV_DIMENSION_TEXTURE2D;
+        srv.Texture2D.MipLevels = 1;
+        switch (d.Format)
+        {
+        case DXGI_FORMAT_D32_FLOAT:
+        case DXGI_FORMAT_R32_TYPELESS:
+            d.Format = DXGI_FORMAT_R32_TYPELESS;
+            srv.Format = DXGI_FORMAT_R32_FLOAT;
+            break;
+        case DXGI_FORMAT_D24_UNORM_S8_UINT:
+        case DXGI_FORMAT_R24G8_TYPELESS:
+            d.Format = DXGI_FORMAT_R24G8_TYPELESS;
+            srv.Format = DXGI_FORMAT_R24_UNORM_X8_TYPELESS;
+            break;
+        default: return;
+        }
+        D3D10_TEXTURE2D_DESC previous{};
+        if (copy)
+            copy->GetDesc(&previous);
+        if (!view || previous.Width != d.Width || previous.Height != d.Height || previous.Format != d.Format)
+        {
+            d.BindFlags = D3D10_BIND_SHADER_RESOURCE;
+            d.MiscFlags = 0;
+            view.Reset();
+            copy.Reset();
+            best = 0;
+            if (FAILED(device->CreateTexture2D(&d, nullptr, &copy)) ||
+                FAILED(device->CreateShaderResourceView(copy.Get(), &srv, &view)))
+                return;
+        }
+        device->CopyResource(copy.Get(), texture.Get());
+        best = draws;
+    }
+};
+SubmergedCapture submerged;
+
 void Write(const char* message)
 {
     if (logLine)
@@ -980,6 +1048,8 @@ void LogWaterGrid(ID3D10Device* device, UINT count)
 void STDMETHODCALLTYPE DrawIndexed(ID3D10Device* device, UINT count, UINT start, INT base)
 {
     DrawHookTimer timing(indexedCpu);
+    if (submerged.active && submerged.bound)
+        ++submerged.draws;
     if (shadowCasters.recording)
     {
         if (shadowCasters.atlasHeight)
@@ -1166,6 +1236,8 @@ void STDMETHODCALLTYPE OMSetRenderTargets(ID3D10Device* device, UINT count, ID3D
                                           ID3D10DepthStencilView* depth)
 {
     omSetRenderTargets(device, count, targets, depth);
+    if (submerged.active)
+        submerged.Bind(device, depth);
     const bool wasAtlas = shadowCasters.atlasHeight != 0;
     WatchShadowAtlas(count, targets, depth);
     // Shadows time from the first atlas bind of a frame to the last unbind.
@@ -1603,6 +1675,27 @@ ID3D10ShaderResourceView* SceneMotion(UINT width, UINT height)
 ID3D10ShaderResourceView* SceneDepth()
 {
     return shaders::depthView.Get();
+}
+
+void BeginSubmergedDepth(bool capture)
+{
+    auto& state = shaders::submerged;
+    state.active = capture;
+    state.bound.Reset();
+    state.draws = state.best = 0;
+}
+
+ID3D10ShaderResourceView* SubmergedDepth()
+{
+    auto& state = shaders::submerged;
+    static unsigned misses{};
+    if (state.active && !state.best && ++misses == 60)
+        shaders::Write("No full-size single-sample geometry depth after 60 frames. Keeping the native underwater surface.");
+    if (state.best)
+        misses = 0;
+    state.active = false;
+    state.bound.Reset();
+    return state.best ? state.view.Get() : nullptr;
 }
 
 unsigned SceneDepthDraws()
