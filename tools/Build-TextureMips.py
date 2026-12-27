@@ -1,27 +1,18 @@
-"""Stage the Texture Mips asset deltas from a retail installation.
-
-Finds every DDS texture in the stock archives, loose or inside a bundle, whose mip chain stops before 1x1 and
-completes it. The road atlases can also fade their distant levels towards each tile's average colour.
-"""
+"""Index retail DDS sources for mip generation at startup."""
 
 import argparse
 import os
 from hashlib import sha256
-from io import BytesIO
 from pathlib import Path
 from struct import iter_unpack, pack_into, unpack_from
 import sys
 import zlib
-
-import numpy as np
-from PIL import Image
 
 ROOT = Path(__file__).resolve().parents[1]
 MOD, STEM = "jc2.graphics-options", "JC2GraphicsOptions"
 # Road atlases faded in Fade mode: name to tiles across.
 ROADS = {"base_atlas_dif.dds": 4, "base_dirtroad_atlas_dif.dds": 4, "detail_asphalt_dif.dds": 1}
 STOCK, COMPLETE, FADE = 0, 1, 2
-DDSD_MIPMAPCOUNT, DDSCAPS_COMPLEX, DDSCAPS_MIPMAP = 0x20000, 0x8, 0x400000
 SARC = b"\x04\0\0\0SARC\x02\0\0\0"
 FOURCCS = (b"DXT1", b"DXT3", b"DXT5")
 
@@ -164,173 +155,41 @@ def find_textures(game):
     return {name: (sources, data) for name, (sources, data, _, _) in sorted(found.items())}
 
 
-def block_bytes(fourcc):
-    return 8 if fourcc == b"DXT1" else 16
-
-
-def level_sizes(width, height, count, fourcc):
-    sizes = []
-    for level in range(count):
-        w, h = max(1, width >> level), max(1, height >> level)
-        sizes.append((w, h, ((w + 3) // 4) * ((h + 3) // 4) * block_bytes(fourcc)))
-    return sizes
-
-
-def parse(data):
-    """Returns the DDS header, fourcc, size and level byte strings. Bytes after the levels are dropped."""
-    height, width = unpack_from("<II", data, 12)
-    count = max(1, unpack_from("<I", data, 28)[0])
-    fourcc = data[84:88]
-    levels, offset = [], 128
-    for _, _, size in level_sizes(width, height, count, fourcc):
-        levels.append(data[offset:offset + size])
-        offset += size
-    if offset > len(data):
-        raise ValueError("Unexpected DDS layout")
-    return bytearray(data[:128]), fourcc, width, height, levels
-
-
-def decode(header, fourcc, width, height, level_data):
-    """Decodes one block-compressed level to float RGBA."""
-    single = bytearray(header)
-    pack_into("<II", single, 12, max(4, height), max(4, width))
-    pack_into("<I", single, 28, 1)
-    image = Image.open(BytesIO(bytes(single) + level_data)).convert("RGBA")
-    return np.asarray(image, dtype=np.float32)[:height, :width] / 255.0
-
-
-def encode(pixels, fourcc):
-    """Block-compresses float RGBA, padding levels smaller than one block."""
-    height, width = pixels.shape[:2]
-    padded = np.pad(pixels, ((0, (-height) % 4), (0, (-width) % 4), (0, 0)), mode="edge")
-    image = Image.fromarray(np.clip(np.rint(padded * 255.0), 0, 255).astype(np.uint8), "RGBA")
-    output = BytesIO()
-    image.save(output, "DDS", pixel_format=fourcc.decode())
-    return output.getvalue()[128:]
-
-
-def downsample(pixels):
-    """Box-filters a level to the next mip size."""
-    height, width = pixels.shape[:2]
-    if width > 1:
-        pixels = (pixels[:, 0::2] + pixels[:, 1::2]) * 0.5
-    if height > 1:
-        pixels = (pixels[0::2] + pixels[1::2]) * 0.5
-    return pixels
-
-
-def fade(tile_size):
-    """Share of a level's detail replaced by its tile's average colour."""
-    if tile_size >= 128:
-        return 0.0
-    if tile_size >= 64:
-        return 0.3
-    if tile_size >= 32:
-        return 0.6
-    return 0.85
-
-
-def tile_averages(pixels, tiles):
-    """Returns each tile column's average RGBA."""
-    height, width = pixels.shape[:2]
-    return pixels.reshape(height, tiles, width // tiles, 4).mean(axis=(0, 2))
-
-
-def spread(averages, width):
-    """Lays the tile averages out across one row of a level."""
-    tiles = len(averages)
-    if width >= tiles:
-        return np.repeat(averages, width // tiles, axis=0)
-    return averages.reshape(width, tiles // width, 4).mean(axis=1)
-
-
-def rebuild(data, tiles, mode):
-    """Returns the texture with a complete mip chain. tiles fades it in the distance for the Fade mode."""
-    header, fourcc, width, height, levels = parse(data)
-    count = max(width, height).bit_length()
-    sizes = level_sizes(width, height, count, fourcc)
-    if len(levels) == count and not (mode == FADE and tiles):
-        return data
-    # Decode only the last stock level; the missing levels build down from it.
-    last = len(levels) - 1
-    chain = {last: decode(header, fourcc, sizes[last][0], sizes[last][1], levels[last])}
-    for level in range(last + 1, count):
-        chain[level] = downsample(chain[level - 1])
-    averages = tile_averages(decode(header, fourcc, sizes[0][0], sizes[0][1], levels[0]), tiles) if tiles else None
-    output = []
-    for level in range(count):
-        w = sizes[level][0]
-        weight = fade(max(1, w // tiles)) if mode == FADE and tiles and level else 0.0
-        if weight == 0.0 and level < len(levels):
-            output.append(levels[level])
-            continue
-        pixels = chain[level] if level in chain else decode(header, fourcc, w, sizes[level][1], levels[level])
-        blended = pixels.copy()
-        if weight:
-            blended[..., :3] = pixels[..., :3] * (1.0 - weight) + spread(averages, w)[None, :, :3] * weight
-        output.append(encode(blended, fourcc))
-    pack_into("<I", header, 8, unpack_from("<I", header, 8)[0] | DDSD_MIPMAPCOUNT)
-    pack_into("<I", header, 28, count)
-    pack_into("<I", header, 108, unpack_from("<I", header, 108)[0] | DDSCAPS_COMPLEX | DDSCAPS_MIPMAP)
-    return bytes(header) + b"".join(output)
-
-
-def loose(entries, tiles):
-    """Lets Asset Composition rebuild the mip chain of any loose DDS that overrides the texture."""
-    for entry in entries:
-        entry["operations"][0]["loose"] = [{"rebuild": "dds-mips", **({"fade_tiles": tiles} if tiles else {})}]
-    return entries
+def recipes(textures):
+    variants = {str(STOCK): [], str(COMPLETE): [], str(FADE): []}
+    for name, (sources, data) in textures.items():
+        operation = {"op": "dds-mips", "sources": sources, "expect_sha256": sha256(data).hexdigest()}
+        for mode in (COMPLETE, FADE):
+            tiles = ROADS.get(name, 0) if mode == FADE else 0
+            if tiles or truncated(data):
+                variants[str(mode)].append({"asset": name, "schema": "jc2.asset-delta/1",
+                                            "operations": [{**operation, "fade_tiles": tiles}]})
+    return variants
 
 
 def stage(game, folder):
     sys.path.insert(0, str(ROOT.parent / "Vortex Extension/tools"))
-    from stage_asset_deltas import patch, stage_manifest
-    mods = folder / "AssetComposition/mods"
-    deltas = mods / MOD
-    deltas.mkdir(parents=True, exist_ok=True)
-    textures = find_textures(game)
-    variants = {str(STOCK): [], str(COMPLETE): [], str(FADE): []}
-    for name, (sources, data) in textures.items():
-        complete = rebuild(data, 0, COMPLETE)
-        variants[str(COMPLETE)] += loose(patch(deltas, name, sources, data, complete), 0)
-        tiles = ROADS.get(name, 0)
-        faded = rebuild(data, tiles, FADE) if tiles else complete
-        variants[str(FADE)] += loose(patch(deltas, name, sources, data, faded), tiles)
+    from stage_asset_deltas import stage_manifest
+    (folder / "AssetComposition/mods").mkdir(parents=True, exist_ok=True)
+    variants = recipes(find_textures(game))
     stage_manifest(folder, MOD, variants, {}, {"RoadMips": [STOCK, COMPLETE, FADE]}, {"RoadMips": STOCK}, STEM)
-    size = sum(path.stat().st_size for path in deltas.glob("*.bin"))
-    print(f"Texture Mips: {len(variants[str(COMPLETE)])} textures completed, "
-          f"{len(variants[str(FADE)])} in Fade mode, {size // 1024} KB of deltas.")
+    print(f"Texture Mips: {len(variants[str(COMPLETE)])} Complete, {len(variants[str(FADE)])} Fade recipes.")
 
 
 def self_test():
-    """Checks the mip chain maths on synthetic DXT5 textures."""
-    left = np.ones((16, 16, 4), np.float32)
-    left[..., :3] = (np.arange(16, dtype=np.float32) / 15.0)[None, :, None]
-    right = np.ones((16, 16, 4), np.float32) * [0.2, 0.4, 0.6, 1.0]
-    level0 = encode(np.concatenate([left, right], axis=1), b"DXT5")
-    header = bytearray(128)
-    header[0:4] = b"DDS "
-    pack_into("<IIIII", header, 4, 124, 0x1007, 16, 32, 0)
-    pack_into("<I", header, 76, 32)
-    pack_into("<I4s", header, 80, 4, b"DXT5")
-    pack_into("<I", header, 108, 0x1000)
-    data = bytes(header) + level0
-    if not truncated(bytes(header[:28]) + (2).to_bytes(4, "little") + bytes(header[32:])):
-        raise AssertionError("Expected a two-level 32x16 texture to count as truncated")
-    spreads = {}
-    for mode, tiles in ((COMPLETE, 0), (FADE, 2)):
-        result, fourcc, _, _, levels = parse(rebuild(data, tiles, mode))
-        if len(levels) != 6 or levels[0] != level0 or not unpack_from("<I", result, 108)[0] & DDSCAPS_MIPMAP:
-            raise AssertionError("Expected six levels with the stock top level")
-        last = decode(result, fourcc, 1, 1, levels[-1])[0, 0]
-        if abs(last[2] - (0.5 + 0.6) / 2) > 0.05:
-            raise AssertionError(f"Expected the smallest level to average both tiles, got {last}")
-        spreads[mode] = decode(result, fourcc, 16, 8, levels[1])[:, :8, 0].std()
-    if not spreads[FADE] < spreads[COMPLETE] * 0.5:
-        raise AssertionError(f"Expected the faded level to lose detail, spread {spreads}")
-    complete = rebuild(data, 0, COMPLETE)
-    if rebuild(complete, 0, COMPLETE) != complete:
-        raise AssertionError("Expected a complete chain to stay unchanged")
+    name = "base_atlas_dif.dds"
+    source = [{"hash": archive_key(name)}]
+    data = bytearray(128)
+    data[:4], data[84:88] = b"DDS ", b"DXT5"
+    pack_into("<II", data, 12, 16, 32)
+    for count in (2, 6):
+        pack_into("<I", data, 28, count)
+        variants = recipes({name: (source, data)})
+        if variants["0"] or len(variants["1"]) != int(count == 2):
+            raise AssertionError("Incorrect stock or complete mip target selection")
+        if variants["2"][0]["operations"] != [{"op": "dds-mips", "sources": source,
+                                               "expect_sha256": sha256(data).hexdigest(), "fade_tiles": 4}]:
+            raise AssertionError("Expected a payload-free road fade recipe")
     if archive_key("base_dirtroad_atlas_dif.dds") != 0x62653B62 or archive_key("base_atlas_dif.dds") != 0x066D706D:
         raise AssertionError("Archive keys differ from the game's")
     print("Texture mip self-test passed.")
@@ -339,7 +198,7 @@ def self_test():
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--game", default="", help="Just Cause 2 folder, found through Steam when omitted")
-    parser.add_argument("--stage", type=Path, help="Install folder that receives the manifest and deltas")
+    parser.add_argument("--stage", type=Path, help="Install folder that receives the manifest")
     parser.add_argument("--self-test", action="store_true")
     parser.add_argument("--print-game", action="store_true", help="Print the Just Cause 2 folder and stop")
     arguments = parser.parse_args()

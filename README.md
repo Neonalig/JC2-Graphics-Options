@@ -8,7 +8,7 @@ Borderless window, render scale, HDR, frame rate limit, field of view, anisotrop
 
 ## Build
 
-From the JC2 workspace, run `& './Vortex Extension/build-fomods.ps1' -Project 'Graphics Options'`. Packages go in `releases/`. Staging builds the Texture Mips deltas from the Steam installation, or from `JC2_GAME_PATH` when set.
+From the JC2 workspace, run `& './Vortex Extension/build-fomods.ps1' -Project 'Graphics Options'`. Packages go in `releases/`. Staging indexes textures from Steam or `JC2_GAME_PATH`. Asset Composition 0.28.0 or later builds and caches mip levels from the installed game at startup.
 
 The Parity test reads `DX10_Shaders_F.shader_bundle` from the same game folder and checks on WARP that the HLSL in `src/ShaderSources.h` matches the game's water, sky and light glow shaders over random inputs. The Smoke test also checks that Height Fog blends the far sea into the sky's horizon colour. The Parity test checks that the enhanced sky meets the horizon without a step at several camera heights and that enhanced water keeps wave detail far away. The game's shaders are never copied into the repository.
 
@@ -42,7 +42,7 @@ The drawn atmosphere eases to each new call's values over about 20 s, including 
 
 ## Tools
 
-- `tools/Build-TextureMips.py` stages a delta for every texture whose mip chain stops short. `--self-test` checks the mip maths without the game.
+- `tools/Build-TextureMips.py` stages texture names, archive references, hashes and fade settings. `--self-test` checks recipe selection without the game.
 - `tools/Inspect-Executable.py` disassembles JustCause2.exe and finds vtables by RTTI name, for locating render hooks.
 
 ## Importing JC3 Water Textures

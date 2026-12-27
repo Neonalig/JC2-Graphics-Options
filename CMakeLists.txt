@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.22)
-project(GraphicsOptions VERSION 0.14.39 LANGUAGES C CXX)
+project(GraphicsOptions VERSION 0.15.0 LANGUAGES C CXX)
 if(NOT MSVC OR NOT CMAKE_SIZEOF_VOID_P EQUAL 4)
     message(FATAL_ERROR "Build with MSVC for Win32.")
 endif()
@@ -36,8 +36,7 @@ install(TARGETS ${PROJECT_NAME} LIBRARY DESTINATION .)
 include("${JC2_COMPOSITION_SDK}/JC2Settings.cmake")
 jc2_install_settings("${CMAKE_CURRENT_SOURCE_DIR}/jc2.graphics-options.jc2settings.json")
 install(FILES LICENSE DESTINATION . RENAME ${PROJECT_NAME}-License.txt)
-# Texture Mips ships as asset deltas against the installed game, so staging reads the retail archives.
-set(JC2_GAME_PATH "" CACHE PATH "Just Cause 2 folder for the texture mip deltas. Empty finds it through Steam.")
+set(JC2_GAME_PATH "" CACHE PATH "Just Cause 2 folder for texture discovery. Empty finds it through Steam.")
 # The Base water texture pack, generated from fixed seeds.
 install(CODE "execute_process(COMMAND \"${Python3_EXECUTABLE}\" -B \"${CMAKE_CURRENT_SOURCE_DIR}/textures/Build-WaterTextures.py\"
     --pack \"\${CMAKE_INSTALL_PREFIX}/AssetComposition/GraphicsOptions/WaterTextures/Base\"

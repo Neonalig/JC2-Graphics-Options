@@ -4,7 +4,7 @@
   "name": "Graphics Options",
   "asi": "GraphicsOptions.asi",
   "section": "General",
-  "frameworkVersion": "0.25.1",
+  "frameworkVersion": "0.28.0",
   "settings": [
     {
       "key": "Preset",
