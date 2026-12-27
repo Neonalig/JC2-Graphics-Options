@@ -2,7 +2,7 @@
 
 For a black screen with HDR enabled, hold Shift while launching JC2 until Loading Mods closes. This skips HDR for one session and keeps your saved settings.
 
-Install [Asset Composition](https://github.com/Neonalig/JC2-Asset-Composition) 1.32.5 or later and deploy the ZIP through Vortex. Set Frame Rate Cap in **Resolution Settings**. Off leaves the game uncapped by this mod. V-Sync and driver limits still apply. Set other options in **Mods > Graphics Options**. Accept changes and restart only when prompted. Settings are saved per profile.
+Install [Asset Composition](https://github.com/Neonalig/JC2-Asset-Composition) 1.33.0 or later and deploy the ZIP through Vortex. Choose Monitor, Display Mode and Frame Rate Cap in **Resolution Settings**. Off leaves the game uncapped by this mod. V-Sync and driver limits still apply. Set other options in **Mods > Graphics Options**. Accept changes and restart only when prompted. Settings are saved per profile.
 
 **Quality Preset** uses SMAA + MSAA 4x on Recommended. Extreme sets TAA, High sharpening, Cinematic Bokeh, 400% shadow distance, 300% LOD distance, Horizon grass and the highest lighting, water, sky and terrain settings. High Texture Shimmer Reduction softens distant textures. Far Traffic needs Living Panau with Far Traffic enabled.
 
@@ -20,7 +20,6 @@ JC2 reads the following options at launch. Options you already set in Steam's la
 
 | Option | Launch option |
 | --- | --- |
-| Window Mode | `/fullscreen`, `/windowed`, or `/windowed /borderless /widthW /heightW` at the desktop resolution |
 | Frame Rate Cap | `/frameratecap` |
 | V-Sync | `/vsync` |
 | Fullscreen Refresh Rate | `/refreshrate` |
@@ -66,8 +65,8 @@ V-Sync, Film Grain, Screen Edge Fade, Ambient Occlusion, HBAO, Geometric Detail,
 ## Test
 
 1. Enable Diagnostic Logging under Mods > Graphics Options and restart.
-2. Check `GraphicsOptions.log` lists the primary display, "Adding launch options" and "The game read its command line". A missing last line means the game read its options before the plugin loaded.
-3. Window Mode: Borderless Window. Check the game covers the screen without borders and Alt+Tab switches instantly. Try Windowed and Fullscreen.
+2. Check `GraphicsOptions.log` lists "Adding launch options" and "The game read its command line". A missing last line means the game read its options before the plugin loaded.
+3. Set Display Mode to Borderless in Resolution Settings. Check the game covers the screen without borders and Alt+Tab switches instantly. Try Windowed and Fullscreen.
 4. Frame Rate Cap: 30 FPS with V-Sync Off. Check the frame rate holds at 30, for example with the Steam overlay counter.
 5. Field of View: 130%. Check on foot, in a car and in a plane that the view is wider and nothing clips oddly.
 6. Film Grain Off and Screen Edge Fade Off. Check the grain and dark edges are gone.

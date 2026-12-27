@@ -11,8 +11,6 @@ namespace graphics
 /// <summary>Leaves a setting to the game's own saved value.</summary>
 constexpr int kGameSetting = -1;
 
-enum class WindowMode { Game, Fullscreen, Windowed, Borderless };
-
 /// <summary>Display choices from the Mods menu, as JC2 launch option values.</summary>
 /// <remarks>
 /// Percentages are 100 for the stock value. Zero frame limit, latency or refresh rate means unset.
@@ -28,7 +26,6 @@ enum class WindowMode { Game, Fullscreen, Windowed, Borderless };
 /// </remarks>
 struct Options
 {
-    WindowMode window{WindowMode::Game};
     int frameLimit{};
     int vsync{kGameSetting};
     int refreshRate{};
@@ -111,8 +108,6 @@ static_assert(AntiAliasingFromLegacy(4, 1) == 401 && AntiAliasingFromLegacy(2, 4
 /// <summary>Returns the options with every value inside the range the game accepts.</summary>
 inline Options Sanitized(Options options)
 {
-    if (options.window < WindowMode::Game || options.window > WindowMode::Borderless)
-        options.window = WindowMode::Game;
     options.frameLimit = Within(options.frameLimit, 0, 1000, 0);
     options.vsync = Within(options.vsync, kGameSetting, 1, kGameSetting);
     options.refreshRate = Within(options.refreshRate, 0, 500, 0);
@@ -190,9 +185,8 @@ inline bool HasOption(std::string_view commandLine, std::string_view name)
 }
 
 /// <summary>Builds the launch options to append, skipping any the command line already sets.</summary>
-/// <param name="desktopWidth">Primary display width in pixels, used for a borderless window.</param>
 /// <param name="skipped">Receives the names left to the existing command line, separated by spaces.</param>
-inline std::string LaunchOptions(const Options& options, std::string_view commandLine, int desktopWidth, int desktopHeight,
+inline std::string LaunchOptions(const Options& options, std::string_view commandLine,
                                  std::string* skipped = nullptr)
 {
     std::string result;
@@ -215,26 +209,6 @@ inline std::string LaunchOptions(const Options& options, std::string_view comman
         return std::string(text);
     };
 
-    switch (options.window)
-    {
-    case WindowMode::Fullscreen:
-        add("fullscreen", {});
-        break;
-    case WindowMode::Windowed:
-        add("windowed", {});
-        break;
-    case WindowMode::Borderless:
-        add("windowed", {});
-        add("borderless", {});
-        if (desktopWidth > 0 && desktopHeight > 0)
-        {
-            add("widthW", number(desktopWidth));
-            add("heightW", number(desktopHeight));
-        }
-        break;
-    case WindowMode::Game:
-        break;
-    }
     if (options.frameLimit > 0)
         add("frameratecap", number(options.frameLimit));
     if (options.vsync != kGameSetting)

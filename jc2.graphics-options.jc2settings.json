@@ -4,7 +4,7 @@
   "name": "Graphics Options",
   "asi": "GraphicsOptions.asi",
   "section": "General",
-  "frameworkVersion": "1.32.5",
+  "frameworkVersion": "1.33.0",
   "settings": [
     {
       "key": "Preset",
@@ -138,38 +138,6 @@
       ]
     },
     {
-      "key": "WindowMode",
-      "label": "Window Mode",
-      "default": "0",
-      "group": "Display",
-      "apply": "restart",
-      "description": "Choose fullscreen, a window or a borderless window covering the primary display.",
-      "choices": [
-        {
-          "value": "0",
-          "label": "Game Setting",
-          "chip": "Vanilla",
-          "description": "Use the Full screen choice from the game's Display settings."
-        },
-        {
-          "value": "1",
-          "label": "Fullscreen",
-          "description": "Exclusive fullscreen at the game's resolution."
-        },
-        {
-          "value": "2",
-          "label": "Windowed",
-          "description": "A normal window at the game's windowed resolution."
-        },
-        {
-          "value": "3",
-          "label": "Borderless Window",
-          "chip": "Recommended",
-          "description": "A window without borders at the desktop resolution. Alt+Tab switches instantly."
-        }
-      ]
-    },
-    {
       "key": "VSync",
       "label": "V-Sync",
       "default": "-1",
@@ -197,7 +165,6 @@
     },
     {
       "key": "RefreshRate",
-      "visibleWhen": {"key": "WindowMode", "values": ["0", "1"]},
       "label": "Fullscreen Refresh Rate (Hz)",
       "default": "0",
       "group": "Display",

@@ -136,7 +136,7 @@ void ReadLive(ID3D10Device* device)
             jc2::DisplayOptionsV1 calibration{};
             SetCalibration(calibration, options);
             if (!jc2::UpdateHdrCalibration(calibration))
-                Log("Could not update HDR calibration. Install Asset Composition 1.32.5 or later.");
+                Log("Could not update HDR calibration. Install Asset Composition 1.33.0 or later.");
         }
         StartBakes(options.distantGrass > 0, options.distantLights > 0);
         next = Filters(options);
@@ -170,7 +170,6 @@ void ReadLive(ID3D10Device* device)
 graphics::Options ReadOptions(const wchar_t* ini)
 {
     graphics::Options options;
-    options.window = static_cast<graphics::WindowMode>(Setting(ini, L"WindowMode", 0));
     options.vsync = Setting(ini, L"VSync", options.vsync);
     options.refreshRate = Setting(ini, L"RefreshRate", options.refreshRate);
     options.fieldOfView = Setting(ini, L"FieldOfView", options.fieldOfView);
@@ -252,18 +251,6 @@ bool InstallHook()
     // Another plugin may already wrap the import. Chain to whatever the slot holds.
     return jc2::HookImport(nullptr, "kernel32.dll", "GetCommandLineA", reinterpret_cast<void*>(&CommandLine),
         reinterpret_cast<void**>(&originalCommandLine));
-}
-
-void DesktopSize(int& width, int& height)
-{
-    DEVMODEW mode{};
-    mode.dmSize = sizeof(mode);
-    width = height = 0;
-    if (EnumDisplaySettingsW(nullptr, ENUM_CURRENT_SETTINGS, &mode))
-    {
-        width = static_cast<int>(mode.dmPelsWidth);
-        height = static_cast<int>(mode.dmPelsHeight);
-    }
 }
 }
 
@@ -599,16 +586,11 @@ extern "C" __declspec(dllexport) void __cdecl InitializeASI()
         if (!graphics::InstallSceneFilters(image, filters, &Log))
             Log("Could not hook the HUD pass. Scene filters are off.");
     }
-    int width{}, height{};
-    DesktopSize(width, height);
     const LPSTR current = GetCommandLineA();
     std::string skipped;
-    suffix = graphics::LaunchOptions(options, current ? current : "", width, height, &skipped);
+    suffix = graphics::LaunchOptions(options, current ? current : "", &skipped);
     if (*logPath)
     {
-        char line[160];
-        sprintf_s(line, "Primary display %dx%d.", width, height);
-        Log(line);
         if (!skipped.empty())
             Log(("Kept the game's existing launch options: " + skipped).c_str());
         Log(suffix.empty() ? "Every option uses the game setting." : ("Adding launch options: " + suffix).c_str());
