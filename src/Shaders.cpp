@@ -221,6 +221,7 @@ void CaptureDepth(ID3D10Device* device, ID3D10RenderTargetView* target)
 // drawn frame.
 struct ShadowCasters
 {
+    bool recording{};
     UINT atlasHeight{}; // Height of the bound shadow atlas, 0 while any other target is bound.
     ID3D10DepthStencilView* lastDepth{};
     UINT lastHeight{};
@@ -851,7 +852,7 @@ bool DrawsWater()
 void STDMETHODCALLTYPE DrawIndexed(ID3D10Device* device, UINT count, UINT start, INT base)
 {
     DrawHookTimer timing(indexedCpu);
-    if (diagnosticLogging)
+    if (shadowCasters.recording)
     {
         if (shadowCasters.atlasHeight)
         {
@@ -1333,12 +1334,22 @@ unsigned ShadowMapResolution()
     return shaders::shadowResolution.load(std::memory_order_relaxed);
 }
 
+void BeginShadowCasterFrame()
+{
+    auto& casters = shaders::shadowCasters;
+    casters.recording = shaders::diagnosticLogging;
+    if (casters.recording)
+        for (auto& draws : casters.current)
+            draws.clear();
+}
+
 void CountShadowCasterFrame(bool cameraStill)
 {
     constexpr ULONGLONG kLogInterval = 60000;
-    if (!shaders::diagnosticLogging)
-        return;
     auto& casters = shaders::shadowCasters;
+    if (!casters.recording)
+        return;
+    casters.recording = false;
     shaders::DrawHookTimer comparison(shaders::casterCompareCpu);
     ++casters.frames;
     if (cameraStill)

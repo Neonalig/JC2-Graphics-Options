@@ -122,6 +122,24 @@ void Report(LogLine write)
         std::snprintf(line + length, sizeof(line) - length, ".");
     write(line);
 }
+
+void FinishInterval(ULONGLONG now, LogLine write)
+{
+    if (now < timer.nextLog)
+        return;
+    // CPU samples keep arriving even when all GPU queries time out.
+    if (timer.frames)
+        Report(write);
+    for (auto& sum : timer.sums)
+        sum = 0.0;
+    for (auto& count : timer.counts)
+        count = 0;
+    timer.frameSum = timer.cpuSum = 0.0;
+    timer.frames = timer.skipped = timer.hitches = 0;
+    timer.gpuFrames.clear();
+    timer.cpuFrames.clear();
+    timer.nextLog = now + kLogInterval;
+}
 } // namespace
 
 void Frame(ID3D10Device* device, LogLine write)
@@ -168,24 +186,7 @@ void Frame(ID3D10Device* device, LogLine write)
     for (auto& slot : timer.slots)
         if (slot.pending)
             Collect(slot);
-    const ULONGLONG now = GetTickCount64();
-    if (now >= timer.nextLog && timer.frames)
-    {
-        Report(write);
-        const auto keep = timer.device;
-        const auto failed = timer.failed;
-        for (auto& sum : timer.sums)
-            sum = 0.0;
-        for (auto& count : timer.counts)
-            count = 0;
-        timer.frameSum = timer.cpuSum = 0.0;
-        timer.frames = timer.skipped = timer.hitches = 0;
-        timer.gpuFrames.clear();
-        timer.cpuFrames.clear();
-        timer.device = keep;
-        timer.failed = failed;
-        timer.nextLog = now + kLogInterval;
-    }
+    FinishInterval(GetTickCount64(), write);
     const int next = (timer.current + 1) % kSlots;
     auto& slot = timer.slots[next];
     // A frame still on the GPU after a full ring is dropped from the averages.

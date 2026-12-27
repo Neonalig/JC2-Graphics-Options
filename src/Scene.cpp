@@ -3853,6 +3853,7 @@ namespace scene
 {
 void __fastcall ScenePasses(void* renderEngine, void*)
 {
+    BeginShadowCasterFrame();
     auto* device = resources ? resources->device.Get() : nullptr;
     if (device)
         gpu::Begin(device, gpu::kScene);

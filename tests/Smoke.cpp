@@ -965,6 +965,7 @@ float SingleDepthMain(float4 position : SV_Position) : SV_Target { return 7.0; }
     device->PSSetShader(nullptr);
     auto& casters = graphics::shaders::shadowCasters;
     const auto frame = [&](bool dropFar) {
+        graphics::BeginShadowCasterFrame();
         device->OMSetRenderTargets(0, nullptr, atlasView.Get());
         for (UINT cascade = 0; cascade < 3; ++cascade)
         {
@@ -991,9 +992,22 @@ float SingleDepthMain(float4 position : SV_Position) : SV_Target { return 7.0; }
     if (graphics::shaders::indexedCpu.calls != 13 || graphics::shaders::drawCpu.calls != 1 ||
         graphics::shaders::casterRecordCpu.calls != 11 || graphics::shaders::casterCompareCpu.calls != 2)
         return 122;
+    device->OMSetRenderTargets(0, nullptr, atlasView.Get());
+    device->RSSetViewports(1, &screen);
+    device->DrawIndexed(3, 0, 0);
+    if (!casters.current[0].empty())
+        return 126;
+    for (int skippedHud = 0; skippedHud < 16; ++skippedHud)
+    {
+        graphics::BeginShadowCasterFrame();
+        device->DrawIndexed(3, 0, 0);
+        if (casters.current[0].size() != 1)
+            return 125;
+    }
+    const auto indexed = graphics::shaders::indexedCpu.calls;
     graphics::shaders::diagnosticLogging = false;
     frame(false);
-    if (graphics::shaders::indexedCpu.calls != 13 || casters.draws[0] != 4 || graphics::ShadowMapResolution() != 16)
+    if (graphics::shaders::indexedCpu.calls != indexed || casters.draws[0] != 4 || graphics::ShadowMapResolution() != 16)
         return 123;
     using namespace graphics::scene;
     // The game multiply reads the snap translation; the wrapper must keep the original intact.
@@ -1063,6 +1077,17 @@ int SizedLodSelection()
 int main(int argc, char** argv)
 {
     using namespace graphics;
+    gpu::timer.nextLog = gpu::kLogInterval;
+    for (unsigned interval = 1; interval <= 120; ++interval)
+    {
+        gpu::timer.cpuFrames.assign(3600, 8.0);
+        gpu::timer.cpuSum = 28800.0;
+        gpu::FinishInterval(interval * gpu::kLogInterval, nullptr);
+        if (!gpu::timer.cpuFrames.empty() || gpu::timer.cpuSum != 0.0 ||
+            gpu::timer.nextLog != (interval + 1) * gpu::kLogInterval)
+            return 127;
+    }
+    gpu::timer = {};
     const char* stock = "\"E:\\Games\\Just Cause 2\\JustCause2.exe\" ";
     if (!LaunchOptions(Options{}, stock, 1920, 1080).empty())
         return 3;
