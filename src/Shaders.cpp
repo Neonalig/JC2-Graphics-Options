@@ -122,6 +122,21 @@ using DrawFn = void(STDMETHODCALLTYPE*)(ID3D10Device*, UINT, UINT);
 ShaderLog logLine{};
 const BYTE* gameImage{};
 std::vector<Swap> swaps;
+ComPtr<ID3DBlob> softerGlowCode;
+ShaderOptions liveOptions;
+
+// Keep both objects alive so a recycled driver address cannot select an unrelated pass.
+template<class Shader>
+struct LiveShader
+{
+    const Checksum* key;
+    ComPtr<Shader> stock;
+    ComPtr<Shader> enhanced;
+    ComPtr<Shader> softer;
+};
+
+std::vector<LiveShader<ID3D10PixelShader>> livePixels;
+std::vector<LiveShader<ID3D10VertexShader>> liveVertices;
 CreateVertexShaderFn createVertexShader{};
 CreatePixelShaderFn createPixelShader{};
 PSSetShaderFn psSetShader{};
@@ -1046,8 +1061,39 @@ ID3D10PixelShader* SkyPixel(ID3D10PixelShader* shader)
     return skyPixel.Get();
 }
 
+template<class Shader>
+Shader* SelectShader(Shader* shader, const std::vector<LiveShader<Shader>>& variants, bool* glow = nullptr)
+{
+    if (!shader)
+        return nullptr;
+    for (const auto& variant : variants)
+    {
+        // State restoration can pass the already substituted shader back to the device.
+        if (shader != variant.stock.Get() && shader != variant.enhanced.Get() && shader != variant.softer.Get())
+            continue;
+        const auto* key = variant.key;
+        if (key == &glowShader || key == &glowVertexShader)
+        {
+            // The enhanced pixel shader needs the extra radius output from the vertex shader.
+            if (!glowPs || !glowVs || liveOptions.glowEdge <= 0)
+                return variant.stock.Get();
+            if (glow)
+                *glow = true;
+            if (liveOptions.glowEdge > 0.5f && variant.softer)
+                return variant.softer.Get();
+            return variant.enhanced.Get();
+        }
+        const bool enabled = key == &precipitationShader ? liveOptions.precipitation > 0 :
+            key == &roadShader || key == &dirtRoadShader ? liveOptions.terrain > 0 : liveOptions.hideClouds;
+        return enabled ? variant.enhanced.Get() : variant.stock.Get();
+    }
+    return shader;
+}
+
 void STDMETHODCALLTYPE PSSetShader(ID3D10Device* device, ID3D10PixelShader* shader)
 {
+    bool glow = false;
+    shader = SelectShader(shader, livePixels, &glow);
     shader = SkyPixel(shader);
     currentPs = shader;
     psSetShader(device, shader);
@@ -1060,7 +1106,7 @@ void STDMETHODCALLTYPE PSSetShader(ID3D10Device* device, ID3D10PixelShader* shad
     }
     if (!shader)
         return;
-    if (shader == glowPs && depthView)
+    if ((glow || shader == glowPs) && depthView)
     {
         // Reflection passes draw glows at another size and camera. They stay stock with no depth bound.
         ComPtr<ID3D10RenderTargetView> target;
@@ -1101,6 +1147,7 @@ void STDMETHODCALLTYPE PSSetShader(ID3D10Device* device, ID3D10PixelShader* shad
 
 void STDMETHODCALLTYPE VSSetShader(ID3D10Device* device, ID3D10VertexShader* shader)
 {
+    shader = SelectShader(shader, liveVertices);
     vsSetShader(device, shader);
     currentVs = shader;
     if (starBound && shader != starVs)
@@ -1159,7 +1206,7 @@ void ForgetShader(ID3D10PixelShader* shader)
     motionShaders.erase(std::remove(motionShaders.begin(), motionShaders.end(), shader), motionShaders.end());
 }
 
-void Replaced(const Swap& swap, void* shader)
+void Replaced(const Swap& swap, void* shader, bool live = false)
 {
     if (swap.stock == &glowShader)
         glowPs = static_cast<ID3D10PixelShader*>(shader);
@@ -1185,7 +1232,8 @@ void Replaced(const Swap& swap, void* shader)
     else if (swap.stock == &occlusionShader)
         occlusionPs = static_cast<ID3D10PixelShader*>(shader);
     char line[96];
-    std::snprintf(line, sizeof(line), "Replaced the %s shader.", swap.name);
+    std::snprintf(line, sizeof(line), live ? "Prepared the %s shader for live switching." : "Replaced the %s shader.",
+        swap.name);
     Write(line);
 }
 
@@ -1197,11 +1245,42 @@ void Failed(const Swap& swap, HRESULT result)
     Write(line);
 }
 
+template<class Shader, class Create>
+HRESULT CreateLiveShader(ID3D10Device* device, const void* code, SIZE_T length, Shader** shader, const Swap& swap,
+                         Create create, std::vector<LiveShader<Shader>>& variants)
+{
+    const auto result = create(device, code, length, shader);
+    if (FAILED(result) || !*shader)
+        return result;
+    for (const auto& variant : variants)
+        if (variant.stock.Get() == *shader)
+            return result;
+    ForgetShader(*shader);
+    LiveShader<Shader> variant{swap.stock, *shader, {}, {}};
+    auto hr = create(device, swap.code->GetBufferPointer(), swap.code->GetBufferSize(), &variant.enhanced);
+    if (SUCCEEDED(hr) && swap.stock == &glowShader)
+        hr = create(device, softerGlowCode->GetBufferPointer(), softerGlowCode->GetBufferSize(), &variant.softer);
+    if (FAILED(hr))
+    {
+        Failed(swap, hr);
+        return result;
+    }
+    ForgetShader(variant.enhanced.Get());
+    if (variant.softer)
+        ForgetShader(variant.softer.Get());
+    Replaced(swap, variant.enhanced.Get(), true);
+    variants.push_back(std::move(variant));
+    return result;
+}
+
 HRESULT STDMETHODCALLTYPE CreatePixelShader(ID3D10Device* device, const void* code, SIZE_T length,
                                             ID3D10PixelShader** shader)
 {
     if (const auto* swap = shader ? Find(code, length, false) : nullptr)
     {
+        if (liveOptions.live && (swap->stock == &glowShader || swap->stock == &roadShader ||
+            swap->stock == &dirtRoadShader || swap->stock == &softCloudShader || swap->stock == &cirrusShader))
+            return CreateLiveShader(device, code, length, shader, *swap, createPixelShader, livePixels);
         const auto result = createPixelShader(device, swap->code->GetBufferPointer(), swap->code->GetBufferSize(), shader);
         if (SUCCEEDED(result))
         {
@@ -1237,6 +1316,8 @@ HRESULT STDMETHODCALLTYPE CreateVertexShader(ID3D10Device* device, const void* c
 {
     if (const auto* swap = shader ? Find(code, length, true) : nullptr)
     {
+        if (liveOptions.live && (swap->stock == &glowVertexShader || swap->stock == &precipitationShader))
+            return CreateLiveShader(device, code, length, shader, *swap, createVertexShader, liveVertices);
         const auto result = createVertexShader(device, swap->code->GetBufferPointer(), swap->code->GetBufferSize(), shader);
         if (SUCCEEDED(result))
         {
@@ -1326,18 +1407,14 @@ void** BuildTable(void** base)
     return table;
 }
 
-bool Add(const char* name, const Checksum& stock, bool vertex, const char* source, const char* entry,
-         std::initializer_list<D3D_SHADER_MACRO> macros, const Checksum* alternate = nullptr)
+bool CompileCode(const char* name, bool vertex, const char* source, const char* entry,
+                 std::initializer_list<D3D_SHADER_MACRO> macros, ComPtr<ID3DBlob>& code)
 {
-    for (std::size_t i = 0; i < swaps.size(); ++i)
-        if (swaps[i].stock == &stock)
-            return true;
     std::vector<D3D_SHADER_MACRO> defines(macros);
     defines.push_back({});
-    Swap swap{name, &stock, vertex, {}, alternate};
     ComPtr<ID3DBlob> errors;
     if (FAILED(D3DCompile(source, std::strlen(source), name, defines.data(), nullptr, entry, vertex ? "vs_4_0" : "ps_4_0",
-            D3DCOMPILE_OPTIMIZATION_LEVEL3, 0, &swap.code, &errors)))
+            D3DCOMPILE_OPTIMIZATION_LEVEL3, 0, &code, &errors)))
     {
         char line[96];
         std::snprintf(line, sizeof(line), "Could not compile the %s shader.", name);
@@ -1346,6 +1423,18 @@ bool Add(const char* name, const Checksum& stock, bool vertex, const char* sourc
             Write(static_cast<const char*>(errors->GetBufferPointer()));
         return false;
     }
+    return true;
+}
+
+bool Add(const char* name, const Checksum& stock, bool vertex, const char* source, const char* entry,
+         std::initializer_list<D3D_SHADER_MACRO> macros, const Checksum* alternate = nullptr)
+{
+    for (const auto& swap : swaps)
+        if (swap.stock == &stock)
+            return true;
+    Swap swap{name, &stock, vertex, {}, alternate};
+    if (!CompileCode(name, vertex, source, entry, macros, swap.code))
+        return false;
     swaps.push_back(std::move(swap));
     return true;
 }
@@ -1353,11 +1442,14 @@ bool Add(const char* name, const Checksum& stock, bool vertex, const char* sourc
 bool Compile(const ShaderOptions& options)
 {
     char edge[16], water[4], sky[4];
-    std::snprintf(edge, sizeof(edge), "%.3f", options.glowEdge);
+    std::snprintf(edge, sizeof(edge), "%.3f", options.live ? 0.5f : options.glowEdge);
     std::snprintf(water, sizeof(water), "%d", options.water);
     std::snprintf(sky, sizeof(sky), "%d", options.sky);
     bool compiled = true;
-    if (options.glowEdge > 0.0f)
+    if (options.live && !softerGlowCode)
+        compiled &= CompileCode("softer light glow", false, sources::kGlow, "PixelMain",
+            {{"SOFT", "1"}, {"EDGE", "1.0"}}, softerGlowCode);
+    if (options.live || options.glowEdge > 0.0f)
         compiled &= Add("soft light glow", glowShader, false, sources::kGlow, "PixelMain", {{"SOFT", "1"}, {"EDGE", edge}}) &&
             Add("soft light glow vertex", glowVertexShader, true, sources::kGlow, "VertexMain", {{"SOFT", "1"}, {"EDGE", edge}});
     if (options.water > 0)
@@ -1376,18 +1468,18 @@ bool Compile(const ShaderOptions& options)
             Add("sky vertex", skyVertexShader, true, sources::kSky, "VertexMain", {{"SKY", sky}, {"VERTEX", "1"}}) &&
             Add("star", starShader, false, sources::kStars, "PixelMain", {{"STARS", "1"}}) &&
             Add("star vertex", starVertexShader, true, sources::kStars, "VertexMain", {{"STARS", "1"}, {"VERTEX", "1"}});
-    if (options.precipitation > 0)
+    if (options.live || options.precipitation > 0)
         compiled &= Add("precipitation vertex", precipitationShader, true, sources::kPrecipitation, "VertexMain",
             {{"PRECIPITATION", "1"}});
     // TODO: The game draws near ground with the 35 fastter_lod*sh* pixel shaders, not fastterrainshader. Terrain detail
     // and smoothing need translations of those, or the near and far ground no longer match. The game picks each patch's
     // permutation by square distance, so the terrain vertex shader must keep its square tier fades.
-    if (options.terrain > 0)
+    if (options.live || options.terrain > 0)
         compiled &= Add("road", roadShader, false, sources::kRoad, "main", {{"ROAD", "1"}}) &&
             Add("dirt road", dirtRoadShader, false, sources::kRoad, "DirtMain", {{"ROAD", "1"}});
     if (options.fadeOcclusion)
         compiled &= Add("ambient occlusion", occlusionShader, false, sources::kAmbientOcclusion, "main", {{"AO", "1"}});
-    if (options.hideClouds)
+    if (options.live || options.hideClouds)
         compiled &= Add("soft cloud layer", softCloudShader, false, sources::kHidden, "main", {}) &&
             Add("cirrus cloud layer", cirrusShader, false, sources::kHidden, "main", {});
     return compiled;
@@ -1440,6 +1532,12 @@ bool Install(ID3D10Device* device, const ShaderOptions& options, const BYTE* ima
     auto** base = *reinterpret_cast<void***>(device);
     if (base == privateTable)
         return true;
+    liveOptions = options;
+    livePixels.clear();
+    liveVertices.clear();
+    glowPs = nullptr;
+    glowVs = nullptr;
+    roadPs.clear();
     if (!HookSlot(base, kCreatePixelShader, reinterpret_cast<void*>(&CreatePixelShader),
             reinterpret_cast<void**>(&createPixelShader), "pixel shader") ||
         !HookSlot(base, kCreateVertexShader, reinterpret_cast<void*>(&CreateVertexShader),
@@ -1480,6 +1578,14 @@ bool QueueShaderCompile(const ShaderOptions& options, ShaderLog logger)
 bool InstallShaderSwaps(ID3D10Device* device, const ShaderOptions& options, const BYTE* image, ShaderLog logger)
 {
     return shaders::Install(device, options, image, logger);
+}
+
+void SetLiveShaderOptions(const ShaderOptions& options)
+{
+    shaders::liveOptions.glowEdge = options.glowEdge;
+    shaders::liveOptions.hideClouds = options.hideClouds;
+    shaders::liveOptions.precipitation = options.precipitation;
+    shaders::liveOptions.terrain = options.terrain;
 }
 
 void BeginMotionFrame(bool capture)

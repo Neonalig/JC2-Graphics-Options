@@ -28,3 +28,12 @@ for key, row in quality.items():
 
 assert presets["Recommended"]["AntiAliasingMode"] == "304"
 assert presets["Extreme"]["AntiAliasingMode"] == "401"
+
+rows = {row["key"]: row["apply"] for row in settings}
+for key in ("Preset", "Brightness", "Gamma", "Bokeh", "Sharpening", "HdrPaperWhite", "HdrPeak",
+            "HdrContrast", "HdrSaturation", "HdrHighlights", "SoftLightGlow", "HeightFog", "SunShafts",
+            "Precipitation", "VolumetricClouds", "CloudQuality", "BounceLight", "CloudShadows",
+            "SkyAmbient", "WeatherGrade", "DistantGrass", "DistantLights", "FarTraffic", "TerrainDetail"):
+    assert rows[key] == "immediate", key
+for key in ("AntiAliasingMode", "Water", "Hdr", "RenderScale"):
+    assert rows[key] == "restart", key

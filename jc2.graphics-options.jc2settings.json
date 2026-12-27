@@ -4,14 +4,14 @@
   "name": "Graphics Options",
   "asi": "GraphicsOptions.asi",
   "section": "General",
-  "frameworkVersion": "1.30.0",
+  "frameworkVersion": "1.32.5",
   "settings": [
     {
       "key": "Preset",
       "label": "Quality Preset",
       "default": "0",
       "group": "Display",
-      "apply": "restart",
+      "apply": "immediate",
       "description": "Sets effects, textures, atmosphere and draw distances together. Change a preset setting to switch to Custom.",
       "choices": [
         {
@@ -374,7 +374,7 @@
       "label": "HDR Paper White",
       "default": "0",
       "group": "Brightness",
-      "apply": "restart",
+      "apply": "immediate",
       "description": "The brightness of white HUD text and mid-scene detail in HDR.",
       "choices": [
         {
@@ -417,7 +417,7 @@
       "label": "HDR Peak Brightness",
       "default": "0",
       "group": "Brightness",
-      "apply": "restart",
+      "apply": "immediate",
       "description": "The brightest highlight in HDR.",
       "choices": [
         {
@@ -474,7 +474,7 @@
       "min": 50,
       "max": 200,
       "step": 5,
-      "apply": "restart"
+      "apply": "immediate"
     },
     {
       "key": "HdrSaturation",
@@ -487,7 +487,7 @@
       "min": 0,
       "max": 200,
       "step": 5,
-      "apply": "restart"
+      "apply": "immediate"
     },
     {
       "key": "HdrHighlights",
@@ -500,7 +500,7 @@
       "min": 0,
       "max": 200,
       "step": 5,
-      "apply": "restart"
+      "apply": "immediate"
     },
     {
       "key": "FieldOfView",
@@ -531,8 +531,8 @@
       "label": "Bokeh Filter",
       "default": "0",
       "group": "Effects",
-      "apply": "restart",
-      "description": "Focus follows the centre of the screen. Works with DirectX and DXVK. Turn off the game's own Bokeh Filter if available to avoid double blur.",
+      "apply": "immediate",
+      "description": "Blur the background behind your target. Rico and nearer objects stay sharp. Turn off the game's own Bokeh Filter if available to avoid double blur.",
       "choices": [
         {
           "value": "0",
@@ -543,7 +543,7 @@
         {
           "value": "1",
           "label": "Subtle",
-          "description": "Gently soften objects outside the focal plane. Keeps the HUD sharp."
+          "description": "Gently soften the background. Keeps the HUD sharp."
         },
         {
           "value": "2",
@@ -791,7 +791,7 @@
       "label": "Soft Light Glow",
       "default": "0",
       "group": "Effects",
-      "apply": "restart",
+      "apply": "immediate",
       "description": "Fades the glow around lamps, alarm lights and beacons where it meets walls and floors, instead of a hard cut.",
       "choices": [
         {
@@ -887,7 +887,7 @@
       "label": "Sharpening",
       "default": "0",
       "group": "Textures",
-      "apply": "restart",
+      "apply": "immediate",
       "description": "Contrast-adaptive sharpening (CAS) over the 3D scene, drawn before the HUD. Pairs with Texture Shimmer Reduction to win back detail.",
       "choices": [
         {
@@ -1002,7 +1002,7 @@
       "label": "Height Fog",
       "default": "0",
       "group": "Atmosphere",
-      "apply": "restart",
+      "apply": "immediate",
       "description": "Haze that thickens with distance, gathers low over valleys and the sea and thins with altitude. Takes the horizon colour, bluer on clear days, glows towards the sun and thickens in rain.",
       "choices": [
         {
@@ -1034,7 +1034,7 @@
       "label": "Sun Shafts",
       "default": "0",
       "group": "Atmosphere",
-      "apply": "restart",
+      "apply": "immediate",
       "description": "Rays of sunlight streaming past terrain, trees and buildings when you look towards the sun.",
       "choices": [
         {
@@ -1141,7 +1141,7 @@
       "label": "Precipitation",
       "default": "0",
       "group": "Atmosphere",
-      "apply": "restart",
+      "apply": "immediate",
       "description": "How rain, snow and blowing dust are drawn.",
       "choices": [
         {
@@ -1163,7 +1163,7 @@
       "label": "Volumetric Clouds",
       "default": "0",
       "group": "Atmosphere",
-      "apply": "restart",
+      "apply": "immediate",
       "description": "A layer of 3D clouds between 1,500 and 2,700 m, lit by the sun and drifting with the wind. Coverage follows the weather, from broken in dry weather to overcast in rain. You can fly through it. Replaces the game's flat cloud layers.",
       "choices": [
         {
@@ -1196,7 +1196,7 @@
       "label": "Cloud Quality",
       "default": "2",
       "group": "Atmosphere",
-      "apply": "restart",
+      "apply": "immediate",
       "description": "Detail of the volumetric clouds against their GPU cost.",
       "choices": [
         {
@@ -1222,7 +1222,7 @@
       "label": "Bounce Light",
       "default": "0",
       "group": "Atmosphere",
-      "apply": "restart",
+      "apply": "immediate",
       "description": "Lights surfaces with the colour of the surfaces around them, like sunlight bouncing off sand and grass.",
       "choices": [
         {
@@ -1250,7 +1250,7 @@
       "label": "Cloud Shadows",
       "default": "0",
       "group": "Atmosphere",
-      "apply": "restart",
+      "apply": "immediate",
       "description": "Volumetric Clouds cast moving shadows on the ground and the sea. Needs Volumetric Clouds.",
       "choices": [
         {
@@ -1272,7 +1272,7 @@
       "label": "Sky Ambient",
       "default": "0",
       "group": "Atmosphere",
-      "apply": "restart",
+      "apply": "immediate",
       "description": "Shaded areas take the colour of the sky: blue by day, warm at dusk.",
       "choices": [
         {
@@ -1294,7 +1294,7 @@
       "label": "Weather Grade",
       "default": "0",
       "group": "Atmosphere",
-      "apply": "restart",
+      "apply": "immediate",
       "description": "A colour grade that follows the weather: teal and muted in storms, pale and dusty in sandstorms, bright and warm over sunny sand.",
       "choices": [
         {
@@ -1316,7 +1316,7 @@
       "label": "Distant Grass",
       "default": "0",
       "group": "Distance",
-      "apply": "restart",
+      "apply": "immediate",
       "description": "Grass tufts past the game's own 48 m grass, thinning with distance as in Just Cause 3. They take the ground's colour and grow only on grassy, gentle ground.",
       "choices": [
         {
@@ -1348,7 +1348,7 @@
       "label": "Distant Lights",
       "default": "0",
       "group": "Distance",
-      "apply": "restart",
+      "apply": "immediate",
       "description": "The world's lamps, windows and road lights as glowing points past the game's own light range at night, as in Just Cause 3. Fog covers them.",
       "choices": [
         {
@@ -1374,7 +1374,7 @@
       "label": "Far Traffic",
       "default": "0",
       "group": "Distance",
-      "apply": "restart",
+      "apply": "immediate",
       "description": "Draws Living Panau's far traffic on the roads past the game's own traffic: small cars in their paint by day, headlights and tail lights at night. Needs Living Panau 0.4.6 or later with its Far Traffic on.",
       "choices": [
         {
@@ -1427,7 +1427,7 @@
       "label": "Road Detail",
       "default": "0",
       "group": "Distance",
-      "apply": "restart",
+      "apply": "immediate",
       "description": "Stops road cracks repeating every few metres and breaks up the repeating road surface pattern.",
       "choices": [
         {

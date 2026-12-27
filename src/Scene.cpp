@@ -22,6 +22,7 @@
 #include <iterator>
 #include <new>
 #include <string>
+#include <tuple>
 
 namespace graphics
 {
@@ -318,9 +319,9 @@ float4 BokehMain(float4 position : SV_Position) : SV_Target
     float4 center = image.Load(int3(position.xy, 0));
     float focus = historySample.Load(int3(0, 0, 0)).r;
     float here = Dioptres(uv);
-    // Keep a generous sharp band around the subject and limit blur on the player.
-    float delta = here - focus;
-    float radius = aperture * saturate((abs(delta) - 0.015) * (delta > 0.0 ? 1.5 : 5.0));
+    // Rico stands between the camera and the crosshair. Only defocus the background.
+    float delta = focus - here;
+    float radius = aperture * saturate((delta - 0.015) * 5.0);
     [branch] if (radius < 0.5)
         return center;
 
@@ -333,7 +334,7 @@ float4 BokehMain(float4 position : SV_Position) : SV_Target
         float2 offset = float2(cos(angle), sin(angle)) * sqrt((i + 0.5) / BOKEH_TAPS);
         float2 sampleUV = uv + offset * pixelSize * radius;
         float sampleDepth = Dioptres(sampleUV);
-        float coverage = saturate((sampleDepth - focus) / delta * 2.0);
+        float coverage = saturate((focus - sampleDepth) / delta * 2.0);
         float3 color = image.SampleLevel(linearClamp, sampleUV, 0).rgb;
         float highlight = smoothstep(0.72, 1.0, max(color.r, max(color.g, color.b)));
         float w = coverage * (1.0 + 3.0 * highlight);
@@ -2115,7 +2116,7 @@ struct Resources
 SceneFilters filters{};
 Resources* resources{};
 std::atomic<float> levelBrightness{1.0f}, levelGamma{1.0f};
-void (*frameCallback)(){};
+void (*frameCallback)(ID3D10Device*){};
 LogLine log{};
 BYTE* gameImage{};
 std::atomic<bool> failed{};
@@ -2171,7 +2172,15 @@ bool CompileCached(const char* name, const char* source, size_t size, const D3D_
 {
     std::string key = std::string(name) + '|' + entry + '|' + profile;
     for (auto* macro = macros; macro && macro->Name; ++macro)
+    {
+        // Each quality macro affects just one entry point. Reuse the rest across live changes.
+        if ((!std::strcmp(macro->Name, "BOKEH_TAPS") && std::strcmp(entry, "BokehMain")) ||
+            (!std::strcmp(macro->Name, "CLOUD_STEPS") && std::strcmp(entry, "CloudMain")) ||
+            (!std::strcmp(macro->Name, "STRENGTH") && std::strcmp(entry, "SharpenMain")) ||
+            (!std::strcmp(macro->Name, "FXAA_HIGH") && std::strcmp(entry, "FxaaMain")))
+            continue;
         key = key + '|' + macro->Name + '=' + macro->Definition;
+    }
     {
         std::lock_guard<std::mutex> lock(compiledLock);
         if (const auto found = compiledShaders.find(key); found != compiledShaders.end())
@@ -2405,21 +2414,21 @@ bool CreateTraffic(Resources& next, ID3D10Device* device, const D3D_SHADER_MACRO
 }
 
 /// <summary>The CAS strength to draw: the Sharpening setting, at least 0.35 under TAA to restore its softness.</summary>
-float Sharpening()
+float Sharpening(const SceneFilters& selection)
 {
-    return filters.antiAliasing == 4 ? std::max(filters.sharpening, 0.35f) : filters.sharpening;
+    return selection.antiAliasing == 4 ? std::max(selection.sharpening, 0.35f) : selection.sharpening;
 }
 
-bool Initialize(Resources& next, ID3D10Device* device)
+bool Initialize(Resources& next, ID3D10Device* device, const SceneFilters& selection)
 {
     char strength[16];
-    std::snprintf(strength, sizeof(strength), "%.3f", Sharpening());
+    std::snprintf(strength, sizeof(strength), "%.3f", Sharpening(selection));
     char lastMip[8];
     std::snprintf(lastMip, sizeof(lastMip), "%u", kSkyLastMip);
     // Cloud Quality 1 and 2 march 16 and 24 steps at quarter size, 3 marches 32 at half size.
-    const char* const cloudSteps = filters.cloudQuality >= 3 ? "32" : filters.cloudQuality == 2 ? "24" : "16";
-    const D3D_SHADER_MACRO macros[] = {{"STRENGTH", strength}, {"FXAA_HIGH", filters.antiAliasing > 1 ? "1" : "0"},
-        {"SKY_LAST_MIP", lastMip}, {"CLOUD_STEPS", cloudSteps}, {"BOKEH_TAPS", filters.bokeh == 2 ? "24" : "12"},
+    const char* const cloudSteps = selection.cloudQuality >= 3 ? "32" : selection.cloudQuality == 2 ? "24" : "16";
+    const D3D_SHADER_MACRO macros[] = {{"STRENGTH", strength}, {"FXAA_HIGH", selection.antiAliasing > 1 ? "1" : "0"},
+        {"SKY_LAST_MIP", lastMip}, {"CLOUD_STEPS", cloudSteps}, {"BOKEH_TAPS", selection.bokeh == 2 ? "24" : "12"},
         {nullptr, nullptr}};
     ComPtr<ID3DBlob> vertexCode;
     D3D10_RASTERIZER_DESC raster{};
@@ -2437,8 +2446,8 @@ bool Initialize(Resources& next, ID3D10Device* device)
     constants.BindFlags = D3D10_BIND_CONSTANT_BUFFER;
     constants.CPUAccessFlags = D3D10_CPU_ACCESS_WRITE;
     D3D10_STATE_BLOCK_MASK mask{};
-    const bool fog = filters.fog > 0 || filters.clouds > 0 || filters.precipitation > 0 || filters.cloudShadows ||
-        filters.skyAmbient || filters.weatherGrade, shafts = filters.sunShafts > 0;
+    const bool fog = selection.fog > 0 || selection.clouds > 0 || selection.precipitation > 0 || selection.cloudShadows ||
+        selection.skyAmbient || selection.weatherGrade, shafts = selection.sunShafts > 0;
     ComPtr<ID3DBlob> particleCode;
     D3D10_BUFFER_DESC particleConstants = constants, levelConstants = constants, temporalConstants = constants;
     temporalConstants.ByteWidth = sizeof(TemporalConstants);
@@ -2446,23 +2455,23 @@ bool Initialize(Resources& next, ID3D10Device* device)
     particleConstants.ByteWidth = sizeof(PrecipitationConstants);
     if (!Compile("VertexMain", "vs_4_0", macros, &vertexCode) ||
         FAILED(device->CreateVertexShader(vertexCode->GetBufferPointer(), vertexCode->GetBufferSize(), &next.vertex)) ||
-        ((filters.antiAliasing == 1 || filters.antiAliasing == 2) && !CreatePixel(device, "FxaaMain", macros, &next.fxaa)) ||
-        (filters.antiAliasing == 3 && !CreateSmaa(next, device)) ||
-        (Sharpening() > 0.0f && !CreatePixel(device, "SharpenMain", macros, &next.sharpen)) ||
-        (filters.bokeh && (!CreatePixel(device, "FocusMain", macros, &next.focus) ||
+        ((selection.antiAliasing == 1 || selection.antiAliasing == 2) && !CreatePixel(device, "FxaaMain", macros, &next.fxaa)) ||
+        (selection.antiAliasing == 3 && !CreateSmaa(next, device)) ||
+        (Sharpening(selection) > 0.0f && !CreatePixel(device, "SharpenMain", macros, &next.sharpen)) ||
+        (selection.bokeh && (!CreatePixel(device, "FocusMain", macros, &next.focus) ||
             !CreatePixel(device, "BokehMain", macros, &next.bokeh) ||
             !CreateTarget(device, 1, 1, DXGI_FORMAT_R32_FLOAT, false, next.focusHistory[0]) ||
             !CreateTarget(device, 1, 1, DXGI_FORMAT_R32_FLOAT, false, next.focusHistory[1]) ||
             FAILED(device->CreateBuffer(&levelConstants, nullptr, &next.lens)))) ||
-        (filters.antiAliasing == 4 && (!CreatePixel(device, "TemporalMain", macros, &next.temporal) ||
+        (selection.antiAliasing == 4 && (!CreatePixel(device, "TemporalMain", macros, &next.temporal) ||
             !CreatePixel(device, "TemporalCopyMain", macros, &next.temporalCopy) ||
             FAILED(device->CreateBuffer(&temporalConstants, nullptr, &next.temporalConstants)) ||
             FAILED(device->CreateBuffer(&constants, nullptr, &next.temporalAtmosphere)))) ||
-        (filters.levels && (!CreatePixel(device, "LevelsMain", macros, &next.levels) ||
+        (selection.levels && (!CreatePixel(device, "LevelsMain", macros, &next.levels) ||
             FAILED(device->CreateBuffer(&levelConstants, nullptr, &next.levelConstants)))) ||
         (fog && (!CreatePixel(device, "SkyMain", macros, &next.sky) ||
                  !CreatePixel(device, "HistoryMain", macros, &next.history) ||
-                 (filters.fog > 0 && !CreatePixel(device, "FogMain", macros, &next.fog)) ||
+                 (selection.fog > 0 && !CreatePixel(device, "FogMain", macros, &next.fog)) ||
                  !CreateBlend(device, D3D10_BLEND_SRC_ALPHA, D3D10_BLEND_INV_SRC_ALPHA, &next.blend) ||
                  !CreateTarget(device, kSkyWidth, kSkyHeight, DXGI_FORMAT_R16G16B16A16_FLOAT, true, next.skyAverage) ||
                  !CreateTarget(device, 1, 1, DXGI_FORMAT_R16G16B16A16_FLOAT, false, next.horizon[0]) ||
@@ -2471,20 +2480,20 @@ bool Initialize(Resources& next, ID3D10Device* device)
                     !CreatePixel(device, "ShaftBlurMain", macros, &next.shaftBlur) ||
                     !CreatePixel(device, "ShaftCompositeMain", macros, &next.shaftComposite) ||
                     !CreateBlend(device, D3D10_BLEND_ONE, D3D10_BLEND_ONE, &next.add))) ||
-        (filters.clouds > 0 && (!CreatePixel(device, "CloudMain", macros, &next.cloud) ||
+        (selection.clouds > 0 && (!CreatePixel(device, "CloudMain", macros, &next.cloud) ||
                                 !CreatePixel(device, "CloudCompositeMain", macros, &next.cloudComposite) ||
                                 !CreateBlend(device, D3D10_BLEND_ONE, D3D10_BLEND_SRC_ALPHA, &next.over))) ||
-        (filters.bounce > 0 && (!CreatePixel(device, "BounceGatherMain", macros, &next.bounceGather) ||
+        (selection.bounce > 0 && (!CreatePixel(device, "BounceGatherMain", macros, &next.bounceGather) ||
                                 !CreatePixel(device, "BounceMain", macros, &next.bounce) ||
                                 (!next.add && !CreateBlend(device, D3D10_BLEND_ONE, D3D10_BLEND_ONE, &next.add)))) ||
-        ((filters.cloudShadows || filters.skyAmbient) && (!CreatePixel(device, "ShadeMain", macros, &next.shade) ||
+        ((selection.cloudShadows || selection.skyAmbient) && (!CreatePixel(device, "ShadeMain", macros, &next.shade) ||
             !CreateBlend(device, D3D10_BLEND_ZERO, D3D10_BLEND_SRC_COLOR, &next.multiply))) ||
-        (filters.weatherGrade && (!CreatePixel(device, "GroundMain", macros, &next.groundGather) ||
+        (selection.weatherGrade && (!CreatePixel(device, "GroundMain", macros, &next.groundGather) ||
             !CreatePixel(device, "GradeMain", macros, &next.grade) ||
             !CreateTarget(device, kSkyWidth, kSkyHeight, DXGI_FORMAT_R16G16B16A16_FLOAT, true, next.groundAverage) ||
             !CreateTarget(device, 1, 1, DXGI_FORMAT_R16G16B16A16_FLOAT, false, next.ground[0]) ||
             !CreateTarget(device, 1, 1, DXGI_FORMAT_R16G16B16A16_FLOAT, false, next.ground[1]))) ||
-        (filters.precipitation > 0 &&
+        (selection.precipitation > 0 &&
             (!Compile("ParticleVertex", "vs_4_0", macros, &particleCode) ||
              FAILED(device->CreateVertexShader(particleCode->GetBufferPointer(), particleCode->GetBufferSize(),
                  &next.particleVertex)) ||
@@ -2492,11 +2501,11 @@ bool Initialize(Resources& next, ID3D10Device* device)
              !CreatePixel(device, "SheetMain", macros, &next.sheet) ||
              !CreatePixel(device, "WetMain", macros, &next.wet) || !CreateCover(next, device, macros) ||
              FAILED(device->CreateBuffer(&particleConstants, nullptr, &next.precipitation)))) ||
-        (filters.underwater && !CreatePixel(device, "UnderwaterMain", macros, &next.underwater)) ||
-        (filters.distantGrass > 0 && !CreateGrass(next, device, macros)) ||
-        (filters.distantLights > 0 && !CreateLights(next, device, macros)) ||
-        (filters.farTraffic && !CreateTraffic(next, device, macros)) ||
-        (filters.Atmosphere() && FAILED(device->CreateBuffer(&constants, nullptr, &next.constants))) ||
+        (selection.underwater && !CreatePixel(device, "UnderwaterMain", macros, &next.underwater)) ||
+        (selection.distantGrass > 0 && !CreateGrass(next, device, macros)) ||
+        (selection.distantLights > 0 && !CreateLights(next, device, macros)) ||
+        (selection.farTraffic && !CreateTraffic(next, device, macros)) ||
+        (selection.Atmosphere() && FAILED(device->CreateBuffer(&constants, nullptr, &next.constants))) ||
         FAILED(device->CreateRasterizerState(&raster, &next.raster)) ||
         FAILED(device->CreateSamplerState(&sampler, &next.sampler)) || FAILED(D3D10StateBlockMaskEnableAll(&mask)) ||
         FAILED(D3D10CreateStateBlock(device, &mask, &next.state)))
@@ -3468,7 +3477,7 @@ void SetFarTrafficSource(LivingPanauFarTrafficV1Function source)
     scene::trafficSource = source;
 }
 
-void SetFrameCallback(void (*callback)())
+void SetFrameCallback(void (*callback)(ID3D10Device*))
 {
     scene::frameCallback = callback;
 }
@@ -3863,7 +3872,7 @@ bool CompileFilters()
     if (compiled)
     {
         Resources scratch;
-        compiled = Initialize(scratch, device.Get());
+        compiled = Initialize(scratch, device.Get(), filters);
     }
     char line[96];
     std::snprintf(line, sizeof(line), compiled ? "Compiled the scene filter shaders in %.1f s."
@@ -3875,6 +3884,61 @@ bool CompileFilters()
 }
 }
 
+namespace scene
+{
+auto FilterKey(const SceneFilters& f)
+{
+    return std::tie(f.antiAliasing, f.sharpening, f.fog, f.sunShafts, f.clouds, f.bounce, f.precipitation,
+        f.cloudShadows, f.skyAmbient, f.weatherGrade, f.underwater, f.distantGrass, f.levels, f.cloudQuality,
+        f.distantLights, f.farTraffic, f.bokeh);
+}
+
+enum class CompileState { Idle, Working, Ready };
+std::atomic<CompileState> compileState{};
+SceneFilters queued{};
+
+void CALLBACK WarmFilters(PTP_CALLBACK_INSTANCE, void*)
+{
+    ComPtr<ID3D10Device> device;
+    if (SUCCEEDED(D3D10CreateDevice(nullptr, D3D10_DRIVER_TYPE_WARP, nullptr, 0, D3D10_SDK_VERSION, &device)))
+    {
+        Resources scratch;
+        Initialize(scratch, device.Get(), queued);
+    }
+    compileState = CompileState::Ready;
+}
+}
+
+FilterUpdate UpdateSceneFilters(ID3D10Device* device, const SceneFilters& selection)
+{
+    using namespace scene;
+    if (compilingFilters || compileState == CompileState::Working)
+        return FilterUpdate::Pending;
+    if (FilterKey(selection) == FilterKey(filters))
+        return FilterUpdate::Applied;
+    // A second save can supersede an in-flight compile. Only install the latest selection.
+    if (compileState == CompileState::Idle || FilterKey(selection) != FilterKey(queued))
+    {
+        queued = selection;
+        compileState = CompileState::Working;
+        if (TrySubmitThreadpoolCallback(WarmFilters, nullptr, nullptr))
+            return FilterUpdate::Pending;
+    }
+    compileState = CompileState::Idle;
+    auto* next = new (std::nothrow) Resources;
+    if (!next || !Initialize(*next, device, selection))
+    {
+        delete next;
+        scene::Write("Could not create the requested scene filters. Keeping the current filters.");
+        return FilterUpdate::Failed;
+    }
+    delete resources;
+    resources = next;
+    filters = selection;
+    failed = false;
+    return FilterUpdate::Applied;
+}
+
 bool scene::Draw(ID3D10Device* device, ID3D10Texture2D* back, const View* view)
 {
     if (failed || compilingFilters)
@@ -3882,7 +3946,7 @@ bool scene::Draw(ID3D10Device* device, ID3D10Texture2D* back, const View* view)
     if (!resources || resources->device.Get() != device)
     {
         auto* next = new (std::nothrow) Resources;
-        if (!next || !Initialize(*next, device))
+        if (!next || !Initialize(*next, device, filters))
         {
             delete next;
             return Fail("Could not create the scene filter shaders. Scene filters are off.");
@@ -3893,8 +3957,6 @@ bool scene::Draw(ID3D10Device* device, ID3D10Texture2D* back, const View* view)
     }
     auto& current = *resources;
 
-    if (frameCallback)
-        frameCallback();
     D3D10_TEXTURE2D_DESC backDesc{};
     back->GetDesc(&backDesc);
     if (!PrepareCopy(current, backDesc))
@@ -4009,7 +4071,12 @@ void __fastcall ScenePasses(void* renderEngine, void*)
 
 void __cdecl BeforeHud(ID3D10Device* device, ID3D10Texture2D* sceneImage)
 {
+    if (frameCallback && !compilingFilters)
+        frameCallback(device);
     if (!sceneRendered.exchange(false, std::memory_order_relaxed))
+        return;
+    if (!filters.antiAliasing && !filters.sharpening && !filters.bokeh && !filters.Atmosphere() &&
+        levelBrightness == 1.0f && levelGamma == 1.0f)
         return;
     View view;
     bool hasView = false;

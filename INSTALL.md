@@ -2,7 +2,7 @@
 
 For a black screen with HDR enabled, hold Shift while launching JC2 until Loading Mods closes. This skips HDR for one session and keeps your saved settings.
 
-Install [Asset Composition](https://github.com/Neonalig/JC2-Asset-Composition) 1.30.0 or later and deploy the ZIP through Vortex. Set Frame Rate Cap in **Resolution Settings**. Off leaves the game uncapped by this mod. V-Sync and driver limits still apply. Set other options in **Mods > Graphics Options**. Accept changes and restart JC2. Settings are saved per profile.
+Install [Asset Composition](https://github.com/Neonalig/JC2-Asset-Composition) 1.32.5 or later and deploy the ZIP through Vortex. Set Frame Rate Cap in **Resolution Settings**. Off leaves the game uncapped by this mod. V-Sync and driver limits still apply. Set other options in **Mods > Graphics Options**. Accept changes and restart only when prompted. Settings are saved per profile.
 
 **Quality Preset** uses SMAA + MSAA 4x on Recommended. Extreme sets TAA, High sharpening, Cinematic Bokeh, 400% shadow distance, 300% LOD distance, Horizon grass and the highest lighting, water, sky and terrain settings. High Texture Shimmer Reduction softens distant textures. Far Traffic needs Living Panau with Far Traffic enabled.
 
@@ -12,9 +12,11 @@ Vanilla restores the game defaults for all preset controls. Presets leave displa
 
 **Water** supports standard and NVIDIA water on native Direct3D, and standard water on DXVK. Vanilla keeps the game's renderer. Choose either enhanced mode to show **Water Textures**. Distant water uses planar reflections.
 
-**Bokeh Filter** follows the centre of the screen. Choose Subtle or Cinematic on either renderer. Disable the game's own Bokeh Filter first if available. Off leaves the original effect alone.
+**Bokeh Filter** softens the background behind the centre target. Rico and nearer objects stay sharp. Choose Subtle or Cinematic on either renderer. Disable the game's own Bokeh Filter first if available. Off leaves the original effect alone.
 
-The mod passes the choices to JC2 as launch options at startup, the same way Steam launch options work. Options you already set in Steam's launch options win over the mod. Each option left at Game Setting, 100% or Off keeps the game's behaviour.
+Bokeh, sharpening, soft light glow, atmosphere, precipitation, road detail, distant grass, distant lights and far traffic update during play. The first change may take a few seconds while shaders compile or the world data loads. HDR calibration updates while HDR is active. Presets prompt for a restart only if they change a setting that needs one.
+
+JC2 reads the following options at launch. Options you already set in Steam's launch options win over the mod. Each option left at Game Setting, 100% or Off keeps the game's behaviour.
 
 | Option | Launch option |
 | --- | --- |

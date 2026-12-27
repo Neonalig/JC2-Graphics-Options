@@ -85,16 +85,85 @@ void MigrateAntiAliasing(const wchar_t* ini)
 jc2::LiveSettings liveSettings{"jc2.graphics-options"};
 wchar_t settingsPath[MAX_PATH]{};
 
-// Brightness and gamma follow the Mods menu without a restart.
-void ReadLevels()
+std::filesystem::path gameRoot;
+graphics::SceneFilters launchFilters;
+
+void StartBakes(bool terrain, bool lights)
 {
-    if (!liveSettings.Changed())
+    static bool terrainStarted{}, lightsStarted{};
+    if (terrain && !terrainStarted)
+    {
+        terrainStarted = true;
+        graphics::watermap::Start(gameRoot, &Log);
+    }
+    if (lights && !lightsStarted)
+    {
+        lightsStarted = true;
+        graphics::lights::Start(gameRoot, &Log);
+    }
+}
+
+void SetCalibration(jc2::DisplayOptionsV1& display, const graphics::Options& options)
+{
+    display.paperWhite = static_cast<float>(options.hdrPaperWhite);
+    display.peakBrightness = static_cast<float>(options.hdrPeak);
+    display.contrast = static_cast<float>(options.hdrContrast) / 100.0f;
+    display.saturation = static_cast<float>(options.hdrSaturation) / 100.0f;
+    display.highlights = static_cast<float>(options.hdrHighlights) / 100.0f;
+    display.log = &Log;
+}
+
+graphics::SceneFilters Filters(const graphics::Options& options)
+{
+    return {options.antiAliasing, options.sharpening / 100.0f, options.fog, options.sunShafts,
+        options.clouds, options.bounce, options.precipitation, options.cloudShadows > 0 && options.clouds > 0,
+        options.skyAmbient > 0, options.weatherGrade > 0, options.water > 0, options.distantGrass, true, options.cloudQuality,
+        options.distantLights, options.farTraffic > 0, options.bokeh};
+}
+
+void ReadLive(ID3D10Device* device)
+{
+    static bool pending{};
+    static graphics::SceneFilters next;
+    static graphics::ShaderOptions shaders;
+    if (liveSettings.Changed())
+    {
+        const auto options = ReadOptions(settingsPath);
+        graphics::SetLevels(options.brightness / 100.0f, options.gamma / 100.0f);
+        if (jc2::DisplayHdr() != jc2::HdrMode::Off)
+        {
+            jc2::DisplayOptionsV1 calibration{};
+            SetCalibration(calibration, options);
+            if (!jc2::UpdateHdrCalibration(calibration))
+                Log("Could not update HDR calibration. Install Asset Composition 1.32.5 or later.");
+        }
+        StartBakes(options.distantGrass > 0, options.distantLights > 0);
+        next = Filters(options);
+        // These depend on the startup MSAA mode, projection hooks and water shaders.
+        next.antiAliasing = launchFilters.antiAliasing;
+        next.underwater = launchFilters.underwater;
+        shaders = shaderOptions;
+        shaders.glowEdge = kSoftGlowEdge[options.softGlow];
+        shaders.hideClouds = next.clouds > 0;
+        shaders.precipitation = next.precipitation;
+        shaders.terrain = options.terrainDetail;
+        pending = true;
+        char line[96];
+        sprintf_s(line, "Brightness %d%%, gamma %.2f.", options.brightness, options.gamma / 100.0f);
+        Log(line);
+    }
+    if (!pending)
         return;
-    const auto options = ReadOptions(settingsPath);
-    graphics::SetLevels(options.brightness / 100.0f, options.gamma / 100.0f);
-    char line[96];
-    sprintf_s(line, "Brightness %d%%, gamma %.2f.", options.brightness, options.gamma / 100.0f);
-    Log(line);
+    const auto result = graphics::UpdateSceneFilters(device, next);
+    pending = result == graphics::FilterUpdate::Pending;
+    if (result == graphics::FilterUpdate::Applied)
+    {
+        graphics::SetLiveShaderOptions(shaders);
+        char line[128];
+        sprintf_s(line, "Applied live graphics settings: Bokeh %d, sharpening %.0f%%, clouds %d, fog %d.",
+            next.bokeh, next.sharpening * 100.0f, next.clouds, next.fog);
+        Log(line);
+    }
 }
 
 graphics::Options ReadOptions(const wchar_t* ini)
@@ -478,12 +547,7 @@ extern "C" __declspec(dllexport) void __cdecl InitializeASI()
     display.renderScale = static_cast<unsigned>(options.renderScale);
     display.nativeHud = options.nativeHud;
     display.hdr = static_cast<jc2::HdrMode>(options.hdr);
-    display.paperWhite = static_cast<float>(options.hdrPaperWhite);
-    display.peakBrightness = static_cast<float>(options.hdrPeak);
-    display.contrast = static_cast<float>(options.hdrContrast) / 100.0f;
-    display.saturation = static_cast<float>(options.hdrSaturation) / 100.0f;
-    display.highlights = static_cast<float>(options.hdrHighlights) / 100.0f;
-    display.log = &Log;
+    SetCalibration(display, options);
     if (!jc2::ConfigureDisplay(display))
         Log("Could not set the display output. Render Scale and HDR need Asset Composition 0.19.0 or later.");
     const int roadMips = Setting(ini.c_str(), L"RoadMips", 0);
@@ -502,10 +566,7 @@ extern "C" __declspec(dllexport) void __cdecl InitializeASI()
     if (options.terrainDistance > 0 && !ExtendTerrainDistance(image))
         Log("Could not extend the terrain mesh distance.");
     shaderOptions = {kSoftGlowEdge[options.softGlow], options.water, options.sky, options.clouds > 0,
-        options.fog > 0 || options.sunShafts > 0 || options.clouds > 0 || options.bounce > 0 || options.precipitation > 0 ||
-            options.skyAmbient > 0 || options.cloudShadows > 0 || options.weatherGrade > 0 || options.distantGrass > 0 ||
-            options.distantLights > 0 || options.farTraffic > 0 || options.bokeh > 0 || options.antiAliasing == 4, true,
-        options.precipitation, options.terrainDetail, *logPath != L'\0'};
+        true, true, options.precipitation, options.terrainDetail, *logPath != L'\0', true};
     if (shaderOptions.Any())
         graphics::QueueShaderCompile(shaderOptions, &Log);
     if ((options.mipBias > 0 || shaderOptions.Any()) &&
@@ -518,16 +579,11 @@ extern "C" __declspec(dllexport) void __cdecl InitializeASI()
         if (!jc2::ScheduleStartup("GraphicsOptions::WaterTextures", [] { return graphics::water::RegisterPacks(packRoot, &Log); }))
             Log("Could not queue the water texture packs. Install Asset Composition 0.23.0 or later.");
     }
-    if (options.water > 0 || options.distantGrass > 0)
-        graphics::watermap::Start(root, &Log);
-    if (options.distantLights > 0)
-        graphics::lights::Start(root, &Log);
-    const graphics::SceneFilters filters{options.antiAliasing, options.sharpening / 100.0f, options.fog, options.sunShafts,
-        options.clouds, options.bounce, options.precipitation, options.cloudShadows > 0 && options.clouds > 0,
-        options.skyAmbient > 0, options.weatherGrade > 0, options.water > 0, options.distantGrass, true, options.cloudQuality,
-        options.distantLights, options.farTraffic > 0, options.bokeh};
-    if (filters.antiAliasing > 0 || filters.sharpening > 0.0f || filters.Atmosphere() || options.brightness != 100 ||
-        options.gamma != 100 || filters.bokeh > 0)
+    gameRoot = root;
+    StartBakes(options.water > 0 || options.distantGrass > 0, options.distantLights > 0);
+    const auto filters = Filters(options);
+    launchFilters = filters;
+    graphics::SetLevels(options.brightness / 100.0f, options.gamma / 100.0f);
     {
         char line[320];
         sprintf_s(line, "Scene filters: anti-aliasing %d, sharpening %d%%, height fog %d, sun shafts %d, clouds %d, bounce light %d, "
@@ -537,7 +593,7 @@ extern "C" __declspec(dllexport) void __cdecl InitializeASI()
             filters.underwater ? 1 : 0, options.distantGrass, options.distantLights, options.farTraffic, options.bokeh);
         Log(line);
         wcscpy_s(settingsPath, ini.c_str());
-        graphics::SetFrameCallback(&ReadLevels);
+        graphics::SetFrameCallback(&ReadLive);
         if (!graphics::InstallSceneFilters(image, filters, &Log))
             Log("Could not hook the HUD pass. Scene filters are off.");
     }

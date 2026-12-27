@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.22)
-project(GraphicsOptions VERSION 1.19.1 LANGUAGES C CXX)
+project(GraphicsOptions VERSION 1.20.0 LANGUAGES C CXX)
 if(NOT MSVC OR NOT CMAKE_SIZEOF_VOID_P EQUAL 4)
     message(FATAL_ERROR "Build with MSVC for Win32.")
 endif()
@@ -51,6 +51,11 @@ if(BUILD_TESTING)
     target_link_libraries(Smoke PRIVATE d3d10 d3d10_1 d3dcompiler GraphicsOptionsZlib)
     add_dependencies(Smoke SmaaHeader)
     add_test(NAME Smoke COMMAND Smoke)
+    add_executable(LiveShaders tests/LiveShaders.cpp)
+    target_include_directories(LiveShaders PRIVATE "${JC2_COMPOSITION_SDK}")
+    target_link_libraries(LiveShaders PRIVATE d3d10 d3d10_1 d3dcompiler GraphicsOptionsZlib)
+    add_dependencies(LiveShaders SmaaHeader)
+    add_test(NAME LiveShaders COMMAND LiveShaders)
     # The Base water texture pack, generated from fixed seeds.
     set(water_base "${CMAKE_BINARY_DIR}/WaterTextures/Base")
     add_custom_command(OUTPUT "${water_base}/pack.json"

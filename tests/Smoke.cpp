@@ -191,14 +191,18 @@ graphics::View TestView(int width, int height)
 
 int CheckBokeh(D3D10_DRIVER_TYPE driver)
 {
-    constexpr int width = 480, height = 270;
+    constexpr int width = 480, height = 540;
     constexpr int centre = height / 2 * width + width / 2, farLight = centre + 100;
+    constexpr int player = centre + 100 * width - 100;
     Image pixels(width * height, 0xff000000u), result;
-    pixels[centre] = pixels[farLight] = 0xffffffffu;
+    pixels[player] = pixels[centre] = pixels[farLight] = 0xffffffffu;
     std::vector<float> depth(width * height, 500.0f);
     for (int y = -16; y <= 16; ++y)
         for (int x = -16; x <= 16; ++x)
-            depth[centre + y * width + x] = 2.0f;
+        {
+            depth[player + y * width + x] = 1.5f;
+            depth[centre + y * width + x] = 4.5f;
+        }
     auto view = TestView(width, height);
     graphics::SceneFilters lens{};
     for (int strength : {1, 2})
@@ -206,7 +210,8 @@ int CheckBokeh(D3D10_DRIVER_TYPE driver)
         lens.bokeh = strength;
         if (const int failure = RenderScene(lens, width, height, pixels, &depth, &view, result, driver))
             return failure;
-        if (result[centre] != pixels[centre] || result[centre + 1] != pixels[centre + 1] ||
+        if (result[player] != pixels[player] || result[player + 1] != pixels[player + 1] ||
+            result[centre] != pixels[centre] || result[centre + 1] != pixels[centre + 1] ||
             result[farLight] == pixels[farLight] || !Channel(result[farLight + 1], 0) || Channel(result[farLight], 3) != 255)
             return 131;
     }
@@ -214,7 +219,7 @@ int CheckBokeh(D3D10_DRIVER_TYPE driver)
     if (RenderScene(lens, width, height, pixels, &depth, &view, result, driver) || pixels != result ||
         RenderScene(lens, width, height, pixels, nullptr, nullptr, result, driver) || pixels != result)
         return 132;
-    std::puts("  Bokeh: both apertures held focus, spread a distant highlight and skipped missing or stale depth.");
+    std::puts("  Bokeh: both apertures kept the player and subject sharp, spread a distant highlight and skipped missing or stale depth.");
     return 0;
 }
 

@@ -24,8 +24,9 @@ struct ShaderOptions
     int precipitation{};
     int terrain{}; // Road detail: 0 stock, 1 warped surface and hashed cracks.
     bool diagnostics{};
+    bool live{};
 
-    bool Any() const { return glowEdge > 0.0f || water > 0 || sky > 0 || hideClouds || sceneDepth || fadeOcclusion || precipitation > 0 || terrain > 0; }
+    bool Any() const { return live || glowEdge > 0.0f || water > 0 || sky > 0 || hideClouds || sceneDepth || fadeOcclusion || precipitation > 0 || terrain > 0; }
 };
 
 /// <summary>Replaces stock shaders with extended versions as the game creates them.</summary>
@@ -37,6 +38,10 @@ struct ShaderOptions
 /// false when a shader does not compile or the hooks could not be placed.
 /// </remarks>
 bool InstallShaderSwaps(ID3D10Device* device, const ShaderOptions& options, const BYTE* image, ShaderLog logger);
+
+/// <summary>Selects cloud layers, precipitation, road detail and glow for subsequent shader binds.</summary>
+/// <remarks>Call between frames on the render thread after installing with live enabled. Glow widths are 0, 0.5 and 1.</remarks>
+void SetLiveShaderOptions(const ShaderOptions& options);
 
 /// <summary>Compiles the shader swaps for options in an Asset Composition startup loading job.</summary>
 /// <remarks>InstallShaderSwaps waits for the job and uses its shaders when given the same options. Returns false when the

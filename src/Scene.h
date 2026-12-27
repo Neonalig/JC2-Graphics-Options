@@ -160,7 +160,11 @@ bool InstallSceneFilters(BYTE* image, const SceneFilters& filters, LogLine log);
 void SetLevels(float brightness, float gamma);
 
 /// <summary>Sets a function the scene filters call once per 3D frame on the render thread, before drawing.</summary>
-void SetFrameCallback(void (*callback)());
+void SetFrameCallback(void (*callback)(ID3D10Device*));
+
+/// <summary>Applies a selection on the render thread. Retry on later frames while compilation is pending.</summary>
+enum class FilterUpdate { Pending, Applied, Failed };
+FilterUpdate UpdateSceneFilters(ID3D10Device* device, const SceneFilters& selection);
 
 /// <summary>Sets the function the far traffic reads its list from, in place of Living Panau's export.</summary>
 void SetFarTrafficSource(LivingPanauFarTrafficV1Function source);
