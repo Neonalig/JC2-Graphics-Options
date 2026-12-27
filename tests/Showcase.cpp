@@ -2346,6 +2346,32 @@ void CaptureGeometry(const Frame& frame)
     capture.Bind(device.Get(), nullptr);
 }
 
+/// <summary>A foreground object in the lower half must not stretch across the surface above.</summary>
+int SurfaceReflection(Float3 eye)
+{
+    const auto shot = Panau("reflection", eye, eye + Float3{40, 5, 30}, "midday");
+    graphics::SceneFilters chosen{};
+    chosen.underwater = true;
+    chosen.fog = 1;
+    const auto render = [&](float value) {
+        auto frame = Prepare(shot);
+        const float distance[]{8, 0, 0, 0};
+        device->ClearRenderTargetView(frame.linear.target.Get(), distance);
+        std::vector<float> pixels(kWidth * kHeight * 4, 0.1f);
+        std::fill(pixels.begin() + pixels.size() / 2, pixels.end(), value);
+        device->UpdateSubresource(frame.color.texture.Get(), 0, nullptr, pixels.data(), kWidth * 16, 0);
+        return DrawScene(shot, frame, chosen);
+    };
+    const auto dark = render(0.1f), bright = render(0.9f);
+    if (dark.empty() || dark.size() != bright.size())
+        return 1;
+    float peak = 0;
+    for (size_t i = 0; i < dark.size() / 2; i += 4)
+        peak = std::max(peak, std::fabs(Luma(&bright[i]) - Luma(&dark[i])));
+    std::printf("  Foreground leakage into the surface: %.4f.\n", peak);
+    return peak > 0.001f;
+}
+
 /// <summary>Looking up from under the sea with the sea surface drawn, as the game draws it over the scene.</summary>
 /// <remarks>Writes each view with its contrast boosted. No five rows' medians may all be darker than both rows 16 px
 /// beyond them by more than 12% of their mean: a dark band across the view. A view drawn while the game skips its depth pass
@@ -2360,6 +2386,7 @@ int RenderUnderwaterUp(const char* folder)
     while (deep.x > island.x - 6000 && PanauHeight(deep.x, deep.z) > 165.0f)
         deep.x -= 100;
     graphics::SetCloudClock(37.0f);
+    failures += SurfaceReflection({deep.x, 199.4f, deep.z});
     for (const char* light : {"midday", "sunset", "night"})
         for (const float pitch : {0.15f, 0.5f, 1.2f})
             for (const float down : {0.6f, 4.0f})

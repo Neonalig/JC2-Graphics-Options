@@ -1320,32 +1320,25 @@ float4 UnderwaterMain(float4 position : SV_Position) : SV_Target
         // at the window's rim where the reflection turns total.
         float2 at = eye.xz + ray.xz * exit;
         float2 tilt = (float2(Noise(float3(at * 0.6, time * 0.5)), Noise(float3(at.yx * 0.6 + 7.3, time * 0.5))) - 0.5) * 0.25;
-        float facing = dot(normalize(float3(tilt.x, 1.0, tilt.y)), ray);
+        float3 normal = normalize(float3(tilt.x, 1.0, tilt.y));
+        float facing = dot(normal, ray);
         float window = smoothstep(0.63, 0.69, facing);
-        // The mirror shows what lies below: the bed where the mirrored ray lands on screen, the water's colour elsewhere.
-        // Only a point under the sea counts as bed; the surface seen from below and the sky never do. The bed shows
-        // through at most half, as the water in front of it scatters.
-        float3 mirrored = float3(ray.x, -ray.y, ray.z);
-        float3 mirror = scatter * scatter;
-        float reflected = 30.0;
-        [unroll]
-        for (int k = 0; k < 2; ++k)
+
+        // Screen colour includes swimmers and ends at the viewport. Estimate reflected light
+        // from the water column and the sunlit bed in world space instead.
+        float3 mirrored = reflect(ray, normal);
+        float downward = saturate(-mirrored.y);
+        float3 mirror = scatter * scatter * (1.0 - 0.45 * downward);
+        if (downward > 0.05 && exit < 60.0)
         {
-            float4 clip = ToClip(eye + ray * exit + mirrored * reflected);
-            float2 back = clip.xy / max(clip.w, 1e-3) * float2(0.5, -0.5) + 0.5;
-            if (clip.w < 0.3 || any(back < 0.0) || any(back > 1.0))
-                break;
-            float behind = UnderwaterDepth(back);
-            float3 seen = ViewOffset(back, behind);
-            if (IsSky(behind) || eye.y + seen.y > sea - 0.25)
-                break;
-            reflected = max(length(seen) - exit, 1.0);
-            if (k == 1)
-            {
-                float3 bedColor = image.SampleLevel(linearClamp, back, 0).rgb;
-                float3 kept = min(exp(-extinction * (exit + reflected)), 0.5);
-                mirror = bedColor * bedColor * kept + mirror * (1.0 - kept);
-            }
+            float travel = min(60.0, max(sea - SeaMap(at).x, 0.0) / downward);
+            float2 floorXZ = at + mirrored.xz * travel;
+            float waterDepth = max(sea - SeaMap(floorXZ).x, 0.0);
+            float visibility = smoothstep(0.05, 0.25, downward) * (1.0 - smoothstep(35.0, 60.0, max(exit, travel)));
+            float sand = shallow * sunUp * exp(-waterDepth * 0.12);
+            float ripple = Caustic(floorXZ, time);
+            mirror += float3(0.12, 0.19, 0.16) * sunColor.rgb * sand * visibility *
+                (0.5 + ripple) * exp(-extinction * travel);
         }
         float rim = exp(-pow((facing - 0.66) / 0.025, 2.0)) * 0.5;
         // Towards the horizon the mirror shows only far water, the same colour as the far water below the horizon.
