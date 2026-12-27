@@ -15,6 +15,7 @@ using Microsoft::WRL::ComPtr;
 constexpr const char* kNames[kSectionCount] = {"game scene", "shadows", "water", "distant grass", "distant lights", "far traffic", "roads", "bounce", "sky", "shade", "clouds",
     "fog", "shafts", "grade", "precipitation", "underwater", "levels", "anti-aliasing", "sharpen"};
 constexpr ULONGLONG kLogInterval = 30000;
+constexpr ULONGLONG kFirstSample = 5000;
 // Frames longer than this are menus, loads or pauses and stay out of the figures.
 constexpr double kLongestFrame = 250.0;
 // A frame longer than this counts as a hitch.
@@ -128,7 +129,14 @@ void FinishInterval(ULONGLONG now, LogLine write)
     if (now < timer.nextLog)
         return;
     // CPU samples keep arriving even when all GPU queries time out.
-    if (timer.frames)
+    if (write && timer.cpuSum > 0.0)
+    {
+        char line[128];
+        std::snprintf(line, sizeof(line), "Scene rate %.1f FPS over %zu intervals, excluding %u pauses over 250 ms.",
+            1000.0 * timer.cpuFrames.size() / timer.cpuSum, timer.cpuFrames.size(), timer.skipped);
+        write(line);
+    }
+    if (write && timer.frames)
         Report(write);
     for (auto& sum : timer.sums)
         sum = 0.0;
@@ -156,7 +164,7 @@ void Frame(ID3D10Device* device, LogLine write)
             write("Could not create the GPU timer queries. GPU times are not logged.");
             return;
         }
-        timer.nextLog = GetTickCount64() + kLogInterval;
+        timer.nextLog = GetTickCount64() + kFirstSample;
         QueryPerformanceFrequency(&timer.frequency);
     }
     LARGE_INTEGER mark{};

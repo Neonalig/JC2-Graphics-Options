@@ -48,7 +48,14 @@ struct Checksum
 Checksum glowShader{{0x75, 0xa9, 0x10, 0x34, 0x12, 0x77, 0x00, 0x84, 0xe6, 0x39, 0x89, 0xbf, 0xdd, 0x84, 0xe9, 0xd8}};
 Checksum glowVertexShader{
     {0x31, 0x9c, 0x90, 0x73, 0x18, 0x83, 0x59, 0xa0, 0x58, 0xb1, 0xa6, 0x02, 0xb9, 0x0a, 0x23, 0x28}};
-// Writes linear view depth from sample 0 of the MSAA depth buffer into an R32_FLOAT target.
+// The full-screen motion blur pass reads resolved object velocity at t2.
+Checksum motionBlurShader{
+    {0x3c, 0x31, 0x1f, 0xa6, 0x9d, 0xc2, 0x59, 0xe2, 0x0a, 0xeb, 0xa6, 0x86, 0xfb, 0xf8, 0x83, 0x71}};
+// The game compiles one depth resolve per MSAA sample count and can create all of them together.
+Checksum linearDepth2Shader{
+    {0x01, 0xc7, 0x6d, 0x82, 0x6e, 0xc1, 0xac, 0xe1, 0x07, 0x23, 0x48, 0xef, 0x51, 0xfe, 0xc8, 0xb7}};
+Checksum linearDepth4Shader{
+    {0xc2, 0x3b, 0x25, 0xb1, 0x67, 0xce, 0xc8, 0x56, 0xc9, 0x81, 0xc2, 0x24, 0x98, 0x56, 0x8c, 0xdc}};
 Checksum linearDepthShader{
     {0x90, 0x8b, 0x5a, 0xbc, 0x99, 0xc4, 0x82, 0x28, 0xd3, 0x12, 0x8c, 0x37, 0xcd, 0xd7, 0xb4, 0x90}};
 // The same linear view depth from the single-sample depth buffer, drawn when MSAA is off.
@@ -59,6 +66,20 @@ Checksum roadShader{{0xb9, 0x9e, 0x49, 0x18, 0x74, 0x46, 0xce, 0x5d, 0x3a, 0x12,
 Checksum dirtRoadShader{{0xd7, 0x2d, 0x14, 0x48, 0x6c, 0xbf, 0xcd, 0xe6, 0x0e, 0xe8, 0xa9, 0xca, 0x51, 0x3e, 0x55, 0xc6}};
 // NVIDIA water surface, nvwatershader_lod0.
 Checksum waterShader{{0xd0, 0xd4, 0xa9, 0x89, 0x12, 0x22, 0x69, 0xd0, 0xfa, 0xc1, 0x1f, 0x5c, 0xf8, 0x03, 0xd3, 0xc6}};
+// nvwatershader_lod1 and lod2 share a pixel shader. Both grids use the same NVIDIA vertex shader.
+Checksum distantWaterShader{
+    {0x0e, 0x7d, 0x1f, 0x53, 0xcb, 0x07, 0xdb, 0xaa, 0x7e, 0x98, 0xdf, 0xa2, 0x32, 0x43, 0xb5, 0xa0}};
+// watershader_lod0, lod1 and lod2. The standard grid has two vertex shaders and three pixel shaders.
+Checksum tileWaterShader{
+    {0xe3, 0x0c, 0x8b, 0x87, 0xdc, 0x7f, 0x47, 0xa8, 0x0b, 0xf1, 0x63, 0xd5, 0xda, 0xff, 0xfb, 0x74}};
+Checksum tileWaterLod1{
+    {0x37, 0xa5, 0xfa, 0xc2, 0xfe, 0x78, 0xfa, 0xb4, 0x1a, 0xce, 0x53, 0x51, 0xd8, 0xca, 0x92, 0xb6}};
+Checksum tileWaterLod2{
+    {0xe9, 0x82, 0x1c, 0x5f, 0x61, 0x58, 0xef, 0x42, 0x72, 0xce, 0xd2, 0xcd, 0xca, 0x5e, 0x16, 0x4a}};
+Checksum tileWaterVertexShader{
+    {0x9e, 0xeb, 0xf0, 0x83, 0xa4, 0x83, 0xdd, 0x5b, 0x97, 0x3d, 0x1a, 0x84, 0x28, 0x1d, 0xb1, 0x65}};
+Checksum tileWaterVertexLod1{
+    {0x3c, 0xc8, 0xec, 0xc3, 0x41, 0xc0, 0x74, 0x3a, 0x53, 0x83, 0x1d, 0xb4, 0xfc, 0x6c, 0xaa, 0x49}};
 // Night stars, starsshader.
 Checksum starShader{{0x5d, 0x0c, 0x83, 0xeb, 0xc6, 0xc6, 0xe1, 0x9a, 0x64, 0xaf, 0xb2, 0x0c, 0xa3, 0xe4, 0xb4, 0x9b}};
 Checksum starVertexShader{{0x7d, 0xb0, 0xcb, 0xfa, 0x57, 0x67, 0x04, 0xee, 0xab, 0x7f, 0x91, 0x88, 0xc7, 0x8a, 0xa7, 0x5f}};
@@ -86,6 +107,7 @@ struct Swap
     const Checksum* stock;
     bool vertex;
     ComPtr<ID3DBlob> code;
+    const Checksum* alternate{};
 };
 
 using CreateVertexShaderFn = HRESULT(STDMETHODCALLTYPE*)(ID3D10Device*, const void*, SIZE_T, ID3D10VertexShader**);
@@ -119,6 +141,7 @@ ID3D10VertexShader* skyVs{};
 // any of them.
 std::vector<ID3D10PixelShader*> waterPs;
 std::vector<ID3D10VertexShader*> waterVs;
+std::vector<ID3D10VertexShader*> tileVs;
 std::vector<ID3D10PixelShader*> roadPs;
 bool loggedWaterDraw{};
 ComPtr<ID3D10Buffer> oceanConstants;
@@ -139,8 +162,12 @@ ComPtr<ID3D10PixelShader> skyPixel;
 ID3D10VertexShader* currentVs{};
 ID3D10PixelShader* currentPs{};
 bool loggedSkyBind{};
-ID3D10PixelShader* depthPs{};
-ID3D10PixelShader* depthSinglePs{};
+std::vector<ID3D10PixelShader*> depthShaders;
+std::vector<ID3D10PixelShader*> motionShaders;
+ComPtr<ID3D10Texture2D> motionCopy;
+ComPtr<ID3D10ShaderResourceView> motionView;
+UINT motionWidth{}, motionHeight{};
+bool captureMotion{}, motionReady{};
 ID3D10Resource* depthTexture{};
 ComPtr<ID3D10ShaderResourceView> depthView;
 unsigned depthDraws{};
@@ -187,6 +214,44 @@ bool Matches(const void* code, SIZE_T length, const Checksum& checksum)
         std::memcmp(static_cast<const std::uint8_t*>(code) + 4, checksum.bytes, sizeof(checksum.bytes)) == 0;
 }
 
+void CaptureMotion(ID3D10Device* device)
+{
+    ComPtr<ID3D10ShaderResourceView> source;
+    device->PSGetShaderResources(2, 1, &source);
+    if (!source)
+        return;
+    D3D10_SHADER_RESOURCE_VIEW_DESC view{};
+    source->GetDesc(&view);
+    if (view.Format != DXGI_FORMAT_R8G8B8A8_UNORM || view.ViewDimension != D3D10_SRV_DIMENSION_TEXTURE2D ||
+        view.Texture2D.MostDetailedMip)
+        return;
+    ComPtr<ID3D10Resource> resource;
+    source->GetResource(&resource);
+    ComPtr<ID3D10Texture2D> texture;
+    if (FAILED(resource.As(&texture)))
+        return;
+    D3D10_TEXTURE2D_DESC desc{};
+    texture->GetDesc(&desc);
+    if (!motionView || motionWidth != desc.Width || motionHeight != desc.Height)
+    {
+        const D3D10_TEXTURE2D_DESC copy{desc.Width, desc.Height, 1, 1, view.Format, {1, 0}, D3D10_USAGE_DEFAULT,
+            D3D10_BIND_SHADER_RESOURCE, 0, 0};
+        motionView.Reset();
+        motionCopy.Reset();
+        if (FAILED(device->CreateTexture2D(&copy, nullptr, &motionCopy)) ||
+            FAILED(device->CreateShaderResourceView(motionCopy.Get(), nullptr, &motionView)))
+        {
+            captureMotion = false;
+            return;
+        }
+        motionWidth = desc.Width;
+        motionHeight = desc.Height;
+    }
+    // JC2 reuses render targets after post-processing. Keep this draw's data until the pre-HUD resolve.
+    device->CopySubresourceRegion(motionCopy.Get(), 0, 0, 0, 0, texture.Get(), 0, nullptr);
+    motionReady = true;
+}
+
 void CaptureDepth(ID3D10Device* device, ID3D10RenderTargetView* target)
 {
     if (!target)
@@ -197,8 +262,13 @@ void CaptureDepth(ID3D10Device* device, ID3D10RenderTargetView* target)
         return;
     ComPtr<ID3D10Resource> resource;
     target->GetResource(&resource);
-    if (!resource || resource.Get() == depthTexture)
+    if (!resource)
         return;
+    if (resource.Get() == depthTexture)
+    {
+        ++depthDraws;
+        return;
+    }
     depthView.Reset();
     depthTexture = nullptr;
     const auto result = device->CreateShaderResourceView(resource.Get(), nullptr, &depthView);
@@ -208,6 +278,7 @@ void CaptureDepth(ID3D10Device* device, ID3D10RenderTargetView* target)
     {
         texture->GetDesc(&size);
         depthTexture = resource.Get();
+        ++depthDraws;
         depthWidth = size.Width;
         depthHeight = size.Height;
     }
@@ -849,6 +920,48 @@ bool DrawsWater()
     return true;
 }
 
+// Read the stock tile width only once per grid and without waiting on the render thread.
+void LogWaterGrid(ID3D10Device* device, UINT count)
+{
+    if (!diagnosticLogging || !Position(tileVs, currentVs))
+        return;
+    static ComPtr<ID3D10Buffer> staged;
+    static UINT pending{}, seen[8]{};
+    static D3D10_PRIMITIVE_TOPOLOGY topology{};
+    if (pending)
+    {
+        void* data{};
+        const auto result = staged->Map(D3D10_MAP_READ, D3D10_MAP_FLAG_DO_NOT_WAIT, &data);
+        if (result == DXGI_ERROR_WAS_STILL_DRAWING) return;
+        if (SUCCEEDED(result))
+        {
+            const float width = static_cast<const float*>(data)[3];
+            staged->Unmap();
+            char line[160];
+            std::snprintf(line, sizeof(line), "Standard water tile: %.2f m wide, %u indices, topology %u.",
+                width, pending, static_cast<unsigned>(topology));
+            Write(line);
+        }
+        pending = 0;
+    }
+    if (!count || std::find(std::begin(seen), std::end(seen), count) != std::end(seen))
+        return;
+    const auto slot = std::find(std::begin(seen), std::end(seen), 0u);
+    if (slot == std::end(seen)) return;
+    *slot = count;
+    ComPtr<ID3D10Buffer> tile;
+    device->VSGetConstantBuffers(2, 1, &tile);
+    if (!tile) return;
+    D3D10_BUFFER_DESC desc{};
+    tile->GetDesc(&desc);
+    if (desc.ByteWidth < 16) return;
+    desc = {desc.ByteWidth, D3D10_USAGE_STAGING, 0, D3D10_CPU_ACCESS_READ, 0};
+    if (FAILED(device->CreateBuffer(&desc, nullptr, &staged))) return;
+    device->IAGetPrimitiveTopology(&topology);
+    device->CopyResource(staged.Get(), tile.Get());
+    pending = count;
+}
+
 void STDMETHODCALLTYPE DrawIndexed(ID3D10Device* device, UINT count, UINT start, INT base)
 {
     DrawHookTimer timing(indexedCpu);
@@ -879,6 +992,7 @@ void STDMETHODCALLTYPE DrawIndexed(ID3D10Device* device, UINT count, UINT start,
         timing.Stop();
         return drawIndexed(device, count, start, base);
     }
+    LogWaterGrid(device, count);
     WaterSlots saved;
     BindWater(device, saved);
     gpu::Begin(device, gpu::kWater);
@@ -892,11 +1006,13 @@ void STDMETHODCALLTYPE DrawIndexed(ID3D10Device* device, UINT count, UINT start,
 void STDMETHODCALLTYPE Draw(ID3D10Device* device, UINT count, UINT start)
 {
     DrawHookTimer timing(drawCpu);
+    if (captureMotion && count == 3 && currentPs && Position(motionShaders, currentPs))
+        CaptureMotion(device);
     // The star quads read the viewport, which is only certain at the draw.
     if (starVs && currentVs == starVs)
         BindStars(device);
     // The linear depth pass draws one full-screen triangle; its target is only certain at the draw.
-    if (currentPs && (currentPs == depthPs || currentPs == depthSinglePs))
+    if (currentPs && Position(depthShaders, currentPs))
     {
         ComPtr<ID3D10RenderTargetView> target;
         device->OMGetRenderTargets(1, &target, nullptr);
@@ -944,9 +1060,7 @@ void STDMETHODCALLTYPE PSSetShader(ID3D10Device* device, ID3D10PixelShader* shad
     }
     if (!shader)
         return;
-    if (shader == depthPs || shader == depthSinglePs)
-        ++depthDraws;
-    else if (shader == glowPs && depthView)
+    if (shader == glowPs && depthView)
     {
         // Reflection passes draw glows at another size and camera. They stay stock with no depth bound.
         ComPtr<ID3D10RenderTargetView> target;
@@ -1017,10 +1131,32 @@ void STDMETHODCALLTYPE OMSetRenderTargets(ID3D10Device* device, UINT count, ID3D
 /// <summary>Returns the swap for a stock shader blob, or null.</summary>
 const Swap* Find(const void* code, SIZE_T length, bool vertex)
 {
-    for (std::size_t i = 0; i < swaps.size(); ++i)
-        if (swaps[i].vertex == vertex && Matches(code, length, *swaps[i].stock))
-            return &swaps[i];
+    for (const auto& swap : swaps)
+        if (swap.vertex == vertex && (Matches(code, length, *swap.stock) ||
+            (swap.alternate && Matches(code, length, *swap.alternate))))
+            return &swap;
     return nullptr;
+}
+
+// The driver can recycle a released shader's address for an unrelated pass.
+void ForgetShader(ID3D10VertexShader* shader)
+{
+    waterVs.erase(std::remove(waterVs.begin(), waterVs.end(), shader), waterVs.end());
+    tileVs.erase(std::remove(tileVs.begin(), tileVs.end(), shader), tileVs.end());
+    if (glowVs == shader) glowVs = nullptr;
+    if (skyVs == shader) skyVs = nullptr;
+    if (starVs == shader) starVs = nullptr;
+}
+
+void ForgetShader(ID3D10PixelShader* shader)
+{
+    waterPs.erase(std::remove(waterPs.begin(), waterPs.end(), shader), waterPs.end());
+    roadPs.erase(std::remove(roadPs.begin(), roadPs.end(), shader), roadPs.end());
+    if (glowPs == shader) glowPs = nullptr;
+    if (skyPs == shader) skyPs = nullptr;
+    if (occlusionPs == shader) occlusionPs = nullptr;
+    depthShaders.erase(std::remove(depthShaders.begin(), depthShaders.end(), shader), depthShaders.end());
+    motionShaders.erase(std::remove(motionShaders.begin(), motionShaders.end(), shader), motionShaders.end());
 }
 
 void Replaced(const Swap& swap, void* shader)
@@ -1035,10 +1171,15 @@ void Replaced(const Swap& swap, void* shader)
         skyVs = static_cast<ID3D10VertexShader*>(shader);
     else if (swap.stock == &starVertexShader)
         starVs = static_cast<ID3D10VertexShader*>(shader);
-    else if (swap.stock == &waterShader)
+    else if (swap.stock == &waterShader || swap.stock == &distantWaterShader ||
+             swap.stock == &tileWaterShader || swap.stock == &tileWaterLod1)
         waterPs.push_back(static_cast<ID3D10PixelShader*>(shader));
-    else if (swap.stock == &waterVertexShader)
+    else if (swap.stock == &waterVertexShader || swap.stock == &tileWaterVertexShader)
+    {
         waterVs.push_back(static_cast<ID3D10VertexShader*>(shader));
+        if (swap.stock == &tileWaterVertexShader)
+            tileVs.push_back(static_cast<ID3D10VertexShader*>(shader));
+    }
     else if (swap.stock == &roadShader || swap.stock == &dirtRoadShader)
         roadPs.push_back(static_cast<ID3D10PixelShader*>(shader));
     else if (swap.stock == &occlusionShader)
@@ -1064,21 +1205,29 @@ HRESULT STDMETHODCALLTYPE CreatePixelShader(ID3D10Device* device, const void* co
         const auto result = createPixelShader(device, swap->code->GetBufferPointer(), swap->code->GetBufferSize(), shader);
         if (SUCCEEDED(result))
         {
+            ForgetShader(*shader);
             Replaced(*swap, *shader);
             return result;
         }
         Failed(*swap, result);
     }
     const auto result = createPixelShader(device, code, length, shader);
-    if (SUCCEEDED(result) && shader && Matches(code, length, linearDepthShader))
+    if (SUCCEEDED(result) && shader)
+        ForgetShader(*shader);
+    if (SUCCEEDED(result) && shader && *shader)
     {
-        depthPs = *shader;
-        Write("Found the linear depth shader.");
-    }
-    else if (SUCCEEDED(result) && shader && Matches(code, length, linearDepthSingleShader))
-    {
-        depthSinglePs = *shader;
-        Write("Found the single-sample linear depth shader.");
+        if (Matches(code, length, motionBlurShader))
+            motionShaders.push_back(*shader);
+        const Checksum* variants[]{&linearDepthSingleShader, &linearDepth2Shader, &linearDepth4Shader, &linearDepthShader};
+        for (unsigned i = 0; i < std::size(variants); ++i)
+            if (Matches(code, length, *variants[i]))
+            {
+                depthShaders.push_back(*shader);
+                char line[80];
+                std::snprintf(line, sizeof(line), "Found the %ux linear depth shader.", 1u << i);
+                Write(line);
+                break;
+            }
     }
     return result;
 }
@@ -1091,6 +1240,7 @@ HRESULT STDMETHODCALLTYPE CreateVertexShader(ID3D10Device* device, const void* c
         const auto result = createVertexShader(device, swap->code->GetBufferPointer(), swap->code->GetBufferSize(), shader);
         if (SUCCEEDED(result))
         {
+            ForgetShader(*shader);
             Replaced(*swap, *shader);
             if (swap->stock == &skyVertexShader && !skyPixel)
                 for (std::size_t i = 0; i < swaps.size(); ++i)
@@ -1100,12 +1250,17 @@ HRESULT STDMETHODCALLTYPE CreateVertexShader(ID3D10Device* device, const void* c
                             swaps[i].code->GetBufferSize(), &skyPixel);
                         if (FAILED(pixel))
                             Failed(swaps[i], pixel);
+                        else
+                            ForgetShader(skyPixel.Get());
                     }
             return result;
         }
         Failed(*swap, result);
     }
-    return createVertexShader(device, code, length, shader);
+    const auto result = createVertexShader(device, code, length, shader);
+    if (SUCCEEDED(result) && shader)
+        ForgetShader(*shader);
+    return result;
 }
 
 bool WriteSlot(void** slot, void* value)
@@ -1172,14 +1327,14 @@ void** BuildTable(void** base)
 }
 
 bool Add(const char* name, const Checksum& stock, bool vertex, const char* source, const char* entry,
-         std::initializer_list<D3D_SHADER_MACRO> macros)
+         std::initializer_list<D3D_SHADER_MACRO> macros, const Checksum* alternate = nullptr)
 {
     for (std::size_t i = 0; i < swaps.size(); ++i)
         if (swaps[i].stock == &stock)
             return true;
     std::vector<D3D_SHADER_MACRO> defines(macros);
     defines.push_back({});
-    Swap swap{name, &stock, vertex, {}};
+    Swap swap{name, &stock, vertex, {}, alternate};
     ComPtr<ID3DBlob> errors;
     if (FAILED(D3DCompile(source, std::strlen(source), name, defines.data(), nullptr, entry, vertex ? "vs_4_0" : "ps_4_0",
             D3DCOMPILE_OPTIMIZATION_LEVEL3, 0, &swap.code, &errors)))
@@ -1207,7 +1362,15 @@ bool Compile(const ShaderOptions& options)
             Add("soft light glow vertex", glowVertexShader, true, sources::kGlow, "VertexMain", {{"SOFT", "1"}, {"EDGE", edge}});
     if (options.water > 0)
         compiled &= Add("water", waterShader, false, sources::kWater, "main", {{"WATER", water}}) &&
-            Add("water vertex", waterVertexShader, true, sources::kWater, "VertexMain", {{"WATER", water}, {"VERTEX", "1"}});
+            Add("distant water", distantWaterShader, false, sources::kWater, "main",
+                {{"WATER", water}, {"DISTANT_WATER", "1"}}) &&
+            Add("water vertex", waterVertexShader, true, sources::kWater, "VertexMain", {{"WATER", water}, {"VERTEX", "1"}}) &&
+            Add("standard water", tileWaterShader, false, sources::kWater, "main",
+                {{"WATER", water}, {"STANDARD_GRID", "1"}}) &&
+            Add("distant standard water", tileWaterLod1, false, sources::kWater, "main",
+                {{"WATER", water}, {"STANDARD_GRID", "1"}, {"DISTANT_WATER", "1"}}, &tileWaterLod2) &&
+            Add("standard water vertex", tileWaterVertexShader, true, sources::kWater, "VertexMain",
+                {{"WATER", water}, {"VERTEX", "1"}, {"STANDARD_GRID", "1"}}, &tileWaterVertexLod1);
     if (options.sky > 0)
         compiled &= Add("sky", skyShader, false, sources::kSky, "PixelMain", {{"SKY", sky}}) &&
             Add("sky vertex", skyVertexShader, true, sources::kSky, "VertexMain", {{"SKY", sky}, {"VERTEX", "1"}}) &&
@@ -1317,6 +1480,18 @@ bool QueueShaderCompile(const ShaderOptions& options, ShaderLog logger)
 bool InstallShaderSwaps(ID3D10Device* device, const ShaderOptions& options, const BYTE* image, ShaderLog logger)
 {
     return shaders::Install(device, options, image, logger);
+}
+
+void BeginMotionFrame(bool capture)
+{
+    shaders::captureMotion = capture;
+    shaders::motionReady = false;
+}
+
+ID3D10ShaderResourceView* SceneMotion(UINT width, UINT height)
+{
+    return shaders::motionReady && width == shaders::motionWidth && height == shaders::motionHeight ?
+        shaders::motionView.Get() : nullptr;
 }
 
 ID3D10ShaderResourceView* SceneDepth()

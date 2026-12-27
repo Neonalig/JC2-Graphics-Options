@@ -2,7 +2,7 @@
 
 ![Graphics Options](artwork/cover.png)
 
-Change display and graphics settings from **Mods > Graphics Options**. Choose borderless mode, HDR, render scale, frame rate, field of view and anti-aliasing. Adjust clouds, water, fog, grass, night lights and draw distance.
+Set the frame rate cap in **Resolution Settings**. Choose borderless mode, HDR, render scale, field of view and anti-aliasing in **Mods > Graphics Options**. Adjust clouds, water, fog, grass, night lights and draw distance.
 
 Install [Asset Composition](https://github.com/Neonalig/JC2-Asset-Composition) and restart JC2 after applying launch options. Existing Steam launch options take priority. Install [Living Panau](https://github.com/Neonalig/JC2-Living-Panau) for distant traffic.
 

@@ -24,7 +24,7 @@ constexpr unsigned kSlot = GRAPHICS_WATER_MAP_SLOT;
 
 /// <summary>The world's water, baked from the game's terrain.</summary>
 /// <remarks>texels holds kSize x kSize RGBA rows from the -x, -z corner, x along a row: terrain height in metres, then for
-/// sea-level water the distance to land and the distance through water to open sea, both in metres, and 0. Land holds
+/// sea-level water the distance to land, distance through water to open sea and signed coast distance in metres. Land holds
 /// 0 for the distance to land and its nearest water's distance to open sea.</remarks>
 struct Map
 {

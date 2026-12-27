@@ -3,7 +3,7 @@
 #include "JC2Display.h"
 #include "JC2Imports.h"
 #include "JC2Logging.h"
-#include "JC2Settings.h"
+#include "JC2Pages.h"
 #include "Device.h"
 #include "Options.h"
 #include "Scene.h"
@@ -19,6 +19,7 @@
 #include <cstring>
 #include <cwchar>
 #include <filesystem>
+#include <fstream>
 #include <string>
 #include <thread>
 
@@ -57,6 +58,13 @@ int Setting(const wchar_t* ini, const wchar_t* key, int fallback)
     return end != text && *end == L'\0' ? static_cast<int>(value) : fallback;
 }
 
+int FrameLimit(const std::filesystem::path& path)
+{
+    std::ifstream cap(path);
+    int fps{};
+    return cap >> fps && fps > 0 && fps <= 1000 ? fps : 0;
+}
+
 graphics::Options ReadOptions(const wchar_t* ini);
 
 /// <summary>Replaces the older Post Anti-Aliasing and MSAA keys with the Anti-Aliasing choice they map to.</summary>
@@ -93,7 +101,6 @@ graphics::Options ReadOptions(const wchar_t* ini)
 {
     graphics::Options options;
     options.window = static_cast<graphics::WindowMode>(Setting(ini, L"WindowMode", 0));
-    options.frameLimit = Setting(ini, L"FrameLimit", options.frameLimit);
     options.vsync = Setting(ini, L"VSync", options.vsync);
     options.refreshRate = Setting(ini, L"RefreshRate", options.refreshRate);
     options.fieldOfView = Setting(ini, L"FieldOfView", options.fieldOfView);
@@ -114,6 +121,7 @@ graphics::Options ReadOptions(const wchar_t* ini)
     options.swapChainBuffers = Setting(ini, L"SwapChainBuffers", options.swapChainBuffers);
     options.mipBias = Setting(ini, L"MipBias", options.mipBias);
     options.sharpening = Setting(ini, L"Sharpening", options.sharpening);
+    options.bokeh = Setting(ini, L"Bokeh", options.bokeh);
     const int antiAliasing = Setting(ini, L"AntiAliasingMode", 0);
     options.antiAliasing = antiAliasing / 100;
     options.msaa = antiAliasing % 100 == 0 ? graphics::kGameSetting : antiAliasing % 100;
@@ -459,7 +467,8 @@ extern "C" __declspec(dllexport) void __cdecl InitializeASI()
     }
 
     MigrateAntiAliasing(ini.c_str());
-    const auto options = ReadOptions(ini.c_str());
+    auto options = ReadOptions(ini.c_str());
+    options.frameLimit = FrameLimit(jc2::PageFile(root, "jc2.graphics-options", "FRAME_LIMIT"));
     jc2::DisplayOptionsV1 display{};
     display.renderScale = static_cast<unsigned>(options.renderScale);
     display.nativeHud = options.nativeHud;
@@ -490,7 +499,7 @@ extern "C" __declspec(dllexport) void __cdecl InitializeASI()
     shaderOptions = {kSoftGlowEdge[options.softGlow], options.water, options.sky, options.clouds > 0,
         options.fog > 0 || options.sunShafts > 0 || options.clouds > 0 || options.bounce > 0 || options.precipitation > 0 ||
             options.skyAmbient > 0 || options.cloudShadows > 0 || options.weatherGrade > 0 || options.distantGrass > 0 ||
-            options.distantLights > 0 || options.farTraffic > 0, true,
+            options.distantLights > 0 || options.farTraffic > 0 || options.bokeh > 0 || options.antiAliasing == 4, true,
         options.precipitation, options.terrainDetail, *logPath != L'\0'};
     if (shaderOptions.Any())
         graphics::QueueShaderCompile(shaderOptions, &Log);
@@ -511,16 +520,16 @@ extern "C" __declspec(dllexport) void __cdecl InitializeASI()
     const graphics::SceneFilters filters{options.antiAliasing, options.sharpening / 100.0f, options.fog, options.sunShafts,
         options.clouds, options.bounce, options.precipitation, options.cloudShadows > 0 && options.clouds > 0,
         options.skyAmbient > 0, options.weatherGrade > 0, options.water > 0, options.distantGrass, true, options.cloudQuality,
-        options.distantLights, options.farTraffic > 0};
+        options.distantLights, options.farTraffic > 0, options.bokeh};
     if (filters.antiAliasing > 0 || filters.sharpening > 0.0f || filters.Atmosphere() || options.brightness != 100 ||
-        options.gamma != 100)
+        options.gamma != 100 || filters.bokeh > 0)
     {
         char line[320];
         sprintf_s(line, "Scene filters: anti-aliasing %d, sharpening %d%%, height fog %d, sun shafts %d, clouds %d, bounce light %d, "
-            "precipitation %d, cloud shadows %d, sky ambient %d, weather grade %d, underwater %d, distant grass %d, distant lights %d, far traffic %d.",
+            "precipitation %d, cloud shadows %d, sky ambient %d, weather grade %d, underwater %d, distant grass %d, distant lights %d, far traffic %d, bokeh %d.",
             options.antiAliasing, options.sharpening, options.fog, options.sunShafts, options.clouds, options.bounce,
             options.precipitation, filters.cloudShadows ? 1 : 0, options.skyAmbient, options.weatherGrade,
-            filters.underwater ? 1 : 0, options.distantGrass, options.distantLights, options.farTraffic);
+            filters.underwater ? 1 : 0, options.distantGrass, options.distantLights, options.farTraffic, options.bokeh);
         Log(line);
         wcscpy_s(settingsPath, ini.c_str());
         graphics::SetFrameCallback(&ReadLevels);

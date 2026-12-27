@@ -50,6 +50,7 @@ struct Options
     int swapChainBuffers{};
     int mipBias{};
     int sharpening{};
+    int bokeh{}; // 0 off, 1 subtle, 2 cinematic.
     int antiAliasing{};
     int fog{};
     int sunShafts{};
@@ -136,6 +137,7 @@ inline Options Sanitized(Options options)
     options.swapChainBuffers = Within(options.swapChainBuffers, 0, 3, 0);
     options.mipBias = Within(options.mipBias, 0, 200, 0);
     options.sharpening = Within(options.sharpening, 0, 100, 0);
+    options.bokeh = Within(options.bokeh, 0, 2, 0);
     options.antiAliasing = Within(options.antiAliasing, 0, 4, 0);
     options.cloudQuality = Within(options.cloudQuality, 1, 3, 2);
     options.msaa = options.msaa == 1 || options.msaa == 2 || options.msaa == 4 || options.msaa == 8 ? options.msaa :

@@ -366,7 +366,19 @@ void Derive(const std::vector<float>& bed, Map& map)
         map.texels[i * 4] = bed[i];
         map.texels[i * 4 + 1] = shore[i];
         map.texels[i * 4 + 2] = std::min(sea[i], 60000.0f);
-        map.texels[i * 4 + 3] = 0;
+        // Estimate the signed distance to the sea-level contour inside the coastal texels.
+        // A distance of zero across all land would make the swash stop at a square grid edge.
+        float coast = shore[i] - kTexel * 0.5f;
+        if (shore[i] < 3 * kTexel)
+        {
+            const auto x = i % kSize;
+            const float dx = bed[x ? i - 1 : i] - bed[x + 1 < kSize ? i + 1 : i];
+            const float dz = bed[i >= kSize ? i - kSize : i] - bed[i + kSize < kSize * kSize ? i + kSize : i];
+            const float slope = std::max(0.025f, std::sqrt(dx * dx + dz * dz) / (2 * kTexel));
+            const float contour = std::clamp((kSeaLevel - bed[i]) / slope, coast - kTexel, coast + kTexel);
+            coast += (contour - coast) * std::clamp(2.0f - shore[i] / kTexel, 0.0f, 1.0f);
+        }
+        map.texels[i * 4 + 3] = std::clamp(coast, -60000.0f, 60000.0f);
     }
 }
 

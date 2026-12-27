@@ -566,8 +566,11 @@ std::vector<float> SeaConstants(float wind, float rain, double time = 100.0)
 
 // Enhanced water inputs for a point: uv, view (camera minus point, z up), foam uv (world x and z), blend, halfway,
 // projected, river and rest. The camera is 10 m up and 30 m back.
-std::vector<float> WaterPoint(float x, float z, float depth)
+std::vector<float> WaterPoint(float x, float z, float depth, bool standard)
 {
+    if (standard)
+        return {x, z, 0, 1, 250, 250, 300, 0, 0.3f, 0, 0, 0, 0, 0.6f, 0.8f, 0, 0, 0, 0, 30,
+            -x, -30.0f - z, 10, 0, 0, 0, 0, depth, x, z, 0, 0};
     return {x * 0.025f, z * 0.025f, 0, 0, -x, -30.0f - z, 10, 0, x, z, 0, 0, 0.3f, 0, 0, 0, 0, 0.6f, 0.8f, 30, 250, 250,
         300, 0, 0, 0, 0, depth, x, z, 0, 0};
 }
@@ -576,9 +579,9 @@ const std::vector<Attribute> kWaterAttributes{{"TEXCOORD", 0, {}, {}}, {"TEXCOOR
     {"TEXCOORD", 3, {}, {}}, {"TEXCOORD", 4, {}, {}}, {"TEXCOORD", 5, {}, {}}, {"TEXCOORD", 6, {}, {}},
     {"TEXCOORD", 7, {}, {}}};
 // Enhanced water over a sea bed 1 m down is greener than over one 13 m down, which is deep blue.
-int WaterDepthColour(const std::vector<float>& globals, const std::vector<float>& material, const std::vector<float>& waves)
+int WaterDepthColour(const std::vector<float>& globals, const std::vector<float>& material, ID3DBlob* water,
+                     const ComPtr<ID3D10Buffer>& waves)
 {
-    const auto water = Compile(graphics::sources::kWater, "main", "ps_4_0", {{"WATER", "1"}});
     const auto shade = [&](float bed) {
         // material[1] maps hardware depth d to 1 / (2 d + 2e-5). The surface is 30 m away and the camera 10 m up, so
         // the bed sits a third of the extra distance below the surface.
@@ -588,8 +591,8 @@ int WaterDepthColour(const std::vector<float>& globals, const std::vector<float>
             {6u, ConstantTexture(0.0f, 0.0f, 0.0f)}, {7u, ConstantTexture(raw, raw, raw)},
             {9u, ConstantTexture(0.0f, 0.0f, 0.0f)}, {10u, ConstantTexture(0.0f, 0.0f, 0.0f)},
             {11u, ConstantTexture(0.0f, 0.0f, 0.0f)}};
-        const auto out = Shade(water.Get(), kWaterAttributes, WaterPoint(0.0f, 0.0f, bed),
-            {{0, Constants(globals)}, {1, Constants(material)}, {2, Constants(waves)}, {6, Constants(SeaConstants(4.0f, 0.0f))}},
+        const auto out = Shade(water, kWaterAttributes, WaterPoint(0.0f, 0.0f, bed, !waves),
+            {{0, Constants(globals)}, {1, Constants(material)}, {2, waves}, {6, Constants(SeaConstants(4.0f, 0.0f))}},
             textures);
         return out.size() >= 3 ? std::array<float, 3>{out[0], out[1], out[2]} : std::array<float, 3>{};
     };
@@ -598,6 +601,32 @@ int WaterDepthColour(const std::vector<float>& globals, const std::vector<float>
         shallow[2], deep[0], deep[1], deep[2]);
     const bool greener = shallow[1] / std::max(shallow[2], 1e-4f) > deep[1] / std::max(deep[2], 1e-4f);
     return greener && deep[2] > deep[0] ? 0 : 1;
+}
+
+/// <summary>Checks a reflected ray from flat water at 30 m hits a red wall at 40 m in either depth source.</summary>
+int WaterReflection(std::vector<float> globals, std::vector<float> material, ID3DBlob* water,
+                    const ComPtr<ID3D10Buffer>& waves)
+{
+    globals[20] = globals[22] = 0;
+    globals[21] = 10;
+    globals[34] = globals[35] = 1;
+    material.resize(12);
+    material.insert(material.end(), {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 2, 0, 0, 1, 2e-5f});
+    const auto flat = ConstantTexture(0.5f, 0.5f, 0.0f);
+    const auto wall = ConstantTexture((1.0f / 40.0f - 2e-5f) * 0.5f, 0, 0);
+    const auto black = RandomTexture(0, 0);
+    const auto red = ConstantTexture(1, 0, 0);
+    const auto shade = [&](ID3D10ShaderResourceView* depth) {
+        const auto out = Shade(water, kWaterAttributes, WaterPoint(0, 0, 30, !waves),
+            {{0, Constants(globals)}, {1, Constants(material)}, {2, waves}, {5, {}}, {6, {}}},
+            {{1, black}, {5, red}, {7, wall}, {9, black}, {10, black}, {11, black}, {12, flat}, {13, flat}, {23, depth}});
+        return out.empty() ? NAN : out[0];
+    };
+    const float miss = shade(ConstantTexture(10000, 0, 0).Get());
+    const float hit = shade(ConstantTexture(40, 0, 0).Get());
+    const float fallback = shade(nullptr);
+    std::printf("  Reflection red channel: miss %.3f, linear depth %.3f, hardware depth %.3f.\n", miss, hit, fallback);
+    return hit > miss + 0.04f && std::fabs(hit - fallback) < 0.002f ? 0 : 1;
 }
 
 /// <summary>Adds the Base water texture pack to a shader's textures.</summary>
@@ -628,9 +657,9 @@ std::vector<float> WakeSet(std::vector<float> trails)
     return trails;
 }
 
-int WaterWake(const std::vector<float>& globals, const std::vector<float>& material, const std::vector<float>& waves)
+int WaterWake(const std::vector<float>& globals, const std::vector<float>& material, ID3DBlob* water,
+              const ComPtr<ID3D10Buffer>& waves)
 {
-    const auto water = Compile(graphics::sources::kWater, "main", "ps_4_0", {{"WATER", "1"}});
     const float raw = (1.0f / 120.0f - 2e-5f) / 2.0f;
     std::vector<std::pair<UINT, ComPtr<ID3D10ShaderResourceView>>> textures{{1u, ConstantTexture(0.3f, 0.35f, 0.4f)},
         {2u, ConstantTexture(0.5f, 0.5f, 0.5f)}, {5u, ConstantTexture(0.1f, 0.2f, 0.25f)},
@@ -644,7 +673,7 @@ int WaterWake(const std::vector<float>& globals, const std::vector<float>& mater
     std::vector<float> inputs;
     for (const auto& point : points)
     {
-        const auto values = WaterPoint(point[0], point[1], 30.0f);
+        const auto values = WaterPoint(point[0], point[1], 30.0f, !waves);
         inputs.insert(inputs.end(), values.begin(), values.end());
     }
     const auto sea = Constants(SeaConstants(4.0f, 0.0f));
@@ -653,11 +682,11 @@ int WaterWake(const std::vector<float>& globals, const std::vector<float>& mater
         for (int i = 0; i < 16; ++i)
             wake.insert(wake.end(), {-2.0f * i * (speed > 0.0f ? 1.0f : 0.0f), 0.0f, 0.25f * i, speed});
         wake.insert(wake.end(), {16, 1.6f, 60, 4});
-        return Shade(water.Get(), kWaterAttributes, inputs,
-            {{0, Constants(globals)}, {1, Constants(material)}, {2, Constants(waves)}, {5, Constants(WakeSet(wake))}, {6, sea}}, textures);
+        return Shade(water, kWaterAttributes, inputs,
+            {{0, Constants(globals)}, {1, Constants(material)}, {2, waves}, {5, Constants(WakeSet(wake))}, {6, sea}}, textures);
     };
-    const auto none = Shade(water.Get(), kWaterAttributes, inputs,
-        {{0, Constants(globals)}, {1, Constants(material)}, {2, Constants(waves)}, {5, Constants(WakeSet({}))},
+    const auto none = Shade(water, kWaterAttributes, inputs,
+        {{0, Constants(globals)}, {1, Constants(material)}, {2, waves}, {5, Constants(WakeSet({}))},
          {6, sea}}, textures);
     const auto moving = shade(8.0f), still = shade(0.0f);
     if (none.size() < 16 || moving.size() < 16 || still.size() < 16)
@@ -678,9 +707,9 @@ int WaterWake(const std::vector<float>& globals, const std::vector<float>& mater
 }
 
 // Rain drops break up the sea's surface in rings, so the change rain makes differs between neighbouring points.
-int WaterRain(const std::vector<float>& globals, const std::vector<float>& material, const std::vector<float>& waves)
+int WaterRain(const std::vector<float>& globals, const std::vector<float>& material, ID3DBlob* water,
+              const ComPtr<ID3D10Buffer>& waves)
 {
-    const auto water = Compile(graphics::sources::kWater, "main", "ps_4_0", {{"WATER", "1"}});
     const float raw = (1.0f / 120.0f - 2e-5f) / 2.0f;
     std::vector<std::pair<UINT, ComPtr<ID3D10ShaderResourceView>>> textures{{1u, ConstantTexture(0.5f, 0.6f, 0.7f)},
         {2u, ConstantTexture(0.5f, 0.5f, 0.5f)}, {5u, ConstantTexture(0.1f, 0.2f, 0.25f)},
@@ -692,12 +721,12 @@ int WaterRain(const std::vector<float>& globals, const std::vector<float>& mater
     std::vector<float> inputs;
     for (int i = 0; i < 1024; ++i)
     {
-        const auto values = WaterPoint(-2.0f + (i % 32) * 0.125f, (i / 32) * 0.125f, 30.0f);
+        const auto values = WaterPoint(-2.0f + (i % 32) * 0.125f, (i / 32) * 0.125f, 30.0f, !waves);
         inputs.insert(inputs.end(), values.begin(), values.end());
     }
     const auto shade = [&](float rain) {
-        return Shade(water.Get(), kWaterAttributes, inputs,
-            {{0, Constants(globals)}, {1, Constants(material)}, {2, Constants(waves)}, {6, Constants(SeaConstants(4.0f, rain))}},
+        return Shade(water, kWaterAttributes, inputs,
+            {{0, Constants(globals)}, {1, Constants(material)}, {2, waves}, {6, Constants(SeaConstants(4.0f, rain))}},
             textures);
     };
     // Drops land in some places and not others, so the change rain makes varies from point to point.
@@ -1477,8 +1506,28 @@ int main(int argc, char** argv)
     // Every enhanced level must at least compile.
     failures += !Compile(graphics::sources::kGlow, "PixelMain", "ps_4_0", {{"SOFT", "1"}, {"EDGE", "0.5"}}) ||
         !Compile(graphics::sources::kGlow, "VertexMain", "vs_4_0", {{"SOFT", "1"}, {"EDGE", "0.5"}});
-    for (const char* level : {"1", "2"})
-        failures += !Compile(graphics::sources::kWater, "main", "ps_4_0", {{"WATER", level}});
+    // Without wind the enhanced grid must reproduce the stock flat tile, including overlap and reflection coordinates.
+    const auto grid = Compile(graphics::sources::kWater, "VertexMain", "vs_4_0",
+        {{"WATER", "1"}, {"VERTEX", "1"}, {"STANDARD_GRID", "1"}});
+    std::vector<float> tileGlobals(56);
+    for (auto& value : tileGlobals)
+        value = Uniform(-1.0f, 1.0f);
+    tileGlobals[17] = 220.0f;
+    for (bool windy : {false, true})
+    {
+        auto sea = SeaConstants(10.0f, 0.0f);
+        if (!windy)
+            std::fill(sea.begin(), sea.end(), 0.0f);
+        const int differ = VertexParity(windy ? "Standard grid with waves" : "Standard grid",
+            Stock("3cc8ecc341c0743a53831db4fc6caa49"), grid.Get(),
+            {{"TEXCOORD", 0, DXGI_FORMAT_R32G32_FLOAT, 0, 0, D3D10_INPUT_PER_VERTEX_DATA, 0}}, {{0, 1}, {0, 1}},
+            {{"SV_Position", 0, 0, 4, 0}, {"TEXCOORD", 0, 0, 4, 0}, {"TEXCOORD", 1, 0, 4, 0},
+             {"TEXCOORD", 2, 0, 4, 0}, {"TEXCOORD", 3, 0, 3, 0}, {"TEXCOORD", 4, 0, 4, 0}}, 92,
+            {{0, Constants(tileGlobals)},
+             {1, Constants({0.3f, 0.6f, 0.7f, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0.1f, 0.2f, 0.3f, 1})},
+             {2, Constants({-50, 200, -50, 100})}, {6, Constants(sea)}});
+        failures += windy ? differ < 1000 : differ;
+    }
     for (const char* level : {"1", "2"})
         failures += !Compile(graphics::sources::kSky, "PixelMain", "ps_4_0", {{"SKY", level}}) ||
             !Compile(graphics::sources::kSky, "VertexMain", "vs_4_0", {{"SKY", level}, {"VERTEX", "1"}});
@@ -1497,9 +1546,25 @@ int main(int argc, char** argv)
     }
     failures += SkyHorizon("1") + SkyHorizon("2");
     failures += SkyTint("1") + SkyTint("2");
-    failures += WaterDepthColour(globals, material, waves);
-    failures += WaterWake(globals, material, waves);
-    failures += WaterRain(globals, material, waves);
+    for (bool standard : {false, true})
+    {
+        const char* flag = standard ? "1" : "0";
+        const auto waveBuffer = standard ? ComPtr<ID3D10Buffer>{} : Constants(waves);
+        for (const char* level : {"1", "2"})
+        {
+            std::printf("  %s water level %s.\n", standard ? "Standard" : "NVIDIA", level);
+            const auto pixel = Compile(graphics::sources::kWater, "main", "ps_4_0", {{"WATER", level}, {"STANDARD_GRID", flag}});
+            failures += WaterDepthColour(globals, material, pixel.Get(), waveBuffer);
+            failures += WaterWake(globals, material, pixel.Get(), waveBuffer);
+            failures += WaterRain(globals, material, pixel.Get(), waveBuffer);
+            if (level[0] == '2')
+                failures += WaterReflection(globals, material, pixel.Get(), waveBuffer);
+        }
+        const auto distant = Compile(graphics::sources::kWater, "main", "ps_4_0",
+            {{"WATER", "2"}, {"STANDARD_GRID", flag}, {"DISTANT_WATER", "1"}});
+        failures += WaterDepthColour(globals, std::vector<float>(material.begin(), material.begin() + 12),
+            distant.Get(), waveBuffer);
+    }
     failures += TerrainParity(argc > 2 ? argv[2] : nullptr);
     failures += RoadParity();
     failures += RoadRepetition(argc > 2 ? argv[2] : nullptr);

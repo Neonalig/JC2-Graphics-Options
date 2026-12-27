@@ -4,7 +4,7 @@
   "name": "Graphics Options",
   "asi": "GraphicsOptions.asi",
   "section": "General",
-  "frameworkVersion": "0.28.0",
+  "frameworkVersion": "1.30.0",
   "settings": [
     {
       "key": "Preset",
@@ -44,7 +44,7 @@
           "value": "1",
           "label": "Recommended",
           "chip": "Recommended",
-          "description": "Sharper shadows and textures, FXAA, soft light glow, enhanced water and sky, fog, sun shafts, clouds with shadows, sky ambient and a weather grade.",
+          "description": "SMAA + MSAA 4x, sharper shadows and textures, soft light glow, enhanced water and sky, fog, sun shafts, clouds with shadows, sky ambient and a weather grade.",
           "sets": {
             "ShadowDistance": "100",
             "ShadowResolution": "1",
@@ -63,13 +63,13 @@
             "SkyAmbient": "1",
             "WeatherGrade": "1",
             "CloudQuality": "2",
-            "AntiAliasingMode": "204"
+            "AntiAliasingMode": "304"
           }
         },
         {
           "value": "2",
           "label": "Extreme",
-          "description": "Recommended with SMAA, double shadow distance, water reflections and heavier sun shafts and clouds.",
+          "description": "TAA with 50% sharpening, double shadow distance, water reflections, stronger light glow, sun shafts and clouds.",
           "sets": {
             "ShadowDistance": "200",
             "ShadowResolution": "1",
@@ -88,7 +88,7 @@
             "SkyAmbient": "1",
             "WeatherGrade": "1",
             "CloudQuality": "3",
-            "AntiAliasingMode": "304"
+            "AntiAliasingMode": "401"
           }
         },
         {
@@ -131,18 +131,6 @@
       ]
     },
     {
-      "key": "FrameLimit",
-      "label": "Frame Rate Cap (FPS)",
-      "default": "0",
-      "group": "Display",
-      "description": "Caps frames per second in every window mode. Lowers heat, noise and stutter. Works with or without V-Sync. 0 = Off.",
-      "control": "number",
-      "min": 0,
-      "max": 1000,
-      "step": 1,
-      "apply": "restart"
-    },
-    {
       "key": "VSync",
       "label": "V-Sync",
       "default": "-1",
@@ -170,6 +158,7 @@
     },
     {
       "key": "RefreshRate",
+      "visibleWhen": {"key": "WindowMode", "values": ["0", "1"]},
       "label": "Fullscreen Refresh Rate (Hz)",
       "default": "0",
       "group": "Display",
@@ -269,6 +258,7 @@
     },
     {
       "key": "HudResolution",
+      "visibleWhen": {"any": [{"key": "RenderScale", "notValue": "100"}, {"key": "Hdr", "notValue": "0"}]},
       "label": "HUD Resolution",
       "default": "0",
       "group": "Display",
@@ -341,6 +331,7 @@
     },
     {
       "key": "HdrPaperWhite",
+      "visibleWhen": {"key": "Hdr", "notValue": "0"},
       "label": "HDR Paper White",
       "default": "0",
       "group": "Brightness",
@@ -383,6 +374,7 @@
     },
     {
       "key": "HdrPeak",
+      "visibleWhen": {"key": "Hdr", "notValue": "0"},
       "label": "HDR Peak Brightness",
       "default": "0",
       "group": "Brightness",
@@ -434,6 +426,7 @@
     },
     {
       "key": "HdrContrast",
+      "visibleWhen": {"key": "Hdr", "notValue": "0"},
       "label": "HDR Contrast",
       "default": "115",
       "group": "Display",
@@ -446,6 +439,7 @@
     },
     {
       "key": "HdrSaturation",
+      "visibleWhen": {"key": "Hdr", "notValue": "0"},
       "label": "HDR Saturation",
       "default": "110",
       "group": "Display",
@@ -458,6 +452,7 @@
     },
     {
       "key": "HdrHighlights",
+      "visibleWhen": {"key": "Hdr", "notValue": "0"},
       "label": "HDR Highlights",
       "default": "100",
       "group": "Display",
@@ -491,6 +486,32 @@
       "max": 300,
       "step": 25,
       "apply": "restart"
+    },
+    {
+      "key": "Bokeh",
+      "label": "Bokeh Filter",
+      "default": "0",
+      "group": "Effects",
+      "apply": "restart",
+      "description": "Focus follows the centre of the screen. Works with DirectX and DXVK. Turn off the game's own Bokeh Filter if available to avoid double blur.",
+      "choices": [
+        {
+          "value": "0",
+          "label": "Off",
+          "chip": "Vanilla",
+          "description": "Leave depth of field to the game."
+        },
+        {
+          "value": "1",
+          "label": "Subtle",
+          "description": "Gently soften objects outside the focal plane. Keeps the HUD sharp."
+        },
+        {
+          "value": "2",
+          "label": "Cinematic",
+          "description": "Stronger blur with bright discs around distant lights. Costs more GPU time."
+        }
+      ]
     },
     {
       "key": "FilmGrain",
@@ -585,6 +606,7 @@
     },
     {
       "key": "HBAO",
+      "visibleWhen": {"key": "AmbientOcclusion", "notValue": "0"},
       "label": "HBAO",
       "default": "-1",
       "group": "Effects",
@@ -612,6 +634,7 @@
     },
     {
       "key": "GeometricDetail",
+      "visibleWhen": {"key": "LodDistance", "value": "100"},
       "label": "Geometric Detail",
       "default": "-1",
       "group": "Effects",
@@ -915,7 +938,6 @@
         {
           "value": "204",
           "label": "FXAA + MSAA 4x",
-          "chip": "Recommended",
           "description": "Edges as smooth as MSAA 8x for less GPU time."
         },
         {
@@ -926,12 +948,13 @@
         {
           "value": "304",
           "label": "SMAA + MSAA 4x",
+          "chip": "Recommended",
           "description": "Sharp textures and smooth geometry edges."
         },
         {
           "value": "401",
           "label": "TAA",
-          "description": "Blends recent frames. Smoothest edges and least shimmer, softer in motion."
+          "description": "Blends frames to reduce shimmer. Tracks moving objects when the game supplies Motion Blur data. Can soften detail in motion. Disables MSAA."
         }
       ]
     },
@@ -1028,6 +1051,7 @@
     },
     {
       "key": "WaterTextures",
+      "visibleWhen": {"key": "Water", "values": ["1", "2"]},
       "label": "Water Textures",
       "default": "Base",
       "group": "Atmosphere",
@@ -1129,6 +1153,7 @@
     },
     {
       "key": "CloudQuality",
+      "visibleWhen": {"key": "VolumetricClouds", "notValue": "0"},
       "label": "Cloud Quality",
       "default": "2",
       "group": "Atmosphere",
@@ -1182,6 +1207,7 @@
     },
     {
       "key": "CloudShadows",
+      "visibleWhen": {"key": "VolumetricClouds", "notValue": "0"},
       "label": "Cloud Shadows",
       "default": "0",
       "group": "Atmosphere",

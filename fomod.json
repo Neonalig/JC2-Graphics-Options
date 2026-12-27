@@ -1,9 +1,9 @@
 {
   "requires": {
-    "Asset Composition": ">=0.28.0"
+    "Asset Composition": ">=1.30.0"
   },
   "category": "Visuals and Graphics",
-  "description": "Borderless window, render scale, HDR, frame rate limit, field of view, anisotropic filtering, texture shimmer reduction, sharpening, FXAA, SMAA, TAA, MSAA, brightness and gamma, height fog, sun shafts, volumetric clouds, enhanced water and sky, distant grass, soft light glow, texture mips, quality presets, input smoothing, ambient occlusion and other display options from the in-game Mods menu.",
+  "description": "Borderless window, render scale, HDR, frame rate limit, field of view, anisotropic filtering, texture shimmer reduction, sharpening, FXAA, SMAA, TAA, MSAA, brightness and gamma, Bokeh Filter, height fog, sun shafts, volumetric clouds, enhanced water and sky, distant grass, soft light glow, texture mips, quality presets, input smoothing, ambient occlusion and other display options from the in-game Mods menu.",
   "build": {
     "kind": "cmake",
     "configure": ["-DJC2_GAME_PATH={game}"]

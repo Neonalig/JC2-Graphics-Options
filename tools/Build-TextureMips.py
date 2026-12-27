@@ -172,8 +172,15 @@ def stage(game, folder):
     from stage_asset_deltas import stage_manifest
     (folder / "AssetComposition/mods").mkdir(parents=True, exist_ok=True)
     variants = recipes(find_textures(game))
+    rates = (0, 24, 30, 40, 45, 48, 50, 60, 72, 75, 80, 90, 100, 117, 120, 135, 141, 144,
+             157, 160, 162, 165, 177, 180, 200, 237, 240, 300, 360, 480)
+    cap = {"op": "add-control", "id": "FRAME_LIMIT", "kind": "dropdown", "page": "resolution",
+           "label": "Frame Rate Cap (Restart)", "default": "0",
+           "choices": [{"value": str(rate), "label": f"{rate} FPS" if rate else "Off"} for rate in rates]}
+    for entries in variants.values():
+        entries.append({"asset": "gui/frontend.blz", "schema": "jc2.frontend.pages/1", "operations": [cap]})
     stage_manifest(folder, MOD, variants, {}, {"RoadMips": [STOCK, COMPLETE, FADE]}, {"RoadMips": STOCK}, STEM)
-    print(f"Texture Mips: {len(variants[str(COMPLETE)])} Complete, {len(variants[str(FADE)])} Fade recipes.")
+    print(f"Texture Mips: {len(variants[str(COMPLETE)]) - 1} Complete, {len(variants[str(FADE)]) - 1} Fade recipes.")
 
 
 def self_test():

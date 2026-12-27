@@ -12,6 +12,7 @@
 #include <wrl/client.h>
 #include <algorithm>
 #include <atomic>
+#include <chrono>
 #include <cmath>
 #include <cstdio>
 #include <cstring>
@@ -110,7 +111,7 @@ cbuffer Atmosphere : register(b0)
 
 Texture2D<float4> image : register(t0);
 Texture2D<float> sceneDepth : register(t1);
-Texture2D<float4> horizonColor : register(t2);
+Texture2D<float4> historySample : register(t2);
 Texture2D<float4> skyAverage : register(t3);
 Texture2D<float> shafts : register(t4);
 Texture2D<float4> clouds : register(t5);
@@ -279,6 +280,69 @@ bool IsSky(float depth)
     return depth >= cameraOrigin.w;
 }
 
+cbuffer Lens : register(b5)
+{
+    float2 pixelSize;
+    float focusBlend;
+    float aperture;
+};
+
+// Inverse metres keep the focus pull smooth all the way to infinity.
+float Dioptres(float2 uv)
+{
+    uint width, height;
+    sceneDepth.GetDimensions(width, height);
+    int2 size = int2(width, height);
+    float depth = sceneDepth.Load(int3(clamp(int2(uv * size), 0, size - 1), 0));
+    return depth > 0.0 ? rcp(max(depth, 1.5)) : 0.0;
+}
+
+float FocusMain(float4 position : SV_Position) : SV_Target
+{
+    // Reject one foreground obstruction and one gap through the subject.
+    float2 stepUV = pixelSize * (0.012 / pixelSize.y);
+    float a = Dioptres(0.5);
+    float b = Dioptres(0.5 + float2(stepUV.x, 0.0));
+    float c = Dioptres(0.5 - float2(stepUV.x, 0.0));
+    float d = Dioptres(0.5 + float2(0.0, stepUV.y));
+    float e = Dioptres(0.5 - float2(0.0, stepUV.y));
+    float low = min(a, min(min(b, c), min(d, e)));
+    float high = max(a, max(max(b, c), max(d, e)));
+    float focus = (a + b + c + d + e - low - high) / 3.0;
+    return lerp(historySample.Load(int3(0, 0, 0)).r, focus, focusBlend);
+}
+
+float4 BokehMain(float4 position : SV_Position) : SV_Target
+{
+    float2 uv = position.xy * pixelSize;
+    float4 center = image.Load(int3(position.xy, 0));
+    float focus = historySample.Load(int3(0, 0, 0)).r;
+    float here = Dioptres(uv);
+    // Keep a generous sharp band around the subject and limit blur on the player.
+    float delta = here - focus;
+    float radius = aperture * saturate((abs(delta) - 0.015) * (delta > 0.0 ? 1.5 : 5.0));
+    [branch] if (radius < 0.5)
+        return center;
+
+    float3 sum = center.rgb * center.rgb;
+    float weight = 1.0;
+    // Vogel disc in linear light. Reject taps across a silhouette on the way to the focal plane.
+    [unroll] for (int i = 0; i < BOKEH_TAPS; ++i)
+    {
+        float angle = i * 2.39996323;
+        float2 offset = float2(cos(angle), sin(angle)) * sqrt((i + 0.5) / BOKEH_TAPS);
+        float2 sampleUV = uv + offset * pixelSize * radius;
+        float sampleDepth = Dioptres(sampleUV);
+        float coverage = saturate((sampleDepth - focus) / delta * 2.0);
+        float3 color = image.SampleLevel(linearClamp, sampleUV, 0).rgb;
+        float highlight = smoothstep(0.72, 1.0, max(color.r, max(color.g, color.b)));
+        float w = coverage * (1.0 + 3.0 * highlight);
+        sum += color * color * w;
+        weight += w;
+    }
+    return float4(lerp(center.rgb, sqrt(sum / weight), smoothstep(0.5, 1.5, radius)), center.a);
+}
+
 float2 Ndc(float2 uv)
 {
     return float2(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0);
@@ -325,7 +389,7 @@ float4 SkyMain(float4 position : SV_Position) : SV_Target
 
 float4 HistoryMain(float4 position : SV_Position) : SV_Target
 {
-    float4 previous = horizonColor.Load(int3(0, 0, 0));
+    float4 previous = historySample.Load(int3(0, 0, 0));
     float4 average = skyAverage.Load(int3(0, 0, SKY_LAST_MIP));
     if (average.a < 1e-5)
         return previous;
@@ -346,7 +410,7 @@ float SeaDistance(float3 ray)
 // The sky's horizon colour, averaged over the last frames.
 float3 HorizonSky()
 {
-    float4 history = horizonColor.Load(int3(0, 0, 0));
+    float4 history = historySample.Load(int3(0, 0, 0));
     return history.a > 0.0 ? history.rgb : float3(0.55, 0.68, 0.86);
 }
 
@@ -617,7 +681,7 @@ float4 ShaftCompositeMain(float4 position : SV_Position) : SV_Target
 // The colour of the sky lighting shaded ground, from the sky's horizon colour at unit brightness.
 float3 SkyTint()
 {
-    float4 history = horizonColor.Load(int3(0, 0, 0));
+    float4 history = historySample.Load(int3(0, 0, 0));
     float3 sky = history.a > 0.0 ? history.rgb : float3(0.62, 0.68, 0.75);
     return clamp(sky / max(Luma(sky), 1e-3), 0.6, 1.6);
 }
@@ -1776,15 +1840,15 @@ void TrafficLightGeometry(point FarVehicle input[1], inout TriangleStream<LightF
     }
 }
 
-// Temporal anti-aliasing: the game's projection jitters by a Halton (2, 3) offset each frame. Each pixel reprojects the
-// nearest surface in its 3x3 neighbourhood into the last frame with the camera's move, clips the history to the
+// Temporal anti-aliasing: the game's projection jitters by a Halton (2, 3) offset each frame. Each pixel reprojects
+// by object velocity or by camera motion at the nearest depth in a 3x3 neighbourhood, clips the history to the
 // neighbourhood's colour spread in YCoCg (Salvi, "An Excursion in Temporal Supersampling", GDC 2016) and blends it in.
 cbuffer Temporal : register(b4)
 {
     float4 previousRight, previousUp, previousBack;
     float4 previousMove; // xyz: the camera's move since the last frame, w: 1 with history.
-    float4 previousLens; // P[0] and P[5] of the last frame's projection.
-    float4 jitter;       // xy: this frame's jitter in texture coordinates.
+    float4 previousLens; // xy: last projection scale, z: resolved object motion available.
+    float4 jitter;       // Current and previous jitter in texture coordinates.
 };
 
 Texture2D<float4> temporalHistory : register(t12);
@@ -1836,6 +1900,21 @@ float4 TemporalMain(float4 position : SV_Position) : SV_Target
     float2 ndc = float2(dot(moved, previousRight.xyz) * previousLens.x, dot(moved, previousUp.xyz) * previousLens.y) /
         max(w, 1e-4);
     float2 motion = float2(ndc.x * 0.5 + 0.5, 0.5 - ndc.y * 0.5) - uv;
+    if (previousLens.z > 0.5)
+    {
+        // JC2 stores previous UV minus current UV, scaled by 16 and biased by 0.5. The blue channel
+        // encodes clip W in 100 m units. Ignore clears, clipped vectors and surfaces behind the visible one.
+        float3 packed = historySample.Load(int3(p, 0)).xyz;
+        float depth = DepthAt(position.xy / sizes.xy);
+        if (all(packed > 0.0) && all(packed < 1.0) && abs(packed.z - depth * 0.01) <= 1.5 / 255.0)
+        {
+            float2 objectMotion = (packed.xy - 0.5) / 16.0 + jitter.xy - jitter.zw;
+            // Half a UNORM step in either direction is indistinguishable from camera motion.
+            float2 delta = abs(objectMotion - motion);
+            if (any(delta > 0.51 / (255.0 * 16.0)))
+                motion = objectMotion;
+        }
+    }
     float2 previousUv = position.xy / sizes.xy + motion;
     if (previousMove.w < 0.5 || w <= 0.0 || any(previousUv != saturate(previousUv)))
         return float4(FromYCoCg(current), 1.0);
@@ -2011,7 +2090,14 @@ struct Resources
     Target temporalHistory[2];
     unsigned temporalIndex{};
     bool temporalValid{};
+    int motionMode{-1};
     View previousView{};
+    ComPtr<ID3D10PixelShader> focus, bokeh;
+    ComPtr<ID3D10Buffer> lens;
+    Target focusHistory[2];
+    unsigned focusIndex{};
+    std::chrono::steady_clock::time_point focusTime{};
+    bool loggedBokeh{};
     ComPtr<ID3D10RasterizerState> raster;
     ComPtr<ID3D10SamplerState> sampler;
     ComPtr<ID3D10BlendState> blend, add, over, multiply;
@@ -2333,7 +2419,8 @@ bool Initialize(Resources& next, ID3D10Device* device)
     // Cloud Quality 1 and 2 march 16 and 24 steps at quarter size, 3 marches 32 at half size.
     const char* const cloudSteps = filters.cloudQuality >= 3 ? "32" : filters.cloudQuality == 2 ? "24" : "16";
     const D3D_SHADER_MACRO macros[] = {{"STRENGTH", strength}, {"FXAA_HIGH", filters.antiAliasing > 1 ? "1" : "0"},
-        {"SKY_LAST_MIP", lastMip}, {"CLOUD_STEPS", cloudSteps}, {nullptr, nullptr}};
+        {"SKY_LAST_MIP", lastMip}, {"CLOUD_STEPS", cloudSteps}, {"BOKEH_TAPS", filters.bokeh == 2 ? "24" : "12"},
+        {nullptr, nullptr}};
     ComPtr<ID3DBlob> vertexCode;
     D3D10_RASTERIZER_DESC raster{};
     raster.FillMode = D3D10_FILL_SOLID;
@@ -2362,6 +2449,11 @@ bool Initialize(Resources& next, ID3D10Device* device)
         ((filters.antiAliasing == 1 || filters.antiAliasing == 2) && !CreatePixel(device, "FxaaMain", macros, &next.fxaa)) ||
         (filters.antiAliasing == 3 && !CreateSmaa(next, device)) ||
         (Sharpening() > 0.0f && !CreatePixel(device, "SharpenMain", macros, &next.sharpen)) ||
+        (filters.bokeh && (!CreatePixel(device, "FocusMain", macros, &next.focus) ||
+            !CreatePixel(device, "BokehMain", macros, &next.bokeh) ||
+            !CreateTarget(device, 1, 1, DXGI_FORMAT_R32_FLOAT, false, next.focusHistory[0]) ||
+            !CreateTarget(device, 1, 1, DXGI_FORMAT_R32_FLOAT, false, next.focusHistory[1]) ||
+            FAILED(device->CreateBuffer(&levelConstants, nullptr, &next.lens)))) ||
         (filters.antiAliasing == 4 && (!CreatePixel(device, "TemporalMain", macros, &next.temporal) ||
             !CreatePixel(device, "TemporalCopyMain", macros, &next.temporalCopy) ||
             FAILED(device->CreateBuffer(&temporalConstants, nullptr, &next.temporalConstants)) ||
@@ -2445,6 +2537,7 @@ bool PrepareCopy(Resources& current, const D3D10_TEXTURE2D_DESC& back)
     current.smaaEdges = current.smaaWeights = {};
     current.temporalHistory[0] = current.temporalHistory[1] = {};
     current.temporalValid = false;
+    current.focusTime = {};
     desc = {};
     desc.Width = back.Width;
     desc.Height = back.Height;
@@ -3646,8 +3739,18 @@ void DrawTemporal(Resources& current, const View& view, ID3D10RenderTargetView* 
     constants.move[3] = current.temporalValid && move < 100.0f * 100.0f ? 1.0f : 0.0f;
     constants.lens[0] = before.projection[0];
     constants.lens[1] = before.projection[5];
+    auto* motion = SceneMotion(backDesc.Width, backDesc.Height);
+    constants.lens[2] = motion ? 1.0f : 0.0f;
+    if (current.motionMode != (motion ? 1 : 0))
+    {
+        current.motionMode = motion ? 1 : 0;
+        Write(motion ? "TAA reads the game's object motion vectors and uses camera motion elsewhere." :
+            "TAA uses camera motion only. No matching motion blur buffer was drawn this frame.");
+    }
     constants.jitter[0] = view.jitter[0] * 0.5f;
     constants.jitter[1] = -view.jitter[1] * 0.5f;
+    constants.jitter[2] = before.jitter[0] * 0.5f;
+    constants.jitter[3] = -before.jitter[1] * 0.5f;
     const auto upload = [](ID3D10Buffer* buffer, const void* data, size_t size) {
         void* mapped{};
         if (SUCCEEDED(buffer->Map(D3D10_MAP_WRITE_DISCARD, 0, &mapped)))
@@ -3668,7 +3771,7 @@ void DrawTemporal(Resources& current, const View& view, ID3D10RenderTargetView* 
     ID3D10ShaderResourceView* const pastView = past.view.Get();
     device->PSSetShaderResources(12, 1, &pastView);
     Pass(device, current.temporal.Get(), next.target.Get(), backDesc.Width, backDesc.Height, nullptr,
-        {current.view.Get(), view.depth});
+        {current.view.Get(), view.depth, motion});
     // The next history leaves the output before it is read.
     device->OMSetRenderTargets(1, &target, nullptr);
     ID3D10ShaderResourceView* const nextView = next.view.Get();
@@ -3679,6 +3782,39 @@ void DrawTemporal(Resources& current, const View& view, ID3D10RenderTargetView* 
     current.temporalIndex ^= 1;
     current.temporalValid = true;
     current.previousView = view;
+}
+
+void DrawBokeh(Resources& current, const View& view, ID3D10RenderTargetView* target, ID3D10Texture2D* back,
+               const D3D10_TEXTURE2D_DESC& desc)
+{
+    using Clock = std::chrono::steady_clock;
+    const auto now = Clock::now();
+    const float elapsed = std::chrono::duration<float>(now - current.focusTime).count();
+    const bool reset = current.focusTime == Clock::time_point{} || elapsed > 0.5f;
+    const float lens[4]{1.0f / desc.Width, 1.0f / desc.Height, reset ? 1.0f : 1.0f - std::exp(-elapsed * 7.0f),
+        (filters.bokeh == 2 ? 7.0f : 3.0f) * desc.Height / 1080.0f};
+    void* data{};
+    if (FAILED(current.lens->Map(D3D10_MAP_WRITE_DISCARD, 0, &data)))
+        return;
+    std::memcpy(data, lens, sizeof(lens));
+    current.lens->Unmap();
+    auto* device = current.device.Get();
+    ID3D10Buffer* const buffer = current.lens.Get();
+    device->PSSetConstantBuffers(5, 1, &buffer);
+    const auto& past = current.focusHistory[current.focusIndex];
+    const auto& next = current.focusHistory[current.focusIndex ^ 1];
+    Pass(device, current.focus.Get(), next.target.Get(), 1, 1, nullptr,
+        {nullptr, view.depth, reset ? nullptr : past.view.Get()});
+    CopyBack(current, back, desc);
+    Pass(device, current.bokeh.Get(), target, desc.Width, desc.Height, nullptr,
+        {current.view.Get(), view.depth, next.view.Get()});
+    current.focusIndex ^= 1;
+    current.focusTime = now;
+    if (!current.loggedBokeh)
+    {
+        current.loggedBokeh = true;
+        Write("Drew the first Bokeh Filter frame with scene depth before the HUD.");
+    }
 }
 
 /// <summary>Draws SMAA 1x over the back buffer: edges and blending weights into their targets, then the blend into
@@ -3792,7 +3928,7 @@ bool scene::Draw(ID3D10Device* device, ID3D10Texture2D* back, const View* view)
     if (current.temporal)
     {
         gpu::Begin(device, gpu::kAntiAliasing);
-        const bool resolving = view && view->depth;
+        const bool resolving = view && view->depth && view->depthCurrent;
         if (resolving)
             DrawTemporal(current, *view, rtv, back, backDesc);
         else
@@ -3800,7 +3936,7 @@ bool scene::Draw(ID3D10Device* device, ID3D10Texture2D* back, const View* view)
         if (!resolving && temporalResolving.load(std::memory_order_relaxed) && !loggedResolveStop)
         {
             loggedResolveStop = true;
-            Write("TAA has no camera or scene depth this frame; the projection stops jittering until it does.");
+            Write("TAA has no camera or fresh scene depth. Projection jitter pauses until both return.");
         }
         temporalResolving.store(resolving, std::memory_order_relaxed);
         gpu::End(device, gpu::kAntiAliasing);
@@ -3839,6 +3975,13 @@ bool scene::Draw(ID3D10Device* device, ID3D10Texture2D* back, const View* view)
         Apply(current, current.sharpen.Get(), back, backDesc);
         gpu::End(device, gpu::kSharpen);
     }
+    if (current.bokeh)
+    {
+        if (view && view->depth && view->depthCurrent)
+            DrawBokeh(current, *view, rtv, back, backDesc);
+        else
+            current.focusTime = {};
+    }
     gpu::Frame(device, log);
     const auto restored = current.state->Apply();
     current.state->ReleaseAllDeviceObjects();
@@ -3853,6 +3996,7 @@ namespace scene
 {
 void __fastcall ScenePasses(void* renderEngine, void*)
 {
+    BeginMotionFrame(filters.antiAliasing == 4);
     BeginShadowCasterFrame();
     auto* device = resources ? resources->device.Get() : nullptr;
     if (device)
@@ -3869,7 +4013,7 @@ void __cdecl BeforeHud(ID3D10Device* device, ID3D10Texture2D* sceneImage)
         return;
     View view;
     bool hasView = false;
-    if (filters.Atmosphere() || filters.antiAliasing == 4)
+    if (filters.Atmosphere() || filters.antiAliasing == 4 || filters.bokeh > 0)
     {
         D3D10_TEXTURE2D_DESC desc{};
         sceneImage->GetDesc(&desc);

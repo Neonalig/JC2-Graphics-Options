@@ -866,9 +866,16 @@ float Luma(const float* p)
 }
 
 /// <summary>Runs rest points through the water vertex shader and returns TEXCOORD3, 6 and 7 per point.</summary>
-std::vector<float> WaterVertices(Frame& frame, const std::vector<float>& points)
+std::vector<float> WaterVertices(Frame& frame, const std::vector<float>& points, ID3DBlob* standard = nullptr)
 {
-    const D3D10_SO_DECLARATION_ENTRY outputs[]{{"TEXCOORD", 3, 0, 4, 0}, {"TEXCOORD", 6, 0, 4, 0}, {"TEXCOORD", 7, 0, 4, 0}};
+    const D3D10_SO_DECLARATION_ENTRY outputs[]{{"TEXCOORD", standard ? 2u : 3u, 0, 4, 0}, {"TEXCOORD", 6, 0, 4, 0}, {"TEXCOORD", 7, 0, 4, 0}};
+    auto* code = standard ? standard : pipeline.waterVsCode.Get();
+    ComPtr<ID3D10VertexShader> tile;
+    ComPtr<ID3D10InputLayout> layout;
+    const D3D10_INPUT_ELEMENT_DESC xy{"TEXCOORD", 0, DXGI_FORMAT_R32G32_FLOAT, 0, 0, D3D10_INPUT_PER_VERTEX_DATA, 0};
+    if (standard && (FAILED(device->CreateVertexShader(code->GetBufferPointer(), code->GetBufferSize(), &tile)) ||
+        FAILED(device->CreateInputLayout(&xy, 1, code->GetBufferPointer(), code->GetBufferSize(), &layout))))
+        return {};
     ComPtr<ID3D10GeometryShader> streamOut;
     const UINT bytes = static_cast<UINT>(points.size() / 2 * 48);
     const D3D10_BUFFER_DESC soDesc{bytes, D3D10_USAGE_DEFAULT, D3D10_BIND_STREAM_OUTPUT, 0, 0};
@@ -876,8 +883,8 @@ std::vector<float> WaterVertices(Frame& frame, const std::vector<float>& points)
     const D3D10_SUBRESOURCE_DATA vbData{points.data(), 0, 0};
     ComPtr<ID3D10Buffer> so, vb, staging;
     const D3D10_BUFFER_DESC stagingDesc{bytes, D3D10_USAGE_STAGING, 0, D3D10_CPU_ACCESS_READ, 0};
-    if (FAILED(device->CreateGeometryShaderWithStreamOutput(pipeline.waterVsCode->GetBufferPointer(),
-            pipeline.waterVsCode->GetBufferSize(), outputs, 3, 48, &streamOut)) ||
+    if (FAILED(device->CreateGeometryShaderWithStreamOutput(code->GetBufferPointer(),
+            code->GetBufferSize(), outputs, 3, 48, &streamOut)) ||
         FAILED(device->CreateBuffer(&soDesc, nullptr, &so)) || FAILED(device->CreateBuffer(&vbDesc, &vbData, &vb)) ||
         FAILED(device->CreateBuffer(&stagingDesc, nullptr, &staging)))
         return {};
@@ -885,9 +892,9 @@ std::vector<float> WaterVertices(Frame& frame, const std::vector<float>& points)
     const UINT stride = 8, offset = 0;
     ID3D10Buffer* buffer = vb.Get();
     device->IASetVertexBuffers(0, 1, &buffer, &stride, &offset);
-    device->IASetInputLayout(pipeline.waterLayout.Get());
+    device->IASetInputLayout(standard ? layout.Get() : pipeline.waterLayout.Get());
     device->IASetPrimitiveTopology(D3D10_PRIMITIVE_TOPOLOGY_POINTLIST);
-    device->VSSetShader(pipeline.waterVs.Get());
+    device->VSSetShader(standard ? tile.Get() : pipeline.waterVs.Get());
     device->GSSetShader(streamOut.Get());
     device->PSSetShader(nullptr);
     ID3D10Buffer* target = so.Get();
@@ -1074,7 +1081,7 @@ Shot Rain()
     return setting;
 }
 
-/// <summary>At equal distance from the camera, waves over the deepest water are taller than over the shallowest.</summary>
+/// <summary>Offshore swell shrinks over the shallows while the incoming surf lifts the beach edge.</summary>
 /// <remarks>Compares the RMS height over 24 s of the six shallowest and six deepest of 24 points 60 m away.</remarks>
 int OffshoreTaller()
 {
@@ -1083,7 +1090,7 @@ int OffshoreTaller()
     setting.forward = {1.0f, -0.25f, -0.45f};
     constexpr int kPoints = 24, kGroup = 6;
     constexpr float kDistance = 60.0f;
-    float squares[kPoints]{}, depth[kPoints]{};
+    float squares[kPoints]{}, depth[kPoints]{}, surf[kPoints]{};
     int samples = 0;
     std::vector<float> points;
     for (int i = 0; i < kPoints; ++i)
@@ -1100,7 +1107,9 @@ int OffshoreTaller()
             return 1;
         for (int i = 0; i < kPoints; ++i)
         {
-            squares[i] += out[i * 12 + 1] * out[i * 12 + 1];
+            const float swell = out[i * 12 + 2], roller = out[i * 12 + 1] - swell;
+            squares[i] += swell * swell;
+            surf[i] += roller * roller;
             depth[i] = out[i * 12 + 7];
         }
     }
@@ -1109,14 +1118,18 @@ int OffshoreTaller()
         order[i] = i;
     std::sort(order.begin(), order.end(), [&](int a, int b) { return depth[a] < depth[b]; });
     float shallow[2]{}, deep[2]{};
+    float runup = 0, offshore = 0;
     for (int i = 0; i < kGroup; ++i)
     {
         shallow[0] += std::sqrt(squares[order[i]] / samples) / kGroup, shallow[1] += depth[order[i]] / kGroup;
         deep[0] += std::sqrt(squares[order[kPoints - 1 - i]] / samples) / kGroup, deep[1] += depth[order[kPoints - 1 - i]] / kGroup;
+        runup += std::sqrt(surf[order[i]] / samples) / kGroup;
+        offshore += std::sqrt(surf[order[kPoints - 1 - i]] / samples) / kGroup;
     }
     std::printf("  Waves %.0f m away: RMS height %.3f m over %.1f m of water, %.3f m over %.1f m.\n", kDistance, shallow[0],
         shallow[1], deep[0], deep[1]);
-    return deep[1] > shallow[1] + 2.0f && deep[0] > 1.25f * shallow[0] ? 0 : 1;
+    std::printf("  Breaking surf RMS %.3f m on the beach, %.3f m offshore.\n", runup, offshore);
+    return deep[1] > shallow[1] + 2.0f && deep[0] > 1.25f * shallow[0] && runup > 0.05f && offshore < 0.01f ? 0 : 1;
 }
 
 /// <summary>Near the camera, most water pixels touching the beach are foam: lace with gaps, never a dark line.</summary>
@@ -1733,7 +1746,7 @@ int RenderTemporal(const char* folder)
         }
         WriteImage(std::string(folder) + "/temporal-turn.bmp", both, kWidth * 2);
     }
-    return held < 0.01 && turning < 0.03 && kept > change / 3 ? 0 : 1;
+    return held < 0.01 && turning < 0.03 && kept > change / 3 && kept <= change ? 0 : 1;
 }
 
 /// <summary>Counts hard luma steps between neighbouring pixels, the stair steps anti-aliasing smooths.</summary>
@@ -2653,6 +2666,104 @@ int WaterMean(const Shot& setting, const char* folder, float (&mean)[3], float& 
     return count > 1000 ? 0 : 1;
 }
 
+/// <summary>Samples the standard and NVIDIA grids at the same points off Kampung Bahari.</summary>
+int CoastalGrid(const char* folder)
+{
+    const auto grid = Compile(graphics::sources::kWater, "VertexMain", "vs_4_0",
+        {{"WATER", "2"}, {"VERTEX", "1"}, {"STANDARD_GRID", "1"}});
+    if (!grid) return 1;
+    const Float3 beach{-7067, 200, -9984};
+    auto setting = Panau("bahari", OnShore(beach.x, beach.z, 2, 2), beach, "midday");
+    setting.wind = 5.5f;
+    auto frame = Prepare(setting);
+    constexpr float span = 128;
+    const float x = beach.x - span / 2, z = beach.z - span / 2;
+    std::vector<float> world, tile;
+    for (int j = 0; j <= 64; ++j)
+        for (int i = 0; i <= 64; ++i)
+        {
+            const float u = i / 64.0f, v = j / 64.0f;
+            tile.insert(tile.end(), {u, v});
+            world.insert(world.end(), {u * span * 1.005f + x - span * 0.0025f, v * span * 1.005f + z - span * 0.0025f});
+        }
+    const auto nv = WaterVertices(frame, world);
+    frame.vertexConstants[2] = Constants({x, kWater, z, span});
+    const auto standard = WaterVertices(frame, tile, grid.Get());
+    if (standard.empty() || nv.size() != standard.size()) return 1;
+    float error = 0, peak = 0, trough = 0;
+    int shallow = 0;
+    for (size_t i = 0; i < standard.size(); i += 12)
+    {
+        const float h = standard[i + 1] * 0.25f;
+        if (!std::isfinite(h)) return 1;
+        error = std::max(error, std::abs(h - nv[i + 1]));
+        if (nv[i + 7] > 0 && nv[i + 7] < 1.25f)
+        {
+            ++shallow;
+            peak = std::max(peak, h);
+            trough = std::min(trough, h);
+        }
+    }
+    std::printf("  Bahari 2 m grid: %d shallow points, range %.3f to %.3f m, grid mismatch %.5f m.\n",
+        shallow, trough, peak, error);
+    if (folder)
+    {
+        // Meet four standard tiles on the sand, with coarser vertices on the right bank.
+        const auto shader = Compile(graphics::sources::kWater, "main", "ps_4_0",
+            {{"WATER", "2"}, {"STANDARD_GRID", "1"}});
+        ComPtr<ID3D10VertexShader> vs;
+        ComPtr<ID3D10PixelShader> ps;
+        ComPtr<ID3D10InputLayout> layout;
+        const D3D10_INPUT_ELEMENT_DESC xy{"TEXCOORD", 0, DXGI_FORMAT_R32G32_FLOAT, 0, 0, D3D10_INPUT_PER_VERTEX_DATA, 0};
+        if (!shader || FAILED(device->CreateVertexShader(grid->GetBufferPointer(), grid->GetBufferSize(), &vs)) ||
+            FAILED(device->CreateInputLayout(&xy, 1, grid->GetBufferPointer(), grid->GetBufferSize(), &layout)) ||
+            FAILED(device->CreatePixelShader(shader->GetBufferPointer(), shader->GetBufferSize(), &ps))) return 1;
+        Float3 wet = beach, dry = OnShore(beach.x, beach.z, 0, 0);
+        for (int i = 0; i < 12; ++i)
+        {
+            const Float3 mid = (wet + dry) * 0.5f;
+            if (PanauHeight(mid.x, mid.z) > kWater) dry = mid;
+            else wet = mid;
+        }
+        setting.camera = {wet.x, kWater + 17, wet.z - 2};
+        setting.forward = {0, -17, 2};
+        auto shot = Prepare(setting);
+        ID3D10RenderTargetView* target = shot.color.target.Get();
+        device->OMSetRenderTargets(1, &target, shot.depthView.Get());
+        device->OMSetDepthStencilState(pipeline.depthTest.Get(), 0);
+        device->VSSetShader(vs.Get());
+        device->PSSetShader(ps.Get());
+        device->IASetInputLayout(layout.Get());
+        device->IASetPrimitiveTopology(D3D10_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+        for (int a : {-1, 0})
+        {
+            const int cells = a ? 64 : 32;
+            std::vector<float> positions;
+            for (int j = 0; j < cells; ++j)
+                for (int i = 0; i < cells; ++i)
+                    for (int corner : {0, 1, 2, 1, 3, 2})
+                        positions.insert(positions.end(), {(i + corner % 2) / float(cells), (j + corner / 2) / float(cells)});
+            const D3D10_BUFFER_DESC desc{static_cast<UINT>(positions.size() * 4), D3D10_USAGE_DEFAULT, D3D10_BIND_VERTEX_BUFFER, 0, 0};
+            const D3D10_SUBRESOURCE_DATA init{positions.data(), 0, 0};
+            ComPtr<ID3D10Buffer> vb;
+            if (FAILED(device->CreateBuffer(&desc, &init, &vb))) return 1;
+            ID3D10Buffer* buffer = vb.Get();
+            const UINT stride = 8, offset = 0;
+            device->IASetVertexBuffers(0, 1, &buffer, &stride, &offset);
+            for (int b : {-1, 0})
+            {
+                shot.vertexConstants[2] = Constants({wet.x + a * 64, kWater, wet.z + b * 64, 64});
+                BindWater(shot);
+                device->Draw(static_cast<UINT>(positions.size() / 2), 0);
+            }
+        }
+        device->OMSetRenderTargets(0, nullptr, nullptr);
+        UnbindViews();
+        WriteImage(std::string(folder) + "/bahari-tiles.bmp", Read(shot.color.texture.Get()));
+    }
+    return shallow > 10 && peak - trough > 0.12f && error < 0.005f ? 0 : 1;
+}
+
 /// <summary>Bakes the world water map from the installed game, then renders a beach and an aerial coastline at
 /// midday, sunset, at night and overcast, and an estuary, a river channel and a lake at midday.</summary>
 /// <remarks>At night the water is under a tenth as bright as at midday and bluer, with no turquoise left; overcast it
@@ -2666,7 +2777,7 @@ int RenderPanau(const char* folder)
         water += panau.texels[i * 4] < 200.0f, open += panau.texels[i * 4] < 200.0f && panau.texels[i * 4 + 2] <= 0.0f;
     std::printf("  Baked the water map in %.1f s from %d terrain patches: %.1f%% water, %.1f%% open sea.\n", panau.seconds,
         panau.patches, 100.0 * water / (panau.texels.size() / 4), 100.0 * open / (panau.texels.size() / 4));
-    int failures = 0;
+    int failures = CoastalGrid(folder);
     const Float3 beach{-13624, 200, -15272}, island{-1504, 210, 896};
     const Float3 coast{island.x - 650, 640, island.z - 650};
     if (folder)
@@ -2990,6 +3101,14 @@ int main(int argc, char** argv)
     // SHOWCASE_ONLY=grass renders the distant grass shots alone.
     char only[16]{};
     GetEnvironmentVariableA("SHOWCASE_ONLY", only, sizeof(only));
+    if (!std::strcmp(only, "shore"))
+    {
+        if (!BakePanau()) return 1;
+        int failures = CoastalGrid(folder);
+        failures += FoamAtWaterline(folder);
+        failures += OffshoreTaller();
+        return failures;
+    }
     if (!std::strcmp(only, "grass"))
         return RenderDistantGrass(folder) ? 1 : 0;
     if (!std::strcmp(only, "lights"))

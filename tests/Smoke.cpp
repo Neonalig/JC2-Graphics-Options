@@ -17,10 +17,10 @@
 
 using Image = std::vector<std::uint32_t>;
 
-/// <summary>Draws the scene filters once on a WARP swap chain holding the image and returns the result.</summary>
+/// <summary>Draws the scene filters once on a swap chain holding the image and returns the result.</summary>
 /// <remarks>A view with a null depth gets an R32_FLOAT depth texture filled from depth.</remarks>
-int RenderOnWarp(const graphics::SceneFilters& options, int width, int height, const Image& pixels,
-                 const std::vector<float>* depth, graphics::View* view, Image& result)
+int RenderScene(const graphics::SceneFilters& options, int width, int height, const Image& pixels,
+                const std::vector<float>* depth, graphics::View* view, Image& result, D3D10_DRIVER_TYPE driver)
 {
     using Microsoft::WRL::ComPtr;
     const HWND window = CreateWindowExW(0, L"STATIC", L"Smoke", WS_POPUP, 0, 0, width, height, nullptr, nullptr, nullptr,
@@ -34,7 +34,7 @@ int RenderOnWarp(const graphics::SceneFilters& options, int width, int height, c
     desc.Windowed = TRUE;
     ComPtr<ID3D10Device1> device;
     ComPtr<IDXGISwapChain> chain;
-    if (!window || FAILED(D3D10CreateDeviceAndSwapChain1(nullptr, D3D10_DRIVER_TYPE_WARP, nullptr, 0,
+    if (!window || FAILED(D3D10CreateDeviceAndSwapChain1(nullptr, driver, nullptr, 0,
             D3D10_FEATURE_LEVEL_10_0, D3D10_1_SDK_VERSION, &desc, &chain, &device)))
         return 20;
     ComPtr<ID3D10Texture2D> back;
@@ -91,6 +91,12 @@ int RenderOnWarp(const graphics::SceneFilters& options, int width, int height, c
     resources = nullptr;
     DestroyWindow(window);
     return 0;
+}
+
+int RenderOnWarp(const graphics::SceneFilters& options, int width, int height, const Image& pixels,
+                 const std::vector<float>* depth, graphics::View* view, Image& result)
+{
+    return RenderScene(options, width, height, pixels, depth, view, result, D3D10_DRIVER_TYPE_WARP);
 }
 
 std::uint8_t Channel(std::uint32_t pixel, int channel)
@@ -181,6 +187,35 @@ graphics::View TestView(int width, int height)
     view.sunColor[2] = 0.85f;
     view.hasSun = true;
     return view;
+}
+
+int CheckBokeh(D3D10_DRIVER_TYPE driver)
+{
+    constexpr int width = 480, height = 270;
+    constexpr int centre = height / 2 * width + width / 2, farLight = centre + 100;
+    Image pixels(width * height, 0xff000000u), result;
+    pixels[centre] = pixels[farLight] = 0xffffffffu;
+    std::vector<float> depth(width * height, 500.0f);
+    for (int y = -16; y <= 16; ++y)
+        for (int x = -16; x <= 16; ++x)
+            depth[centre + y * width + x] = 2.0f;
+    auto view = TestView(width, height);
+    graphics::SceneFilters lens{};
+    for (int strength : {1, 2})
+    {
+        lens.bokeh = strength;
+        if (const int failure = RenderScene(lens, width, height, pixels, &depth, &view, result, driver))
+            return failure;
+        if (result[centre] != pixels[centre] || result[centre + 1] != pixels[centre + 1] ||
+            result[farLight] == pixels[farLight] || !Channel(result[farLight + 1], 0) || Channel(result[farLight], 3) != 255)
+            return 131;
+    }
+    view.depthCurrent = false;
+    if (RenderScene(lens, width, height, pixels, &depth, &view, result, driver) || pixels != result ||
+        RenderScene(lens, width, height, pixels, nullptr, nullptr, result, driver) || pixels != result)
+        return 132;
+    std::puts("  Bokeh: both apertures held focus, spread a distant highlight and skipped missing or stale depth.");
+    return 0;
 }
 
 std::uint32_t Pack(float r, float g, float b)
@@ -533,7 +568,7 @@ float DepthMain(float4 position : SV_Position) : SV_Target { return position.x <
     device->CreatePixelShader(depthCode->GetBufferPointer(), depthCode->GetBufferSize(), &depth);
     device->CreatePixelShader(glowCode->GetBufferPointer(), glowCode->GetBufferSize(), &glow);
     if (!full || !glowVs || !depth || !glow || glow.Get() != graphics::shaders::glowPs ||
-        glowVs.Get() != graphics::shaders::glowVs || depth.Get() != graphics::shaders::depthPs)
+        glowVs.Get() != graphics::shaders::glowVs || !graphics::shaders::Position(graphics::shaders::depthShaders, depth.Get()))
         return 63;
 
     const auto target = [&](UINT w, UINT h, DXGI_FORMAT format, ComPtr<ID3D10Texture2D>& texture,
@@ -708,6 +743,13 @@ float4 StockPs() : SV_Target { return 1.0; }
         return 94;
     if (after)
         return 95;
+    graphics::shaders::ForgetShader(first.Get());
+    graphics::shaders::ForgetShader(pixel.Get());
+    if (graphics::shaders::DrawsWater())
+        return 96;
+    device->VSSetShader(second.Get());
+    if (!graphics::shaders::DrawsWater())
+        return 97;
     return 0;
 }
 
@@ -828,8 +870,18 @@ int DisplayOptions()
     WritePrivateProfileStringW(L"General", L"HdrContrast", L"130", ini);
     WritePrivateProfileStringW(L"General", L"HdrSaturation", L"0", ini);
     WritePrivateProfileStringW(L"General", L"HdrHighlights", L"150", ini);
+    WritePrivateProfileStringW(L"General", L"FrameLimit", L"30", ini);
     const auto read = ReadOptions(ini);
     DeleteFileW(ini);
+    if (read.frameLimit || FrameLimit(ini))
+        return 128;
+    std::ofstream(ini) << "144\n144 FPS\n";
+    const auto cap = FrameLimit(ini);
+    std::ofstream(ini) << "0\nOff\n";
+    const auto off = FrameLimit(ini);
+    DeleteFileW(ini);
+    if (cap != 144 || off != 0)
+        return 129;
     const auto defaults = ReadOptions(ini);
     if (read.renderScale != 75 || read.nativeHud || read.hdr != 1 || read.hdrPaperWhite != 250 || read.hdrPeak != 1000 ||
         read.hdrContrast != 130 || read.hdrSaturation != 0 || read.hdrHighlights != 150 ||
@@ -889,7 +941,7 @@ int SceneTextureOnWarp()
 /// <summary>Draws the single-sample linear depth pass with the game's depth copy still bound when its shader is set,
 /// then draws shadow casters into a three-cascade atlas over two frames. The scene depth must be the target bound at
 /// the draw, and one caster dropped from the far cascade must count as one changed draw.</summary>
-int DepthAndShadowCastersOnWarp()
+int DepthAndShadowCastersOnWarp(const char* game = nullptr)
 {
     using Microsoft::WRL::ComPtr;
     ComPtr<ID3D10Device1> device;
@@ -909,7 +961,8 @@ float SingleDepthMain(float4 position : SV_Position) : SV_Target { return 7.0; }
         FAILED(D3DCompile(source, sizeof(source) - 1, "DepthTest", nullptr, nullptr, "SingleDepthMain", "ps_4_0", 0, 0,
             &depthCode, nullptr)))
         return 111;
-    std::memcpy(graphics::shaders::linearDepthSingleShader.bytes, static_cast<BYTE*>(depthCode->GetBufferPointer()) + 4, 16);
+    if (!game)
+        std::memcpy(graphics::shaders::linearDepthSingleShader.bytes, static_cast<BYTE*>(depthCode->GetBufferPointer()) + 4, 16);
     graphics::ShaderOptions options{};
     options.sceneDepth = true;
     options.diagnostics = true;
@@ -918,8 +971,9 @@ float SingleDepthMain(float4 position : SV_Position) : SV_Target { return 7.0; }
     ComPtr<ID3D10VertexShader> full;
     ComPtr<ID3D10PixelShader> depth;
     device->CreateVertexShader(fullCode->GetBufferPointer(), fullCode->GetBufferSize(), &full);
-    device->CreatePixelShader(depthCode->GetBufferPointer(), depthCode->GetBufferSize(), &depth);
-    if (!full || !depth || depth.Get() != graphics::shaders::depthSinglePs)
+    if (!game)
+        device->CreatePixelShader(depthCode->GetBufferPointer(), depthCode->GetBufferSize(), &depth);
+    if (!full || (!game && (!depth || !graphics::shaders::Position(graphics::shaders::depthShaders, depth.Get()))))
         return 113;
 
     const auto target = [&](ComPtr<ID3D10Texture2D>& texture, ComPtr<ID3D10RenderTargetView>& view) {
@@ -936,6 +990,83 @@ float SingleDepthMain(float4 position : SV_Position) : SV_Target { return 7.0; }
     device->RSSetViewports(1, &screen);
     device->IASetPrimitiveTopology(D3D10_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
     device->VSSetShader(full.Get());
+    if (game)
+    {
+        using namespace graphics::shaders;
+        std::ifstream input(game, std::ios::binary | std::ios::ate);
+        if (!input || input.tellg() < 32) return 151;
+        std::vector<BYTE> exe(static_cast<size_t>(input.tellg()));
+        if (!input.seekg(0).read(reinterpret_cast<char*>(exe.data()), exe.size())) return 152;
+        const Checksum* hashes[]{&linearDepthSingleShader, &linearDepth2Shader, &linearDepth4Shader, &linearDepthShader};
+        ComPtr<ID3D10PixelShader> variants[4];
+        for (unsigned i = 0; i < 4; ++i)
+        {
+            const auto& hash = hashes[i]->bytes;
+            const auto found = std::search(exe.begin() + 4, exe.end() - 28, std::begin(hash), std::end(hash));
+            if (found == exe.end() - 28) return 153;
+            const BYTE* blob = &*found - 4;
+            UINT length{};
+            std::memcpy(&length, blob + 24, sizeof(length));
+            if (length > static_cast<size_t>(exe.data() + exe.size() - blob) ||
+                FAILED(device->CreatePixelShader(blob, length, &variants[i]))) return 154;
+        }
+        if (depthShaders.size() != 4) return 155;
+        // A raw sample of 0.25 resolves to 1 / (0.25 * 2) = 2 m.
+        float globals[32]{};
+        globals[30] = 2.0f;
+        D3D10_BUFFER_DESC cb{sizeof(globals), D3D10_USAGE_IMMUTABLE, D3D10_BIND_CONSTANT_BUFFER, 0, 0};
+        const D3D10_SUBRESOURCE_DATA init{globals, 0, 0};
+        ComPtr<ID3D10Buffer> projection;
+        if (FAILED(device->CreateBuffer(&cb, &init, &projection))) return 158;
+        ID3D10Buffer* constants = projection.Get();
+        device->PSSetConstantBuffers(0, 1, &constants);
+        for (unsigned i : {2u, 1u, 3u, 0u})
+        {
+            const auto before = graphics::SceneDepthDraws();
+            ID3D10RenderTargetView* out = i % 2 ? copyTarget.Get() : linearTarget.Get();
+            UINT quality{};
+            device->CheckMultisampleQualityLevels(DXGI_FORMAT_R32_FLOAT, 1u << i, &quality);
+            ComPtr<ID3D10Texture2D> raw;
+            ComPtr<ID3D10RenderTargetView> rawTarget;
+            ComPtr<ID3D10ShaderResourceView> rawView;
+            if (quality)
+            {
+                D3D10_TEXTURE2D_DESC sourceDesc{};
+                copyTexture->GetDesc(&sourceDesc);
+                sourceDesc.SampleDesc.Count = 1u << i;
+                const float value[4]{0.25f};
+                if (FAILED(device->CreateTexture2D(&sourceDesc, nullptr, &raw)) ||
+                    FAILED(device->CreateRenderTargetView(raw.Get(), nullptr, &rawTarget)) ||
+                    FAILED(device->CreateShaderResourceView(raw.Get(), nullptr, &rawView))) return 159;
+                device->ClearRenderTargetView(rawTarget.Get(), value);
+            }
+            ID3D10ShaderResourceView* scene = rawView.Get();
+            device->PSSetShaderResources(0, 1, &scene);
+            device->PSSetShader(variants[i].Get());
+            device->OMSetRenderTargets(1, &out, nullptr);
+            device->Draw(3, 0);
+            ComPtr<ID3D10Resource> resource;
+            if (graphics::SceneDepth()) graphics::SceneDepth()->GetResource(&resource);
+            if (resource.Get() != (i % 2 ? copyTexture.Get() : linearTexture.Get()) ||
+                graphics::SceneDepthDraws() != before + 1) return 156;
+            if (quality)
+            {
+                const D3D10_TEXTURE2D_DESC read{16, 16, 1, 1, DXGI_FORMAT_R32_FLOAT, {1, 0},
+                    D3D10_USAGE_STAGING, 0, D3D10_CPU_ACCESS_READ, 0};
+                ComPtr<ID3D10Texture2D> copy;
+                if (FAILED(device->CreateTexture2D(&read, nullptr, &copy))) return 160;
+                device->CopyResource(copy.Get(), resource.Get());
+                D3D10_MAPPED_TEXTURE2D mapped{};
+                if (FAILED(copy->Map(0, D3D10_MAP_READ, 0, &mapped))) return 161;
+                const float metres = *static_cast<float*>(mapped.pData);
+                copy->Unmap(0);
+                std::printf("  %ux depth resolves to %.3f m.\n", 1u << i, metres);
+                if (!(std::fabs(metres - 2) < 1e-4f)) return 162;
+            }
+        }
+        ForgetShader(variants[2].Get());
+        return depthShaders.size() == 3 && !Position(depthShaders, variants[2].Get()) ? 0 : 157;
+    }
     ID3D10RenderTargetView* view = copyTarget.Get();
     device->OMSetRenderTargets(1, &view, nullptr);
     device->PSSetShader(depth.Get());
@@ -1074,9 +1205,173 @@ int SizedLodSelection()
     return middle > 100.0f && middle < 400.0f ? 0 : 121;
 }
 
+/// <summary>Moves a bright detail two pixels right and two pixels up using JC2's velocity prepass.</summary>
+int CheckObjectMotion(const char* path, D3D10_DRIVER_TYPE driver)
+{
+    using namespace graphics;
+    using namespace graphics::scene;
+    using Microsoft::WRL::ComPtr;
+    constexpr UINT size = 128;
+    constexpr UINT centre = (size + 1) * size / 2;
+    ComPtr<ID3D10Device1> device;
+    if (FAILED(D3D10CreateDevice1(nullptr, driver, nullptr, 0, D3D10_FEATURE_LEVEL_10_0, D3D10_1_SDK_VERSION, &device)))
+        return 160;
+    ShaderOptions options{};
+    options.sceneDepth = true;
+    if (!InstallShaderSwaps(device.Get(), options, nullptr, [](const char* line) { std::puts(line); }))
+        return 161;
+    std::ifstream file(path, std::ios::binary | std::ios::ate);
+    if (!file || file.tellg() < 32) return 162;
+    std::vector<BYTE> bundle(static_cast<size_t>(file.tellg()));
+    if (!file.seekg(0).read(reinterpret_cast<char*>(bundle.data()), bundle.size())) return 162;
+    const auto stock = [&](const shaders::Checksum& checksum) {
+        const auto end = bundle.end() - 28;
+        const auto at = std::search(bundle.begin() + 4, end, std::begin(checksum.bytes), std::end(checksum.bytes));
+        std::pair<const BYTE*, UINT> code{};
+        if (at != end)
+        {
+            code.first = &*at - 4;
+            std::memcpy(&code.second, code.first + 24, 4);
+            if (code.second > static_cast<size_t>(bundle.data() + bundle.size() - code.first)) code = {};
+        }
+        return code;
+    };
+    const auto vs = stock({{0x1d, 0x47, 0xe3, 0x59, 0x1f, 0xab, 0xdd, 0xf8, 0x76, 0x3e, 0xc4, 0x6c, 0xc0, 0x24, 0xe2, 0x60}});
+    const auto ps = stock({{0x6f, 0x9a, 0x32, 0x31, 0xcc, 0x64, 0x6f, 0xc3, 0x9e, 0x99, 0xeb, 0x08, 0x76, 0x6b, 0x22, 0x5b}});
+    const auto blur = stock(shaders::motionBlurShader);
+    const char screen[] = R"(
+float4 Screen(uint i : SV_VertexID, out float2 uv : TEXCOORD0) : SV_Position
+{
+    uv = float2(i == 1 ? 2 : 0, i == 2 ? 2 : 0);
+    return float4(uv.x * 2 - 1, 1 - uv.y * 2, 0, 1);
+})";
+    ComPtr<ID3DBlob> screenCode;
+    ComPtr<ID3D10VertexShader> vertex, screenVertex;
+    ComPtr<ID3D10PixelShader> velocity, motionBlur;
+    ComPtr<ID3D10InputLayout> layout;
+    const D3D10_INPUT_ELEMENT_DESC position{"POSITION", 0, DXGI_FORMAT_R32G32B32_FLOAT, 0, 0, D3D10_INPUT_PER_VERTEX_DATA, 0};
+    if (!vs.first || !ps.first || !blur.first ||
+        FAILED(D3DCompile(screen, sizeof(screen) - 1, nullptr, nullptr, nullptr, "Screen", "vs_4_0", 0, 0,
+            &screenCode, nullptr)) ||
+        FAILED(device->CreateVertexShader(screenCode->GetBufferPointer(), screenCode->GetBufferSize(), &screenVertex)) ||
+        FAILED(device->CreateVertexShader(vs.first, vs.second, &vertex)) ||
+        FAILED(device->CreatePixelShader(ps.first, ps.second, &velocity)) ||
+        FAILED(device->CreatePixelShader(blur.first, blur.second, &motionBlur)) ||
+        FAILED(device->CreateInputLayout(&position, 1, vs.first, vs.second, &layout))) return 163;
+    Target image, depth, vectors;
+    if (!CreateTarget(device.Get(), size, size, DXGI_FORMAT_R8G8B8A8_UNORM, false, image) ||
+        !CreateTarget(device.Get(), size, size, DXGI_FORMAT_R8G8B8A8_UNORM, false, vectors) ||
+        !CreateTarget(device.Get(), size, size, DXGI_FORMAT_R32_FLOAT, false, depth)) return 164;
+    D3D10_TEXTURE2D_DESC stagingDesc{};
+    image.texture->GetDesc(&stagingDesc);
+    stagingDesc.BindFlags = 0;
+    stagingDesc.Usage = D3D10_USAGE_STAGING;
+    stagingDesc.CPUAccessFlags = D3D10_CPU_ACCESS_READ;
+    ComPtr<ID3D10Texture2D> staging;
+    if (FAILED(device->CreateTexture2D(&stagingDesc, nullptr, &staging))) return 165;
+    const float triangle[]{-1, -1, 0, -1, 3, 0, 3, -1, 0};
+    const D3D10_BUFFER_DESC vertices{sizeof(triangle), D3D10_USAGE_IMMUTABLE, D3D10_BIND_VERTEX_BUFFER, 0, 0};
+    const D3D10_SUBRESOURCE_DATA init{triangle, 0, 0};
+    ComPtr<ID3D10Buffer> vb, transforms;
+    float matrices[36]{};
+    const D3D10_BUFFER_DESC constants{sizeof(matrices), D3D10_USAGE_DEFAULT, D3D10_BIND_CONSTANT_BUFFER, 0, 0};
+    if (FAILED(device->CreateBuffer(&vertices, &init, &vb)) ||
+        FAILED(device->CreateBuffer(&constants, nullptr, &transforms))) return 166;
+    const D3D10_VIEWPORT viewport{0, 0, size, size, 0, 1};
+    device->RSSetViewports(1, &viewport);
+    device->IASetPrimitiveTopology(D3D10_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+    const UINT stride = 12, offset = 0;
+    device->IASetVertexBuffers(0, 1, vb.GetAddressOf(), &stride, &offset);
+    device->VSSetConstantBuffers(1, 1, transforms.GetAddressOf());
+    filters = {};
+    filters.antiAliasing = 4;
+    scene::log = [](const char* line) { std::puts(line); };
+    const auto run = [&](bool blurPass, float delta, float distance, bool fresh) -> int {
+        if (resources) resources->temporalValid = false;
+        auto view = TestView(size, size);
+        view.depth = depth.view.Get();
+        const float metres[4]{20};
+        device->ClearRenderTargetView(depth.target.Get(), metres);
+        Image pixels(size * size, 0xff202020u);
+        pixels[centre + 2 * size - 2] = 0xffe0e0e0u;
+        device->UpdateSubresource(image.texture.Get(), 0, nullptr, pixels.data(), size * 4, 0);
+        BeginMotionFrame(true);
+        if (SceneMotion(size, size)) return -1;
+        view.jitter[0] = view.jitter[1] = -0.5f / size;
+        if (!scene::Draw(device.Get(), image.texture.Get(), &view)) return -2;
+        BeginMotionFrame(true);
+        if (blurPass)
+        {
+            // Current and previous clip transforms include opposite quarter-pixel projection jitter.
+            matrices[0] = matrices[5] = matrices[15] = matrices[20] = matrices[25] = matrices[35] = distance;
+            matrices[12] = matrices[13] = 0.5f * distance / size;
+            matrices[32] = matrices[33] = -(2 * delta + 0.5f) * distance / size;
+            device->UpdateSubresource(transforms.Get(), 0, nullptr, matrices, 0, 0);
+            device->IASetInputLayout(layout.Get());
+            device->VSSetShader(vertex.Get());
+            device->OMSetRenderTargets(1, vectors.target.GetAddressOf(), nullptr);
+            device->PSSetShader(velocity.Get());
+            device->Draw(3, 0);
+            device->OMSetRenderTargets(1, image.target.GetAddressOf(), nullptr);
+            device->IASetInputLayout(nullptr);
+            device->VSSetShader(screenVertex.Get());
+            ID3D10ShaderResourceView* inputs[]{vectors.view.Get(), depth.view.Get(), vectors.view.Get()};
+            ID3D10SamplerState* blurSamplers[]{resources->sampler.Get(), resources->sampler.Get(), resources->sampler.Get()};
+            device->PSSetSamplers(0, 3, blurSamplers);
+            device->PSSetConstantBuffers(1, 1, transforms.GetAddressOf());
+            device->PSSetShaderResources(0, 3, inputs);
+            device->PSSetShader(motionBlur.Get());
+            device->Draw(3, 0);
+            device->OMSetRenderTargets(0, nullptr, nullptr);
+            ID3D10ShaderResourceView* none[3]{};
+            device->PSSetShaderResources(0, 3, none);
+            const float cleared[4]{};
+            device->ClearRenderTargetView(vectors.target.Get(), cleared);
+            if (!SceneMotion(size, size) || SceneMotion(2 * size, size)) return -3;
+        }
+        pixels[centre + 2 * size - 2] = 0xff202020u;
+        pixels[centre - 1] = pixels[centre + 1] = pixels[centre - size] = pixels[centre + size] = 0xffe0e0e0u;
+        pixels[centre] = 0xff808080u;
+        device->UpdateSubresource(image.texture.Get(), 0, nullptr, pixels.data(), size * 4, 0);
+        view.jitter[0] = view.jitter[1] = 0.5f / size;
+        view.depthCurrent = fresh;
+        if (!scene::Draw(device.Get(), image.texture.Get(), &view)) return -4;
+        device->CopyResource(staging.Get(), image.texture.Get());
+        D3D10_MAPPED_TEXTURE2D mapped{};
+        if (FAILED(staging->Map(0, D3D10_MAP_READ, 0, &mapped))) return -5;
+        const int value = static_cast<BYTE*>(mapped.pData)[size / 2 * mapped.RowPitch + size / 2 * 4];
+        staging->Unmap(0);
+        return value;
+    };
+    const int tracked = run(true, 2, 20, true), missing = run(false, 2, 20, true);
+    const int hidden = run(true, 2, 40, true), clipped = run(true, 10, 20, true);
+    const int still = run(true, 0, 20, true), stale = run(true, 2, 20, false);
+    BeginMotionFrame(false);
+    if (SceneMotion(size, size)) return 168;
+    std::printf("TAA detail: tracked %d, camera %d, occluded %d, clipped %d, static %d, stale depth %d.\n",
+        tracked, missing, hidden, clipped, still, stale);
+    delete resources;
+    resources = nullptr;
+    return tracked > 150 && missing >= 0 && missing < 90 && hidden == missing && clipped == missing &&
+        still == missing && stale > 90 && stale < 150 ? 0 : 167;
+}
+
 int main(int argc, char** argv)
 {
     using namespace graphics;
+    if (argc == 3 && (std::strcmp(argv[1], "--motion") == 0 || std::strcmp(argv[1], "--motion-hardware") == 0))
+        return CheckObjectMotion(argv[2], std::strcmp(argv[1], "--motion") == 0 ?
+            D3D10_DRIVER_TYPE_WARP : D3D10_DRIVER_TYPE_HARDWARE);
+    if (argc == 2 && std::strcmp(argv[1], "--bokeh-hardware") == 0)
+        return CheckBokeh(D3D10_DRIVER_TYPE_HARDWARE);
+    if (argc == 3 && std::strcmp(argv[1], "--depth") == 0)
+        return DepthAndShadowCastersOnWarp(argv[2]);
+    static std::string sample;
+    gpu::timer.cpuFrames.assign(300, 1000.0 / 60);
+    gpu::timer.cpuSum = 5000.0;
+    gpu::FinishInterval(gpu::kFirstSample, [](const char* line) { sample = line; });
+    if (sample.find("60.0 FPS") == std::string::npos)
+        return 130;
     gpu::timer.nextLog = gpu::kLogInterval;
     for (unsigned interval = 1; interval <= 120; ++interval)
     {
@@ -1268,5 +1563,7 @@ int main(int argc, char** argv)
             return 56;
         std::printf("  Loading jobs: shader swaps compiled, %zu scene filter shaders cached.\n", cached);
     }
+    if (const int result = CheckBokeh(D3D10_DRIVER_TYPE_WARP))
+        return result;
     return AtmosphereOnWarp(argc > 1 ? argv[1] : nullptr);
 }

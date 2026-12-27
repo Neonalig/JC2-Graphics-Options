@@ -55,6 +55,12 @@ ID3D10ShaderResourceView* SceneDepth();
 /// frame.</remarks>
 unsigned SceneDepthDraws();
 
+/// <summary>Starts a scene with no object motion. TAA requests the next resolved velocity buffer.</summary>
+void BeginMotionFrame(bool capture);
+
+/// <summary>Returns this scene's stock motion in matching render pixels, or null for camera reprojection.</summary>
+ID3D10ShaderResourceView* SceneMotion(UINT width, UINT height);
+
 /// <summary>Width of one sun shadow cascade, or zero until its atlas is seen.</summary>
 unsigned ShadowMapResolution();
 

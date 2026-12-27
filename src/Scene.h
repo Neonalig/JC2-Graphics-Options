@@ -31,6 +31,7 @@ struct SceneFilters
     int cloudQuality{2}; // Volumetric cloud detail: 1 Low, 2 Medium, 3 High.
     int distantLights{}; // 0 off, 1 Dim, 2 Bright: the world's lights as glowing points at night.
     bool farTraffic{};   // Living Panau's far traffic as paint cards by day and lights at night.
+    int bokeh{};         // Depth of field: 0 off, 1 subtle, 2 cinematic.
 
     bool Atmosphere() const
     {
