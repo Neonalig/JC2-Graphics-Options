@@ -51,6 +51,22 @@ int main()
     if (FAILED(D3D10CreateDevice1(nullptr, D3D10_DRIVER_TYPE_WARP, nullptr, 0, D3D10_FEATURE_LEVEL_10_0,
             D3D10_1_SDK_VERSION, &device)))
         return 1;
+    AtmosphereOverride gale;
+    gale.windSpeed = 9.0f;
+    gale.windDirection[0] = -1.0f;
+    gale.windDirection[1] = 0.0f;
+    sea.Update(0, {4.5f, {1.0f, 0.0f}, 0, 0});
+    SetAtmosphereOverride(&gale, true);
+    CurrentWeather(nullptr);
+    if (!OceanConstants(device.Get()))
+        return 10;
+    ocean::Constants waves{};
+    sea.Fill(waves);
+    if (waves.wind[2] != 9.0f || waves.wind[0] != -1.0f || ConsumeSeaReset())
+        return 11;
+    SetAtmosphereOverride(nullptr, false);
+    if (ConsumeSeaReset())
+        return 12;
     if (!CheckLiveFilters(device.Get()))
         return 9;
     ShaderOptions options{};

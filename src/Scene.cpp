@@ -2769,7 +2769,7 @@ struct PrecipitationState
 };
 PrecipitationState precipitationState;
 // Set by an instant atmosphere change: the ground takes its wet or dry state at once on the next frame.
-std::atomic<bool> snapWetness{};
+std::atomic<bool> snapWetness{}, snapSea{};
 
 double Wrapped(double value, double period)
 {
@@ -3611,6 +3611,8 @@ void SetAtmosphereOverride(const AtmosphereOverride* value, bool instant)
     AcquireSRWLockExclusive(&overrideLock);
     currentOverride = next;
     transition.snap |= instant;
+    if (instant)
+        scene::snapSea = true;
     ReleaseSRWLockExclusive(&overrideLock);
     if (instant)
         scene::snapWetness = true;
@@ -3652,6 +3654,11 @@ AtmosphereOverride BlendedAtmosphere(const BYTE* image)
     const auto value = blended;
     ReleaseSRWLockExclusive(&overrideLock);
     return value;
+}
+
+bool ConsumeSeaReset()
+{
+    return scene::snapSea.exchange(false);
 }
 
 Weather CurrentWeather(const BYTE* image)

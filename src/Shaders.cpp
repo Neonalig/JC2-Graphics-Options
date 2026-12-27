@@ -747,6 +747,9 @@ ID3D10Buffer* OceanConstants(ID3D10Device* device)
     if (now == seaTick)
         return oceanConstants.Get();
     seaTick = now;
+    const bool instant = ConsumeSeaReset();
+    if (instant)
+        sea = {};
     const auto weather = CurrentWeather(gameImage);
     const float rain = weather.precipitation * (1.0f - weather.snowShare - weather.dustShare);
     sea.Update(static_cast<double>(now) / 1000.0,
@@ -759,7 +762,7 @@ ID3D10Buffer* OceanConstants(ID3D10Device* device)
         std::memcpy(data, &constants, sizeof(constants));
         oceanConstants->Unmap();
     }
-    if (!loggedSea || now - seaLogTime >= kSeaLogGap)
+    if (instant || !loggedSea || now - seaLogTime >= kSeaLogGap)
     {
         const auto* tallest = &constants.waves[0];
         for (const auto& wave : constants.waves)

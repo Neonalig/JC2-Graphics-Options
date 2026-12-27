@@ -82,6 +82,9 @@ struct Weather
 /// <remarks>image is the game executable. Wind follows the game's rain: 4.5 m/s when dry, 14.5 m/s in the heaviest rain.</remarks>
 Weather CurrentWeather(const BYTE* image);
 
+/// <summary>Returns true once per instant weather change, independently of the sky and rain passes.</summary>
+bool ConsumeSeaReset();
+
 /// <summary>Sets the atmosphere override, or restores the defaults when null. Thread safe.</summary>
 /// <remarks>
 /// Values are clamped to fogDensity 0 to 50, fogHeight 0.05 to 10, weights 0 to 1, coverage up to 1, haze 0 to 10,
